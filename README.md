@@ -109,7 +109,7 @@ flutter test
 ### 3. 运行与构建
 
 ```bash
-# Android APK（需安装 JDK 17 与 Android SDK）
+# Android APK（需安装 JDK 21 与 Android SDK）
 flutter build apk --release
 
 # Windows 桌面端（在 Windows 上运行）

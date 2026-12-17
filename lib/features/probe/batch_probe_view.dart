@@ -22,7 +22,7 @@ class _BatchProbeViewState extends State<BatchProbeView> {
   final _targetsCtrl = TextEditingController(
     text: '223.5.5.5\n119.29.29.29\n114.114.114.114\n1.1.1.1\n8.8.8.8',
   );
-  ProbeMode _mode = PlatformInfo.canRunPingProcess ? ProbeMode.ping : ProbeMode.tcping;
+  ProbeMode _mode = PlatformInfo.canPing ? ProbeMode.ping : ProbeMode.tcping;
   String _sort = 'rtt'; // rtt | fail | order
   bool _running = false;
   List<BatchProbeResult> _results = const [];

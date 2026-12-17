@@ -1,10 +1,13 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
+
 import '../models/network_models.dart';
 import '../utils/address_converter.dart';
 import '../utils/platform_info.dart';
 import '../utils/system_parsers.dart';
+import 'native_icmp_service.dart';
 
 enum IpStack { auto, ipv4, ipv6 }
 
@@ -28,13 +31,22 @@ class ProbeService {
       );
     }
 
-    if (!PlatformInfo.canRunPingProcess) {
+    if (PlatformInfo.isWeb) {
       return ProbeSample(
         seq: seq,
         timestamp: now,
         status: ProbeStatus.error,
         target: clean,
-        message: 'iOS 沙盒暂不支持调用系统 ICMP ping，请切换到 TCPing 模式',
+        message: 'Web 端暂不支持 ICMP Ping，请使用 TCPing 或桌面/移动端',
+      );
+    }
+
+    if (!PlatformInfo.canRunPingProcess) {
+      return pingViaNative(
+        seq: seq,
+        host: clean,
+        stack: stack,
+        timeout: timeout,
       );
     }
 
@@ -128,6 +140,117 @@ class ProbeService {
         message: '$e',
       );
     }
+  }
+
+  static Future<List<InternetAddress>> _defaultLookup(
+    String host,
+    InternetAddressType type,
+  ) =>
+      InternetAddress.lookup(host, type: type);
+
+  /// Executes one single ICMP ping through the unprivileged native channel (used on iOS).
+  @visibleForTesting
+  static Future<ProbeSample> pingViaNative({
+    required int seq,
+    required String host,
+    IpStack stack = IpStack.auto,
+    Duration timeout = const Duration(seconds: 2),
+    Future<List<InternetAddress>> Function(String host, InternetAddressType type)? dnsLookup,
+  }) async {
+    final now = DateTime.now();
+    final lookupType = switch (stack) {
+      IpStack.ipv4 => InternetAddressType.IPv4,
+      IpStack.ipv6 => InternetAddressType.IPv6,
+      IpStack.auto => InternetAddressType.any,
+    };
+    InternetAddress targetAddr;
+    double dnsMs = 0;
+    final literal = InternetAddress.tryParse(host);
+    if (literal != null) {
+      targetAddr = literal;
+    } else {
+      try {
+        final sw = Stopwatch()..start();
+        final addrs = await (dnsLookup ?? _defaultLookup)(host, lookupType)
+            .timeout(timeout);
+        sw.stop();
+        dnsMs = sw.elapsedMicroseconds / 1000.0;
+        if (addrs.isEmpty) {
+          return ProbeSample(
+            seq: seq,
+            timestamp: now,
+            status: ProbeStatus.error,
+            target: host,
+            dnsMs: dnsMs,
+            message: 'DNS 解析为空',
+          );
+        }
+        targetAddr = addrs.first;
+      } catch (_) {
+        return ProbeSample(
+          seq: seq,
+          timestamp: now,
+          status: ProbeStatus.error,
+          target: host,
+          message: 'DNS 解析失败',
+        );
+      }
+    }
+
+    final res = await NativeIcmpService.probeHop(
+      ip: targetAddr.address,
+      ttl: 64,
+      seq: seq,
+      timeoutMs: timeout.inMilliseconds,
+      isIpv6: targetAddr.type == InternetAddressType.IPv6,
+    );
+    return switch (res.status) {
+      IcmpProbeStatus.reply => ProbeSample(
+          seq: seq,
+          timestamp: now,
+          status: ProbeStatus.ok,
+          target: host,
+          resolvedIp: targetAddr.address,
+          rttMs: res.rttMs,
+          dnsMs: dnsMs,
+        ),
+      IcmpProbeStatus.destUnreach => ProbeSample(
+          seq: seq,
+          timestamp: now,
+          status: ProbeStatus.unreachable,
+          target: host,
+          resolvedIp: res.ip ?? targetAddr.address,
+          dnsMs: dnsMs,
+          message: '目标网络不可达',
+        ),
+      IcmpProbeStatus.ttlExceeded => ProbeSample(
+          seq: seq,
+          timestamp: now,
+          status: ProbeStatus.unreachable,
+          target: host,
+          resolvedIp: res.ip ?? targetAddr.address,
+          dnsMs: dnsMs,
+          message: 'TTL 超时',
+        ),
+      IcmpProbeStatus.timeout => ProbeSample(
+          seq: seq,
+          timestamp: now,
+          status: ProbeStatus.timeout,
+          target: host,
+          resolvedIp: targetAddr.address,
+          dnsMs: dnsMs,
+          message: '请求超时',
+        ),
+      IcmpProbeStatus.unsupported || IcmpProbeStatus.error => ProbeSample(
+          seq: seq,
+          timestamp: now,
+          status: ProbeStatus.error,
+          target: host,
+          resolvedIp: targetAddr.address,
+          dnsMs: dnsMs,
+          message: res.message ?? '原生 ICMP 不可用',
+        ),
+    };
   }
 
   /// Executes one single TCPing measuring DNS resolution & TCP handshake separately.

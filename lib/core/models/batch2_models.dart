@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/foundation.dart';
 
 import 'network_models.dart';
@@ -33,6 +35,17 @@ class TraceHop {
       rttsMs.isEmpty ? null : rttsMs.reduce((a, b) => a < b ? a : b);
   double? get worstMs =>
       rttsMs.isEmpty ? null : rttsMs.reduce((a, b) => a > b ? a : b);
+  double? get stdevMs {
+    if (rttsMs.isEmpty) return null;
+    if (rttsMs.length == 1) return 0.0;
+    final mean = avgMs!;
+    var sumSq = 0.0;
+    for (final v in rttsMs) {
+      final d = v - mean;
+      sumSq += d * d;
+    }
+    return math.sqrt(sumSq / rttsMs.length);
+  }
 
   TraceHop copyWith({
     String? ip,

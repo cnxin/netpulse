@@ -2,9 +2,14 @@
 #define RUNNER_FLUTTER_WINDOW_H_
 
 #include <flutter/dart_project.h>
+#include <flutter/encodable_value.h>
 #include <flutter/flutter_view_controller.h>
+#include <flutter/method_channel.h>
 
+#include <cstdint>
 #include <memory>
+#include <mutex>
+#include <unordered_map>
 
 #include "win32_window.h"
 
@@ -23,11 +28,33 @@ class FlutterWindow : public Win32Window {
                          LPARAM const lparam) noexcept override;
 
  private:
+  struct LifetimeState {
+    std::mutex mutex;
+    bool alive = false;
+  };
+
+  void RegisterIcmpChannel();
+
   // The project to run.
   flutter::DartProject project_;
 
   // The Flutter instance hosted by this window.
   std::unique_ptr<flutter::FlutterViewController> flutter_controller_;
+
+  // Native unprivileged ICMP channel for traceroute / MTR.
+  std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> icmp_channel_;
+
+  // Lifetime guard shared with detached ICMP probe worker threads.
+  std::shared_ptr<LifetimeState> lifetime_ = std::make_shared<LifetimeState>();
+
+  // Pending channel replies owned strictly on the UI thread.
+  uint64_t next_icmp_req_id_ = 1;
+  std::unordered_map<
+      uint64_t,
+      std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>>>
+      pending_icmp_results_;
+
+  bool wsa_initialized_ = false;
 };
 
 #endif  // RUNNER_FLUTTER_WINDOW_H_

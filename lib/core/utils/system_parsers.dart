@@ -436,7 +436,7 @@ class SystemParsers {
     return out.toList();
   }
 
-  /// Parses one hop line from `traceroute -n` (macOS/Linux) or `tracert -d` (Windows).
+  /// Parses one hop line from `traceroute -n` (macOS/Linux) or `tracert -d` (Windows, incl. Chinese `毫秒`).
   static ({int hop, String? ip, List<double> rttsMs, bool isTimeout})?
       parseTracerouteLine(String line) {
     final t = line.trim();
@@ -446,13 +446,14 @@ class SystemParsers {
     final hop = int.tryParse(hopMatch.group(1)!);
     if (hop == null || hop <= 0 || hop > 64) return null;
     final rest = hopMatch.group(2)!.trim();
-    if (rest.startsWith('*') && !RegExp(r'\d+\s*ms', caseSensitive: false).hasMatch(rest)) {
+    final rttRe = RegExp(r'(?:<)?([0-9]+(?:\.[0-9]+)?)\s*(?:ms|毫秒|\uFFFD+)', caseSensitive: false);
+    if (rest.startsWith('*') && !rttRe.hasMatch(rest)) {
       return (hop: hop, ip: null, rttsMs: const [], isTimeout: true);
     }
     final ipMatch = RegExp(r'\b(\d{1,3}(?:\.\d{1,3}){3})\b').firstMatch(rest) ??
-        RegExp(r'\b([0-9a-fA-F:]*:[0-9a-fA-F:]+)\b').firstMatch(rest);
+        RegExp(r'([0-9a-fA-F:]*:[0-9a-fA-F:]*:[0-9a-fA-F:]*)').firstMatch(rest);
     final rtts = <double>[];
-    for (final m in RegExp(r'(?:<)?([0-9]+(?:\.[0-9]+)?)\s*ms', caseSensitive: false).allMatches(rest)) {
+    for (final m in rttRe.allMatches(rest)) {
       final v = double.tryParse(m.group(1)!);
       if (v != null) rtts.add(v);
     }
@@ -463,6 +464,55 @@ class SystemParsers {
       return null;
     }
     return (hop: hop, ip: ipMatch?.group(1), rttsMs: rtts, isTimeout: ipMatch == null);
+  }
+
+  /// Parses single-TTL `ping -n -c 1 -t <ttl>` output (Android/Linux fallback).
+  /// Returns wire status: `reply` | `ttl_exceeded` | `dest_unreach` | `timeout`.
+  static ({String status, String? ip, double? rttMs}) parsePingHopOutput(
+    String output,
+    String targetIp,
+  ) {
+    final v4Re = RegExp(r'\b(\d{1,3}(?:\.\d{1,3}){3})\b');
+    final v6Re = RegExp(r'([0-9a-fA-F]*:[0-9a-fA-F:]*:[0-9a-fA-F:]*)');
+    final timeRe = RegExp(r'time[=<]\s*([0-9]+(?:\.[0-9]+)?)\s*ms', caseSensitive: false);
+
+    String? extractIp(String line) {
+      final m4 = v4Re.firstMatch(line);
+      if (m4 != null) return m4.group(1);
+      final m6 = v6Re.firstMatch(line);
+      if (m6 != null) {
+        final raw = m6.group(1)!.replaceAll(RegExp(r':$'), '');
+        if (raw.contains(':')) return raw;
+      }
+      return null;
+    }
+
+    for (final rawLine in output.split(RegExp(r'\r?\n'))) {
+      final line = rawLine.trim();
+      if (line.isEmpty) continue;
+      final lower = line.toLowerCase();
+      if (lower.startsWith('ping ') ||
+          lower.startsWith('ping6 ') ||
+          lower.startsWith('---') ||
+          lower.startsWith('rtt ') ||
+          lower.startsWith('round-trip ')) {
+        continue;
+      }
+      final ip = extractIp(line);
+      final rtt = double.tryParse(timeRe.firstMatch(line)?.group(1) ?? '');
+      if (lower.contains('time to live exceeded') ||
+          lower.contains('hop limit exceeded') ||
+          lower.contains('time exceeded')) {
+        return (status: 'ttl_exceeded', ip: ip, rttMs: rtt);
+      }
+      if (lower.contains('bytes from') || (rtt != null && ip != null)) {
+        return (status: 'reply', ip: ip ?? targetIp, rttMs: rtt);
+      }
+      if (lower.contains('unreachable')) {
+        return (status: 'dest_unreach', ip: ip, rttMs: rtt);
+      }
+    }
+    return (status: 'timeout', ip: null, rttMs: null);
   }
 
   /// Parses `/etc/hosts` or Windows `hosts` file into active & commented IP entries.

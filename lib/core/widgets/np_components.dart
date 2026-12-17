@@ -650,6 +650,7 @@ class NpPageHeader extends StatelessWidget {
     this.eyebrow,
     this.trailing,
     this.onBack,
+    this.compactOnMobile = false,
   });
 
   final String title;
@@ -657,10 +658,33 @@ class NpPageHeader extends StatelessWidget {
   final String? eyebrow;
   final Widget? trailing;
   final VoidCallback? onBack;
+  final bool compactOnMobile;
 
   @override
   Widget build(BuildContext context) {
     final t = NetPulseTokens.of(context);
+    final compact = MediaQuery.sizeOf(context).width < 820 && (onBack != null || compactOnMobile);
+    if (compact) {
+      final hasSub = subtitle != null && subtitle!.isNotEmpty;
+      if (!hasSub && trailing == null) return const SizedBox.shrink();
+      return SizedBox(
+        width: double.infinity,
+        child: Wrap(
+          alignment: WrapAlignment.spaceBetween,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: 12,
+          runSpacing: 10,
+          children: [
+            if (hasSub)
+              Text(
+                subtitle!,
+                style: TextStyle(fontSize: 12.5, color: t.muted, height: 1.4),
+              ),
+            ?trailing,
+          ],
+        ),
+      );
+    }
     return LayoutBuilder(
       builder: (context, c) {
         final narrow = c.maxWidth < 600;

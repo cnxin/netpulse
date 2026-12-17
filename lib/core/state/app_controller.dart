@@ -11,6 +11,29 @@ import '../models/v2_models.dart';
 import '../services/capture_proxy_service.dart';
 
 @immutable
+class NavEntry {
+  const NavEntry({
+    required this.tab,
+    this.activeToolId,
+    this.toolCategory = 'all',
+  });
+
+  final MainTab tab;
+  final String? activeToolId;
+  final String toolCategory;
+
+  @override
+  bool operator ==(Object other) =>
+      other is NavEntry &&
+      other.tab == tab &&
+      other.activeToolId == activeToolId &&
+      other.toolCategory == toolCategory;
+
+  @override
+  int get hashCode => Object.hash(tab, activeToolId, toolCategory);
+}
+
+@immutable
 class PendingNavigation {
   const PendingNavigation({
     this.probeMode,
@@ -64,6 +87,8 @@ class AppController extends ChangeNotifier {
   MainTab _activeTab = MainTab.overview;
   String? _activeToolId;
   String _selectedToolCategory = 'all';
+  static const int _maxHistoryLength = 20;
+  final List<NavEntry> _history = [];
   PendingNavigation? _pending;
   ToolboxViewMode _toolboxViewDesktop = ToolboxViewMode.card;
   ToolboxViewMode _toolboxViewMobile = ToolboxViewMode.grid;
@@ -123,6 +148,11 @@ class AppController extends ChangeNotifier {
   MainTab get activeTab => _activeTab;
   String? get activeToolId => _activeToolId;
   String get selectedToolCategory => _selectedToolCategory;
+  bool get canGoBack =>
+      _history.isNotEmpty ||
+      (_activeTab == MainTab.toolbox && _activeToolId != null) ||
+      _activeTab != MainTab.overview;
+  List<NavEntry> get navigationHistory => List.unmodifiable(_history);
   PendingNavigation? get pending => _pending;
   ToolboxViewMode get toolboxViewDesktop => _toolboxViewDesktop;
   ToolboxViewMode get toolboxViewMobile => _toolboxViewMobile;
@@ -322,40 +352,131 @@ class AppController extends ChangeNotifier {
     notifyListeners();
   }
 
-  void selectTab(MainTab tab) {
-    _activeTab = tab;
-    if (tab != MainTab.toolbox) {
-      // Keep activeToolId null when returning via top-level nav
+  NavEntry _currentNavEntry() {
+    if (_activeTab == MainTab.toolbox) {
+      return NavEntry(
+        tab: MainTab.toolbox,
+        activeToolId: _activeToolId,
+        toolCategory: _selectedToolCategory,
+      );
+    }
+    return NavEntry(tab: _activeTab);
+  }
+
+  void _navigateTo({
+    required MainTab tab,
+    String? activeToolId,
+    String? toolCategory,
+    PendingNavigation? pending,
+  }) {
+    final nextCategory = toolCategory ?? _selectedToolCategory;
+    final nextToolId = tab == MainTab.toolbox ? activeToolId : null;
+    final next = tab == MainTab.toolbox
+        ? NavEntry(
+            tab: MainTab.toolbox,
+            activeToolId: nextToolId,
+            toolCategory: nextCategory,
+          )
+        : NavEntry(tab: tab);
+    final current = _currentNavEntry();
+
+    if (next == current) {
+      if (pending != null) {
+        _pending = pending;
+        notifyListeners();
+      }
+      return;
+    }
+
+    if (next.tab == MainTab.overview && next.activeToolId == null) {
+      _history.clear();
+    } else {
+      final existingIdx = _history.indexOf(next);
+      if (existingIdx >= 0) {
+        _history.removeRange(existingIdx, _history.length);
+      } else {
+        _history.add(current);
+        if (_history.length > _maxHistoryLength) {
+          _history.removeAt(0);
+        }
+      }
+    }
+
+    _activeTab = next.tab;
+    if (next.tab == MainTab.toolbox) {
+      _activeToolId = next.activeToolId;
+      _selectedToolCategory = next.toolCategory;
+    } else {
+      _activeToolId = null;
+    }
+    if (pending != null) {
+      _pending = pending;
     }
     notifyListeners();
+  }
+
+  /// Pops the deduplicated navigation stack. Returns `false` only at the overview root.
+  bool goBack() {
+    _pending = null;
+    if (_history.isNotEmpty) {
+      final prev = _history.removeLast();
+      _activeTab = prev.tab;
+      if (prev.tab == MainTab.toolbox) {
+        _activeToolId = prev.activeToolId;
+        _selectedToolCategory = prev.toolCategory;
+      } else {
+        _activeToolId = null;
+      }
+      notifyListeners();
+      return true;
+    }
+    if (_activeTab == MainTab.toolbox && _activeToolId != null) {
+      _activeToolId = null;
+      notifyListeners();
+      return true;
+    }
+    if (_activeTab != MainTab.overview) {
+      _activeTab = MainTab.overview;
+      _activeToolId = null;
+      notifyListeners();
+      return true;
+    }
+    return false;
+  }
+
+  void selectTab(MainTab tab) {
+    _navigateTo(tab: tab, activeToolId: null);
   }
 
   void openTool(String toolId, {String? initialInput}) {
-    _activeTab = MainTab.toolbox;
-    _activeToolId = toolId;
-    if (initialInput != null && initialInput.trim().isNotEmpty) {
-      _pending = PendingNavigation(toolInput: initialInput.trim());
-    }
-    notifyListeners();
+    final trimmed = initialInput?.trim();
+    _navigateTo(
+      tab: MainTab.toolbox,
+      activeToolId: toolId,
+      pending: (trimmed != null && trimmed.isNotEmpty)
+          ? PendingNavigation(toolInput: trimmed)
+          : null,
+    );
   }
 
   void openCodecTab(String tab, {String? initialInput}) {
-    _activeTab = MainTab.toolbox;
-    _activeToolId = ToolIds.codec;
-    _pending = PendingNavigation(
-      codecTab: tab,
-      toolInput: (initialInput != null && initialInput.trim().isNotEmpty)
-          ? initialInput.trim()
-          : null,
+    final trimmed = initialInput?.trim();
+    _navigateTo(
+      tab: MainTab.toolbox,
+      activeToolId: ToolIds.codec,
+      pending: PendingNavigation(
+        codecTab: tab,
+        toolInput: (trimmed != null && trimmed.isNotEmpty) ? trimmed : null,
+      ),
     );
-    notifyListeners();
   }
 
   void openApiDraft(ApiRequestItem draft, {ApiResponseResult? previewResponse}) {
-    _activeTab = MainTab.toolbox;
-    _activeToolId = ToolIds.apiDebug;
-    _pending = PendingNavigation(apiDraft: draft, apiPreviewResponse: previewResponse);
-    notifyListeners();
+    _navigateTo(
+      tab: MainTab.toolbox,
+      activeToolId: ToolIds.apiDebug,
+      pending: PendingNavigation(apiDraft: draft, apiPreviewResponse: previewResponse),
+    );
   }
 
   void setToolboxView({required bool isDesktop, required ToolboxViewMode mode}) {
@@ -461,33 +582,35 @@ class AppController extends ChangeNotifier {
   }
 
   void setToolCategory(String category) {
+    if (_activeTab == MainTab.toolbox) {
+      _navigateTo(tab: MainTab.toolbox, activeToolId: _activeToolId, toolCategory: category);
+      return;
+    }
     if (_selectedToolCategory == category) return;
     _selectedToolCategory = category;
     notifyListeners();
   }
 
   void openToolboxCategory(String category) {
-    _activeTab = MainTab.toolbox;
-    _activeToolId = null;
-    _selectedToolCategory = category;
-    notifyListeners();
+    _navigateTo(tab: MainTab.toolbox, activeToolId: null, toolCategory: category);
   }
 
   void closeActiveTool() {
-    _activeToolId = null;
-    notifyListeners();
+    goBack();
   }
 
   void jumpToProbe(ProbeMode mode, String host, {int? port}) {
-    _activeTab = MainTab.probe;
-    _pending = PendingNavigation(probeMode: mode, probeHost: host, probePort: port);
-    notifyListeners();
+    _navigateTo(
+      tab: MainTab.probe,
+      pending: PendingNavigation(probeMode: mode, probeHost: host, probePort: port),
+    );
   }
 
   void jumpToRouteLookup(String query) {
-    _activeTab = MainTab.routes;
-    _pending = PendingNavigation(routeQuery: query);
-    notifyListeners();
+    _navigateTo(
+      tab: MainTab.routes,
+      pending: PendingNavigation(routeQuery: query),
+    );
   }
 
   PendingNavigation? consumePending() {

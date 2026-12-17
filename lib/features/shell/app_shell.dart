@@ -1,3 +1,4 @@
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/data/tool_registry.dart';
@@ -16,7 +17,7 @@ import '../routes/routes_page.dart';
 import '../settings/settings_page.dart';
 import '../toolbox/toolbox_page.dart';
 
-class AppShell extends StatelessWidget {
+class AppShell extends StatefulWidget {
   const AppShell({super.key});
 
   static const double _sidebarWidth = 244;
@@ -36,6 +37,14 @@ class AppShell extends StatelessWidget {
     (MainTab.toolbox, '工具箱', Icons.grid_view_rounded),
   ];
 
+  @override
+  State<AppShell> createState() => _AppShellState();
+}
+
+class _AppShellState extends State<AppShell> {
+  DateTime? _lastBackAt;
+  double _edgeDragDx = 0;
+
   int _indexFor(MainTab tab) => switch (tab) {
         MainTab.overview => 0,
         MainTab.lan => 1,
@@ -48,7 +57,7 @@ class AppShell extends StatelessWidget {
   String _mobileTitleFor(AppController ctrl) {
     if (ctrl.activeTab == MainTab.toolbox) {
       if (ctrl.activeToolId != null) {
-        return findToolMeta(ctrl.activeToolId!)?.categoryLabel ?? '工具箱';
+        return findToolMeta(ctrl.activeToolId!)?.title ?? '工具箱';
       }
       if (ctrl.selectedToolCategory == 'fav') return '已收藏工具';
       return findToolModule(ctrl.selectedToolCategory)?.title ?? '工具箱';
@@ -63,11 +72,25 @@ class AppShell extends StatelessWidget {
     };
   }
 
+  void _handleMobileBack(BuildContext context, AppController ctrl) {
+    if (ctrl.goBack()) {
+      return;
+    }
+    final now = DateTime.now();
+    if (_lastBackAt != null && now.difference(_lastBackAt!) < const Duration(seconds: 2)) {
+      _lastBackAt = null;
+      SystemNavigator.pop();
+      return;
+    }
+    _lastBackAt = now;
+    showNotice(context, '再按一次返回桌面');
+  }
+
   @override
   Widget build(BuildContext context) {
     final t = NetPulseTokens.of(context);
     final ctrl = AppScope.of(context);
-    final width = MediaQuery.of(context).size.width;
+    final width = MediaQuery.sizeOf(context).width;
     final isDesktop = width >= 820;
 
     final body = IndexedStack(
@@ -88,14 +111,14 @@ class AppShell extends StatelessWidget {
         body: Row(
           children: [
             _DesktopSidebar(
-              width: _sidebarWidth,
+              width: AppShell._sidebarWidth,
               ctrl: ctrl,
-              workspaceItems: _workspaceItems,
+              workspaceItems: AppShell._workspaceItems,
             ),
             Expanded(
               child: Column(
                 children: [
-                  _TopStatusBar(ctrl: ctrl, isDesktop: true, width: width - _sidebarWidth),
+                  _TopStatusBar(ctrl: ctrl, isDesktop: true, width: width - AppShell._sidebarWidth),
                   Expanded(child: body),
                 ],
               ),
@@ -105,50 +128,167 @@ class AppShell extends StatelessWidget {
       );
     }
 
-    final bottomIdx = ctrl.activeTab == MainTab.settings ? 0 : _indexFor(ctrl.activeTab);
-    return Scaffold(
-      backgroundColor: t.canvas,
-      body: SafeArea(
-        bottom: false,
-        child: Column(
-          children: [
-            _TopStatusBar(
-              ctrl: ctrl,
-              isDesktop: false,
-              width: width,
-              mobileTitle: _mobileTitleFor(ctrl),
-            ),
-            Expanded(child: body),
-          ],
+    final canEdgeSwipeBack = (ctrl.activeTab == MainTab.toolbox && ctrl.activeToolId != null) ||
+        ctrl.activeTab == MainTab.settings;
+
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) {
+          _handleMobileBack(context, ctrl);
+        }
+      },
+      child: Scaffold(
+        backgroundColor: t.canvas,
+        body: SafeArea(
+          bottom: false,
+          child: Column(
+            children: [
+              _TopStatusBar(
+                ctrl: ctrl,
+                isDesktop: false,
+                width: width,
+                mobileTitle: _mobileTitleFor(ctrl),
+              ),
+              Expanded(
+                child: Stack(
+                  children: [
+                    body,
+                    if (canEdgeSwipeBack)
+                      Positioned(
+                        left: 0,
+                        top: 0,
+                        bottom: 0,
+                        width: 24,
+                        child: GestureDetector(
+                          key: const Key('mobile_edge_swipe_back'),
+                          behavior: HitTestBehavior.translucent,
+                          onHorizontalDragStart: (_) => _edgeDragDx = 0,
+                          onHorizontalDragUpdate: (d) => _edgeDragDx += d.delta.dx,
+                          onHorizontalDragCancel: () => _edgeDragDx = 0,
+                          onHorizontalDragEnd: (d) {
+                            final vx = d.primaryVelocity ?? 0;
+                            final shouldPop = _edgeDragDx > 72 || (vx > 320 && _edgeDragDx > 24);
+                            _edgeDragDx = 0;
+                            if (shouldPop) {
+                              HapticFeedback.lightImpact();
+                              ctrl.goBack();
+                            }
+                          },
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ],
+          ),
         ),
-      ),
-      bottomNavigationBar: Container(
-        decoration: BoxDecoration(
-          color: t.surface,
-          border: Border(top: BorderSide(color: t.border)),
-        ),
-        child: NavigationBar(
-          height: 64,
-          elevation: 0,
-          backgroundColor: t.surface,
-          indicatorColor: t.accentSoft,
-          selectedIndex: bottomIdx,
-          labelBehavior: NavigationDestinationLabelBehavior.alwaysShow,
-          onDestinationSelected: (i) {
-            final tab = _mobileNavItems[i].$1;
+        bottomNavigationBar: _MobileBottomBar(
+          items: AppShell._mobileNavItems,
+          activeTab: ctrl.activeTab,
+          onSelect: (tab) {
             if (tab == MainTab.toolbox && ctrl.activeTab == MainTab.toolbox) {
               ctrl.openToolboxCategory('all');
               return;
             }
             ctrl.selectTab(tab);
           },
-          destinations: _mobileNavItems
-              .map((it) => NavigationDestination(
-                    icon: Icon(it.$3, size: 21, color: t.muted),
-                    selectedIcon: Icon(it.$3, size: 21, color: t.accent),
-                    label: it.$2,
-                  ))
-              .toList(),
+        ),
+      ),
+    );
+  }
+}
+
+class _MobileBottomBar extends StatelessWidget {
+  const _MobileBottomBar({
+    required this.items,
+    required this.activeTab,
+    required this.onSelect,
+  });
+
+  final List<(MainTab tab, String shortLabel, IconData icon)> items;
+  final MainTab activeTab;
+  final ValueChanged<MainTab> onSelect;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = NetPulseTokens.of(context);
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: t.surface,
+        border: Border(top: BorderSide(color: t.border)),
+      ),
+      child: SafeArea(
+        top: false,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(8, 6, 8, 6),
+          child: Row(
+            children: [
+              for (final it in items)
+                Expanded(
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 2),
+                    child: Semantics(
+                      button: true,
+                      selected: activeTab == it.$1,
+                      label: it.$2,
+                      child: Material(
+                        key: Key('mobile_nav_tile_${it.$1.name}'),
+                        color: activeTab == it.$1 ? t.accentSoft : Colors.transparent,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(14),
+                          side: activeTab == it.$1
+                              ? BorderSide(
+                                  color: isDark
+                                      ? t.borderStrong
+                                      : t.accentBorder.withValues(alpha: 0.6),
+                                )
+                              : BorderSide.none,
+                        ),
+                        clipBehavior: Clip.antiAlias,
+                        child: InkWell(
+                          key: Key('mobile_nav_${it.$1.name}'),
+                          borderRadius: BorderRadius.circular(14),
+                          splashColor: t.accent.withValues(alpha: 0.14),
+                          highlightColor: t.accent.withValues(alpha: 0.08),
+                          onTap: () {
+                            HapticFeedback.selectionClick();
+                            onSelect(it.$1);
+                          },
+                          child: SizedBox(
+                            height: 52,
+                            child: Column(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                Icon(
+                                  it.$3,
+                                  size: 21,
+                                  color: activeTab == it.$1 ? t.accent : t.muted,
+                                ),
+                                const SizedBox(height: 3),
+                                Text(
+                                  it.$2,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    fontWeight:
+                                        activeTab == it.$1 ? FontWeight.w600 : FontWeight.w500,
+                                    color: activeTab == it.$1 ? t.accent : t.muted,
+                                    height: 1.1,
+                                  ),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+            ],
+          ),
         ),
       ),
     );
@@ -454,8 +594,18 @@ class _TopStatusBar extends StatelessWidget {
             Expanded(
               child: Row(
                 children: [
-                  const NpBrandMark(size: 28),
-                  const SizedBox(width: 10),
+                  if (activeTool != null || ctrl.activeTab == MainTab.settings) ...[
+                    _TopIconBtn(
+                      key: const Key('mobile_topbar_back'),
+                      icon: Icons.arrow_back_rounded,
+                      tooltip: '返回',
+                      onTap: ctrl.goBack,
+                    ),
+                    const SizedBox(width: 6),
+                  ] else ...[
+                    const NpBrandMark(size: 28),
+                    const SizedBox(width: 10),
+                  ],
                   Expanded(
                     child: Text(
                       mobileTitle ?? 'NetPulse',
@@ -617,6 +767,7 @@ class _SearchTrigger extends StatelessWidget {
 
 class _TopIconBtn extends StatelessWidget {
   const _TopIconBtn({
+    super.key,
     required this.icon,
     required this.tooltip,
     required this.onTap,

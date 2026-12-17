@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/models/batch2_models.dart';
+import '../../core/services/native_icmp_service.dart';
 import '../../core/services/traceroute_service.dart';
 import '../../core/state/app_controller.dart';
 import '../../core/theme/app_tokens.dart';
@@ -24,16 +25,21 @@ class _TracerouteViewState extends State<TracerouteView> {
   bool _ipv6 = false;
   bool _mtr = false;
   bool _lookupGeo = true;
+  IcmpProbeMode _mode = IcmpProbeMode.icmp;
   bool _running = false;
-  bool _cancelled = false;
   int _round = 0;
+  String? _resolvedIp;
+  String? _engineLabel;
   String? _note;
   List<TraceHop> _hops = const [];
-  StreamSubscription? _sub;
+  TraceCancellationToken? _cancelToken;
+  StreamSubscription<TraceUpdate>? _sub;
+
+  bool get _supportsUdpChoice => PlatformInfo.isAndroid || PlatformInfo.isLinux;
 
   @override
   void dispose() {
-    _cancelled = true;
+    _cancelToken?.cancel();
     _sub?.cancel();
     _hostCtrl.dispose();
     super.dispose();
@@ -44,38 +50,62 @@ class _TracerouteViewState extends State<TracerouteView> {
       showNotice(context, '请输入目标域名或 IP');
       return;
     }
-    _cancelled = false;
+    _cancelToken?.cancel();
+    _sub?.cancel();
+    final token = TraceCancellationToken();
+    _cancelToken = token;
     setState(() {
       _running = true;
       _round = 0;
+      _resolvedIp = null;
+      _engineLabel = null;
       _note = null;
       _hops = const [];
     });
-    _sub?.cancel();
     _sub = TracerouteService.trace(
       rawHost: _hostCtrl.text,
       maxHops: _maxHops,
       ipv6: _ipv6,
       continuous: _mtr,
       lookupGeo: _lookupGeo && !ctrl.offlineMode,
-      isCancelled: () => _cancelled,
+      mode: _supportsUdpChoice ? _mode : IcmpProbeMode.icmp,
+      cancelToken: token,
     ).listen((ev) {
-      if (!mounted) return;
+      if (!mounted || token.isCancelled) return;
       setState(() {
         _hops = ev.hops;
         _round = ev.round;
         _running = ev.running;
+        if (ev.resolvedIp != null) _resolvedIp = ev.resolvedIp;
+        if (ev.engineLabel != null) _engineLabel = ev.engineLabel;
         if (ev.note != null) _note = ev.note;
       });
     }, onDone: () {
-      if (mounted) setState(() => _running = false);
+      if (mounted && identical(_cancelToken, token)) {
+        setState(() => _running = false);
+      }
     });
   }
 
   void _stop() {
-    _cancelled = true;
+    _cancelToken?.cancel();
+    _cancelToken = null;
     _sub?.cancel();
+    _sub = null;
     setState(() => _running = false);
+  }
+
+  String _fmtMs(double? v) => v == null ? '—' : v.toStringAsFixed(1);
+
+  void _copyResults() {
+    final header = '#\tHost\tLoss%\tSnt\tLast\tAvg\tBest\tWrst\tStDev\tGeo';
+    final rows = _hops.map((h) {
+      final geo = [h.geo, h.asn].where((e) => e != null && e.isNotEmpty).join(' ');
+      return '${h.hop}\t${h.ip ?? "*"}\t${h.lossPercent.toStringAsFixed(0)}%\t${h.sent}\t'
+          '${_fmtMs(h.lastMs)}\t${_fmtMs(h.avgMs)}\t${_fmtMs(h.bestMs)}\t'
+          '${_fmtMs(h.worstMs)}\t${_fmtMs(h.stdevMs)}\t$geo';
+    });
+    copyWithToast(context, [header, ...rows].join('\n'), label: '已复制路由追踪结果');
   }
 
   @override
@@ -84,16 +114,14 @@ class _TracerouteViewState extends State<TracerouteView> {
     final ctrl = AppScope.of(context);
     final maxAvg = _hops.map((h) => h.avgMs ?? 0.0).fold<double>(50.0, math.max);
 
+    final subtitleParts = <String>[
+      if (_resolvedIp != null && _resolvedIp!.isNotEmpty) _resolvedIp!,
+      if (_round > 0) '第 $_round 轮 · 共 ${_hops.length} 跳' else '等待开始',
+    ];
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (PlatformInfo.isIOS) ...[
-          const NpBanner(
-            message: 'iOS 沙盒暂不支持调用系统 traceroute，请在 Windows / macOS / Android 端使用。',
-            tone: NpTone.warn,
-          ),
-          const SizedBox(height: 12),
-        ],
         NpCard(
           padding: const EdgeInsets.all(14),
           child: Column(
@@ -106,7 +134,9 @@ class _TracerouteViewState extends State<TracerouteView> {
                       controller: _hostCtrl,
                       style: monoText(context, size: 13),
                       onSubmitted: (_) => _start(ctrl),
-                      decoration: const InputDecoration(hintText: '输入目标域名或 IP，如 223.5.5.5 / github.com'),
+                      decoration: const InputDecoration(
+                        hintText: '输入目标域名或 IP，如 223.5.5.5 / github.com',
+                      ),
                     ),
                   ),
                   const SizedBox(width: 8),
@@ -119,10 +149,27 @@ class _TracerouteViewState extends State<TracerouteView> {
               ),
               const SizedBox(height: 10),
               Wrap(
-                spacing: 12,
+                spacing: 10,
                 runSpacing: 8,
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
+                  if (_supportsUdpChoice)
+                    NpDropdown<IcmpProbeMode>(
+                      value: _mode,
+                      height: 32,
+                      items: const [
+                        (IcmpProbeMode.icmp, 'ICMP'),
+                        (IcmpProbeMode.udp, 'UDP'),
+                      ],
+                      onChanged: (v) => setState(() => _mode = v),
+                    )
+                  else
+                    const NpPill(
+                      '协议 ICMP',
+                      mono: true,
+                      rounded: false,
+                      padding: EdgeInsets.symmetric(horizontal: 10, vertical: 7),
+                    ),
                   NpDropdown<int>(
                     value: _maxHops,
                     height: 32,
@@ -138,7 +185,10 @@ class _TracerouteViewState extends State<TracerouteView> {
                   Row(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      SizedBox(height: 24, child: Switch(value: _mtr, onChanged: (v) => setState(() => _mtr = v))),
+                      SizedBox(
+                        height: 24,
+                        child: Switch(value: _mtr, onChanged: (v) => setState(() => _mtr = v)),
+                      ),
                       Text('MTR 持续刷新', style: TextStyle(fontSize: 12, color: t.ink2)),
                     ],
                   ),
@@ -149,10 +199,14 @@ class _TracerouteViewState extends State<TracerouteView> {
                         height: 24,
                         child: Switch(
                           value: _lookupGeo && !ctrl.offlineMode,
-                          onChanged: ctrl.offlineMode ? null : (v) => setState(() => _lookupGeo = v),
+                          onChanged:
+                              ctrl.offlineMode ? null : (v) => setState(() => _lookupGeo = v),
                         ),
                       ),
-                      Text('节点归属地', style: TextStyle(fontSize: 12, color: ctrl.offlineMode ? t.muted : t.ink2)),
+                      Text(
+                        '节点归属地',
+                        style: TextStyle(fontSize: 12, color: ctrl.offlineMode ? t.muted : t.ink2),
+                      ),
                     ],
                   ),
                 ],
@@ -167,20 +221,35 @@ class _TracerouteViewState extends State<TracerouteView> {
         const SizedBox(height: 14),
         NpSectionHeader(
           title: _mtr ? 'MTR 逐跳统计' : '路由追踪路径',
-          subtitle: _round > 0 ? '第 $_round 轮 · 共 ${_hops.length} 跳' : '等待开始',
-          trailing: _running
-              ? SizedBox(width: 14, height: 14, child: CircularProgressIndicator(strokeWidth: 2, color: t.accent))
-              : (_hops.isNotEmpty
-                  ? InkWell(
-                      onTap: () {
-                        final text = _hops
-                            .map((h) => '${h.hop}\t${h.ip ?? "*"}\tloss=${h.lossPercent.toStringAsFixed(0)}%\tavg=${h.avgMs?.toStringAsFixed(1) ?? "-"}ms\t${h.geo ?? ""} ${h.asn ?? ""}')
-                            .join('\n');
-                        copyWithToast(context, text, label: '已复制路由追踪结果');
-                      },
-                      child: Text('复制结果', style: TextStyle(fontSize: 12, color: t.accent)),
-                    )
-                  : null),
+          subtitle: subtitleParts.join(' · '),
+          trailing: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (_engineLabel != null) ...[
+                NpPill(
+                  _engineLabel!,
+                  tone: _engineLabel!.startsWith('原生') ? NpTone.accent : NpTone.warn,
+                  rounded: true,
+                ),
+                const SizedBox(width: 8),
+              ],
+              if (_running)
+                SizedBox(
+                  width: 14,
+                  height: 14,
+                  child: CircularProgressIndicator(strokeWidth: 2, color: t.accent),
+                )
+              else if (_hops.isNotEmpty)
+                InkWell(
+                  onTap: _copyResults,
+                  borderRadius: BorderRadius.circular(6),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                    child: Text('复制结果', style: TextStyle(fontSize: 12, color: t.accent)),
+                  ),
+                ),
+            ],
+          ),
         ),
         const SizedBox(height: 10),
         NpCard(
@@ -190,78 +259,250 @@ class _TracerouteViewState extends State<TracerouteView> {
                   icon: Icons.route_rounded,
                   message: _running ? '正在探测第 1 跳...' : '点击「开始追踪」查看逐跳节点、延迟与丢包',
                 )
-              : ListView.separated(
-                  shrinkWrap: true,
-                  physics: const NeverScrollableScrollPhysics(),
-                  itemCount: _hops.length,
-                  separatorBuilder: (_, _) => Divider(color: t.border),
-                  itemBuilder: (_, i) {
-                    final h = _hops[i];
-                    final avg = h.avgMs;
-                    final ratio = avg == null ? 0.0 : (avg / maxAvg).clamp(0.04, 1.0);
-                    final lossTone = h.lossPercent >= 50
-                        ? NpTone.err
-                        : (h.lossPercent > 0 ? NpTone.warn : NpTone.ok);
-                    return Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
-                      child: Row(
-                        children: [
-                          SizedBox(
-                            width: 30,
-                            child: Text('${h.hop}', style: monoText(context, size: 12, weight: FontWeight.w700, color: t.muted)),
-                          ),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
+              : LayoutBuilder(
+                  builder: (context, c) {
+                    final wide = c.maxWidth >= 660;
+                    return Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        if (wide)
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 8),
+                            decoration: BoxDecoration(
+                              color: t.surface2,
+                              border: Border(bottom: BorderSide(color: t.border)),
+                            ),
+                            child: Row(
                               children: [
-                                if (h.isTimeout)
-                                  Text('*  (请求超时 / 节点禁回 ICMP)', style: monoText(context, size: 12, color: t.muted))
-                                else
-                                  NpCopyable(display: h.ip!),
-                                if (h.geo != null || h.asn != null)
-                                  Padding(
-                                    padding: const EdgeInsets.only(left: 4),
-                                    child: Text(
-                                      [h.geo, h.asn].where((e) => e != null && e.isNotEmpty).join(' · '),
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: TextStyle(fontSize: 12, color: t.muted),
-                                    ),
-                                  ),
-                                if (avg != null) ...[
-                                  const SizedBox(height: 5),
-                                  ClipRRect(
-                                    borderRadius: BorderRadius.circular(999),
-                                    child: LinearProgressIndicator(
-                                      value: ratio,
-                                      minHeight: 4,
-                                      backgroundColor: t.surface2,
-                                      color: avg > 150 ? t.err : (avg > 80 ? t.warn : t.chart1),
-                                    ),
-                                  ),
-                                ],
+                                SizedBox(
+                                  width: 28,
+                                  child: Text('#', style: _hdrStyle(t)),
+                                ),
+                                Expanded(child: Text('节点', style: _hdrStyle(t))),
+                                SizedBox(
+                                  width: 82,
+                                  child: Text('丢包 (发)', textAlign: TextAlign.right, style: _hdrStyle(t)),
+                                ),
+                                SizedBox(
+                                  width: 58,
+                                  child: Text('Last', textAlign: TextAlign.right, style: _hdrStyle(t)),
+                                ),
+                                SizedBox(
+                                  width: 58,
+                                  child: Text('Avg', textAlign: TextAlign.right, style: _hdrStyle(t)),
+                                ),
+                                SizedBox(
+                                  width: 58,
+                                  child: Text('Best', textAlign: TextAlign.right, style: _hdrStyle(t)),
+                                ),
+                                SizedBox(
+                                  width: 58,
+                                  child: Text('Wrst', textAlign: TextAlign.right, style: _hdrStyle(t)),
+                                ),
+                                SizedBox(
+                                  width: 56,
+                                  child: Text('StDev', textAlign: TextAlign.right, style: _hdrStyle(t)),
+                                ),
                               ],
                             ),
                           ),
-                          const SizedBox(width: 10),
-                          Column(
-                            crossAxisAlignment: CrossAxisAlignment.end,
-                            children: [
-                              Text(
-                                avg != null ? '${avg.toStringAsFixed(1)} ms' : '—',
-                                style: monoText(context, size: 12, weight: FontWeight.w700, color: avg != null ? t.ink : t.muted),
-                              ),
-                              const SizedBox(height: 2),
-                              NpPill('${h.lossPercent.toStringAsFixed(0)}% (${h.sent})', tone: lossTone, mono: true, rounded: false),
-                            ],
-                          ),
-                        ],
-                      ),
+                        ListView.separated(
+                          shrinkWrap: true,
+                          physics: const NeverScrollableScrollPhysics(),
+                          itemCount: _hops.length,
+                          separatorBuilder: (_, _) => Divider(height: 1, color: t.border),
+                          itemBuilder: (_, i) => _buildHopRow(context, t, _hops[i], maxAvg, wide),
+                        ),
+                      ],
                     );
                   },
                 ),
         ),
       ],
+    );
+  }
+
+  TextStyle _hdrStyle(NetPulseTokens t) => TextStyle(
+        fontSize: 11.5,
+        fontWeight: FontWeight.w600,
+        color: t.muted,
+      );
+
+  Widget _buildHopRow(
+    BuildContext context,
+    NetPulseTokens t,
+    TraceHop h,
+    double maxAvg,
+    bool wide,
+  ) {
+    final avg = h.avgMs;
+    final ratio = avg == null ? 0.0 : (avg / maxAvg).clamp(0.04, 1.0);
+    final lossTone =
+        h.lossPercent >= 50 ? NpTone.err : (h.lossPercent > 0 ? NpTone.warn : NpTone.ok);
+    final barColor = avg == null ? t.surface2 : (avg > 150 ? t.err : (avg > 80 ? t.warn : t.chart1));
+    final geoText = [h.geo, h.asn].where((e) => e != null && e.isNotEmpty).join(' · ');
+
+    final hostColumn = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (h.isTimeout)
+          Text(
+            '*  (请求超时 / 节点禁回 ICMP)',
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: monoText(context, size: 12, color: t.muted),
+          )
+        else
+          NpCopyable(display: h.ip!),
+        if (geoText.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.only(left: 4),
+            child: Text(
+              geoText,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(fontSize: 11.5, color: t.muted),
+            ),
+          ),
+        if (avg != null) ...[
+          const SizedBox(height: 5),
+          ClipRRect(
+            borderRadius: BorderRadius.circular(999),
+            child: LinearProgressIndicator(
+              value: ratio,
+              minHeight: 4,
+              backgroundColor: t.surface2,
+              color: barColor,
+            ),
+          ),
+        ],
+      ],
+    );
+
+    if (wide) {
+      return Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+        child: Row(
+          children: [
+            SizedBox(
+              width: 28,
+              child: Text(
+                '${h.hop}',
+                style: monoText(context, size: 12, weight: FontWeight.w700, color: t.muted),
+              ),
+            ),
+            Expanded(child: hostColumn),
+            const SizedBox(width: 8),
+            SizedBox(
+              width: 82,
+              child: Align(
+                alignment: Alignment.centerRight,
+                child: NpPill(
+                  '${h.lossPercent.toStringAsFixed(0)}% (${h.sent})',
+                  tone: lossTone,
+                  mono: true,
+                  rounded: false,
+                ),
+              ),
+            ),
+            _numCell(context, _fmtMs(h.lastMs), 58, t.ink2),
+            _numCell(context, _fmtMs(h.avgMs), 58, avg != null ? t.ink : t.muted, bold: true),
+            _numCell(context, _fmtMs(h.bestMs), 58, t.muted),
+            _numCell(context, _fmtMs(h.worstMs), 58, t.muted),
+            _numCell(context, _fmtMs(h.stdevMs), 56, t.muted),
+          ],
+        ),
+      );
+    }
+
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              SizedBox(
+                width: 26,
+                child: Text(
+                  '${h.hop}',
+                  style: monoText(context, size: 12, weight: FontWeight.w700, color: t.muted),
+                ),
+              ),
+              Expanded(child: hostColumn),
+              const SizedBox(width: 10),
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.end,
+                children: [
+                  Text(
+                    avg != null ? '${avg.toStringAsFixed(1)} ms' : '—',
+                    style: monoText(
+                      context,
+                      size: 12,
+                      weight: FontWeight.w700,
+                      color: avg != null ? t.ink : t.muted,
+                    ),
+                  ),
+                  const SizedBox(height: 2),
+                  NpPill(
+                    '${h.lossPercent.toStringAsFixed(0)}% (${h.sent})',
+                    tone: lossTone,
+                    mono: true,
+                    rounded: false,
+                  ),
+                ],
+              ),
+            ],
+          ),
+          if (h.rttsMs.isNotEmpty) ...[
+            const SizedBox(height: 6),
+            Padding(
+              padding: const EdgeInsets.only(left: 26),
+              child: Wrap(
+                spacing: 10,
+                runSpacing: 2,
+                children: [
+                  _miniStat(context, 'Last', _fmtMs(h.lastMs), t),
+                  _miniStat(context, 'Best', _fmtMs(h.bestMs), t),
+                  _miniStat(context, 'Wrst', _fmtMs(h.worstMs), t),
+                  _miniStat(context, 'StDev', _fmtMs(h.stdevMs), t),
+                ],
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _numCell(
+    BuildContext context,
+    String text,
+    double width,
+    Color color, {
+    bool bold = false,
+  }) {
+    return SizedBox(
+      width: width,
+      child: Text(
+        text,
+        textAlign: TextAlign.right,
+        maxLines: 1,
+        overflow: TextOverflow.ellipsis,
+        style: monoText(
+          context,
+          size: 11.5,
+          weight: bold ? FontWeight.w700 : FontWeight.w400,
+          color: color,
+        ),
+      ),
+    );
+  }
+
+  Widget _miniStat(BuildContext context, String label, String value, NetPulseTokens t) {
+    return Text(
+      '$label $value',
+      style: monoText(context, size: 11, color: t.muted),
     );
   }
 }

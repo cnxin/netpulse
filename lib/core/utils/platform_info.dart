@@ -45,4 +45,7 @@ class PlatformInfo {
 
   /// System `ping` subprocess is available on desktop and Android.
   static bool get canRunPingProcess => isDesktop || isAndroid;
+
+  /// ICMP ping is supported via system `ping` or the native ICMP channel (iOS).
+  static bool get canPing => !isWeb;
 }

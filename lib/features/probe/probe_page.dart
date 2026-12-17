@@ -29,7 +29,7 @@ class _ProbePageState extends State<ProbePage> {
   final _extraCtrl = TextEditingController(text: '1.1.1.1');
 
   /// `ping` | `tcping` | `batch` | `trace`
-  String _section = PlatformInfo.canRunPingProcess ? 'ping' : 'tcping';
+  String _section = PlatformInfo.canPing ? 'ping' : 'tcping';
   IpStack _stack = IpStack.auto;
   int _intervalSec = 1;
   int _maxCount = 0; // 0 = continuous
@@ -307,13 +307,6 @@ class _ProbePageState extends State<ProbePage> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        if (PlatformInfo.isIOS && !isTcp) ...[
-          const NpBanner(
-            message: 'iOS 沙盒暂不支持调用系统 ICMP ping，请切换到 TCPing 模式探测主机与端口延迟。',
-            tone: NpTone.warn,
-          ),
-          const SizedBox(height: 12),
-        ],
         NpCard(
           padding: const EdgeInsets.all(18),
           child: Column(

@@ -37,6 +37,21 @@ jobs:
         with:
           distribution: temurin
           java-version: '21'
+      - name: Install Android SDK CMake
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          SDKMANAGER="$SDK/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMANAGER" ]; then
+            SDKMANAGER="$(find "$SDK/cmdline-tools" -maxdepth 3 -name sdkmanager -type f 2>/dev/null | head -n1)"
+          fi
+          set +o pipefail
+          yes | "$SDKMANAGER" --sdk_root="$SDK" --licenses >/dev/null || true
+          set -o pipefail
+          if [ ! -d "$SDK/cmake/3.22.1" ]; then
+            "$SDKMANAGER" --sdk_root="$SDK" "cmake;3.22.1"
+          fi
       - uses: subosito/flutter-action@v2
         with:
           channel: stable

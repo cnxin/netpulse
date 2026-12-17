@@ -100,6 +100,7 @@ class _SettingsPageState extends State<SettingsPage> {
               title: '设置',
               subtitle: '管理外观主题、隐私脱敏、探测参数、ICP 备案 API 与配置备份',
               trailing: NpPill('v$kAppVersion', mono: true),
+              compactOnMobile: true,
             ),
             const SizedBox(height: 24),
 

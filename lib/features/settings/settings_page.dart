@@ -18,6 +18,7 @@ class _SettingsPageState extends State<SettingsPage> {
   final _icpAuthCtrl = TextEditingController();
   final _v6ProbeCtrl = TextEditingController();
   double _concurrency = 64;
+  bool _includeSecretsExport = false;
   bool _initialized = false;
 
   @override
@@ -263,8 +264,20 @@ class _SettingsPageState extends State<SettingsPage> {
                 children: [
                   Text('配置备份与迁移', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: t.ink)),
                   const SizedBox(height: 4),
-                  Text('导出设备备注、收藏工具、WOL 主机列表与基础设置（默认不含 API 密钥）。', style: TextStyle(fontSize: 12, color: t.muted)),
-                  const SizedBox(height: 12),
+                  Text('导出设备备注、收藏工具、WOL 主机、批量分组、监控目标与基础设置，方便在四端之间迁移。', style: TextStyle(fontSize: 12, color: t.muted)),
+                  const SizedBox(height: 6),
+                  Row(
+                    children: [
+                      Checkbox(
+                        value: _includeSecretsExport,
+                        onChanged: (v) => setState(() => _includeSecretsExport = v ?? false),
+                      ),
+                      Expanded(
+                        child: Text('导出时包含 ICP API 密钥与 Authorization 请求头（请妥善保管）', style: TextStyle(fontSize: 12, color: t.ink2)),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
                   Wrap(
                     spacing: 8,
                     runSpacing: 8,
@@ -274,8 +287,8 @@ class _SettingsPageState extends State<SettingsPage> {
                         icon: Icons.upload_rounded,
                         onPressed: () => copyWithToast(
                           context,
-                          ctrl.exportConfigJson(includeSecrets: false),
-                          label: '已复制配置 JSON（不含密钥）',
+                          ctrl.exportConfigJson(includeSecrets: _includeSecretsExport),
+                          label: _includeSecretsExport ? '已复制完整配置 JSON（含密钥）' : '已复制配置 JSON（不含密钥）',
                         ),
                       ),
                       NpGhostButton(

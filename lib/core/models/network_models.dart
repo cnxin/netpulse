@@ -635,4 +635,9 @@ class ToolIds {
   static const proxyTest = 'proxy_test';
   static const serviceDiscovery = 'service_discovery';
   static const bandwidthCalc = 'bandwidth_calc';
+  static const speedtest = 'speedtest';
+  static const socketDebug = 'socket_debug';
+  static const monitor = 'monitor';
+  static const codec = 'codec';
+  static const wifiInfo = 'wifi_info';
 }

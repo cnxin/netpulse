@@ -4,6 +4,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/batch2_models.dart';
+import '../models/batch3_models.dart';
 import '../models/network_models.dart';
 
 @immutable
@@ -32,6 +33,7 @@ class AppController extends ChangeNotifier {
   static const _kKnownIps = 'np_known_ips';
   static const _kWol = 'np_wol';
   static const _kBatchGroups = 'np_batch_groups';
+  static const _kMonitorTargets = 'np_monitor_targets';
   static const _kIcpHistory = 'np_icp_history';
   static const _kIcpApiUrl = 'np_icp_api_url';
   static const _kIcpApiKey = 'np_icp_api_key';
@@ -101,6 +103,11 @@ class AppController extends ChangeNotifier {
   Set<String> get knownDeviceKeys => Set.unmodifiable(_knownDeviceKeys);
   List<WolDevice> get wolDevices => List.unmodifiable(_wolDevices);
   List<BatchTargetGroup> get batchGroups => List.unmodifiable(_batchGroups);
+  List<MonitorTarget> _monitorTargets = const [
+    MonitorTarget(id: 'm_dns', name: '阿里 DNS', host: '223.5.5.5', mode: ProbeMode.ping),
+    MonitorTarget(id: 'm_gh', name: 'GitHub HTTPS', host: 'github.com', mode: ProbeMode.tcping, port: 443),
+  ];
+  List<MonitorTarget> get monitorTargets => List.unmodifiable(_monitorTargets);
   List<IcpRecord> get icpHistory => List.unmodifiable(_icpHistory);
   String get icpApiUrl => _icpApiUrl;
   String get icpApiKey => _icpApiKey;
@@ -171,6 +178,17 @@ class AppController extends ChangeNotifier {
         _icpHistory = list
             .whereType<Map<String, dynamic>>()
             .map(IcpRecord.fromJson)
+            .toList();
+      } catch (_) {}
+    }
+
+    final mtRaw = _prefs!.getString(_kMonitorTargets);
+    if (mtRaw != null) {
+      try {
+        final list = jsonDecode(mtRaw) as List<dynamic>;
+        _monitorTargets = list
+            .whereType<Map<String, dynamic>>()
+            .map(MonitorTarget.fromJson)
             .toList();
       } catch (_) {}
     }
@@ -326,6 +344,25 @@ class AppController extends ChangeNotifier {
     notifyListeners();
   }
 
+  void saveMonitorTarget(MonitorTarget target) {
+    final copy = List<MonitorTarget>.from(_monitorTargets);
+    final idx = copy.indexWhere((t) => t.id == target.id);
+    if (idx >= 0) {
+      copy[idx] = target;
+    } else {
+      copy.insert(0, target);
+    }
+    _monitorTargets = copy;
+    _prefs?.setString(_kMonitorTargets, jsonEncode(_monitorTargets.map((t) => t.toJson()).toList()));
+    notifyListeners();
+  }
+
+  void deleteMonitorTarget(String id) {
+    _monitorTargets = _monitorTargets.where((t) => t.id != id).toList();
+    _prefs?.setString(_kMonitorTargets, jsonEncode(_monitorTargets.map((t) => t.toJson()).toList()));
+    notifyListeners();
+  }
+
   void addIcpRecords(List<IcpRecord> records) {
     for (final r in records.reversed) {
       _icpHistory.removeWhere((e) => e.domain.toLowerCase() == r.domain.toLowerCase());
@@ -418,6 +455,7 @@ class AppController extends ChangeNotifier {
       'deviceAliases': _deviceAliases,
       'wolDevices': _wolDevices.map((e) => e.toJson()).toList(),
       'batchGroups': _batchGroups.map((e) => e.toJson()).toList(),
+      'monitorTargets': _monitorTargets.map((e) => e.toJson()).toList(),
       'v6ProbeUrl': _v6ProbeUrl,
       'scanConcurrency': _scanConcurrency,
       'icpApiUrl': _icpApiUrl,
@@ -461,6 +499,13 @@ class AppController extends ChangeNotifier {
             .map(BatchTargetGroup.fromJson)
             .toList();
         _prefs?.setString(_kBatchGroups, jsonEncode(_batchGroups.map((g) => g.toJson()).toList()));
+      }
+      if (map['monitorTargets'] is List) {
+        _monitorTargets = (map['monitorTargets'] as List)
+            .whereType<Map<String, dynamic>>()
+            .map(MonitorTarget.fromJson)
+            .toList();
+        _prefs?.setString(_kMonitorTargets, jsonEncode(_monitorTargets.map((t) => t.toJson()).toList()));
       }
       if (map['v6ProbeUrl'] is String) {
         _v6ProbeUrl = map['v6ProbeUrl'] as String;

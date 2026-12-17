@@ -1,4 +1,5 @@
 import '../models/batch2_models.dart';
+import '../models/batch3_models.dart';
 import '../models/network_models.dart';
 import 'address_converter.dart';
 
@@ -518,6 +519,123 @@ class SystemParsers {
       added: added,
       removed: removed,
       changed: changed,
+    );
+  }
+
+  /// Detects IP-to-multiple-MAC conflicts, multi-IP-sharing-one-MAC notices,
+  /// and baseline gateway/host MAC changes from raw `arp -a` output.
+  static List<ArpAnomaly> detectArpAnomalies(
+    String rawArpOutput, {
+    Map<String, String>? baselineIpToMac,
+    String? gatewayIp,
+  }) {
+    final macsByIp = <String, Set<String>>{};
+    final ipsByMac = <String, Set<String>>{};
+    for (final line in rawArpOutput.split(RegExp(r'\r?\n'))) {
+      final ip = RegExp(r'\b(\d{1,3}(?:\.\d{1,3}){3})\b').firstMatch(line)?.group(1);
+      final mac = RegExp(r'\b([0-9a-fA-F]{1,2}(?:[:-][0-9a-fA-F]{1,2}){5})\b').firstMatch(line)?.group(1);
+      if (ip == null || mac == null) continue;
+      final norm = mac.split(RegExp(r'[:-]')).map((p) => p.padLeft(2, '0').toUpperCase()).join(':');
+      if (norm == 'FF:FF:FF:FF:FF:FF' || norm == '00:00:00:00:00:00') continue;
+      macsByIp.putIfAbsent(ip, () => <String>{}).add(norm);
+      ipsByMac.putIfAbsent(norm, () => <String>{}).add(ip);
+    }
+
+    final anomalies = <ArpAnomaly>[];
+    for (final e in macsByIp.entries) {
+      if (e.value.length > 1) {
+        anomalies.add(ArpAnomaly(
+          severity: 'err',
+          title: 'IP 冲突 / 疑似 ARP 异常：${e.key}',
+          detail: '同一 IP 对应多个 MAC：${e.value.join(", ")}',
+        ));
+      }
+      if (baselineIpToMac != null && baselineIpToMac.containsKey(e.key)) {
+        final prev = baselineIpToMac[e.key]!;
+        if (!e.value.contains(prev)) {
+          final isGw = gatewayIp != null && e.key == gatewayIp;
+          anomalies.add(ArpAnomaly(
+            severity: 'err',
+            title: isGw ? '警告：网关 MAC 发生变化！' : '设备 MAC 变更：${e.key}',
+            detail: '基线 $prev → 当前 ${e.value.join(", ")}',
+          ));
+        }
+      }
+    }
+    for (final e in ipsByMac.entries) {
+      if (e.value.length > 1) {
+        anomalies.add(ArpAnomaly(
+          severity: 'warn',
+          title: '多 IP 共享同一 MAC：${e.key}',
+          detail: '关联 IP：${e.value.join(", ")}（常见于虚拟化/双 IP/网关）',
+        ));
+      }
+    }
+    return anomalies;
+  }
+
+  /// Parses Windows `netsh wlan show interfaces` output.
+  static WifiInfo? parseWindowsWlan(String output) {
+    String? pick(List<String> keys) {
+      for (final k in keys) {
+        final m = RegExp('^\\s*${RegExp.escape(k)}\\s*:\\s*(.+)\$', multiLine: true, caseSensitive: false)
+            .firstMatch(output);
+        if (m != null) return m.group(1)!.trim();
+      }
+      return null;
+    }
+    final ssid = pick(['SSID']);
+    if (ssid == null || ssid.isEmpty) return null;
+    final sigStr = pick(['Signal', '信号'])?.replaceAll('%', '').trim();
+    final sig = int.tryParse(sigStr ?? '');
+    return WifiInfo(
+      ssid: ssid,
+      bssid: pick(['BSSID', 'AP BSSID']),
+      signalPercent: sig,
+      rssiDbm: sig != null ? ((sig / 2) - 100).round() : null,
+      channel: pick(['Channel', '信道']),
+      band: pick(['Band', '频段']),
+      phyMode: pick(['Radio type', '无线电类型']),
+      rxRateMbps: pick(['Receive rate (Mbps)', '接收速率 (Mbps)']),
+      txRateMbps: pick(['Transmit rate (Mbps)', '传输速率 (Mbps)']),
+      security: pick(['Authentication', '身份验证']),
+      sampledAt: DateTime.now(),
+    );
+  }
+
+  /// Parses macOS `system_profiler SPAirPortDataType` current network block.
+  static WifiInfo? parseMacAirport(String output) {
+    final idx = output.indexOf('Current Network Information:');
+    if (idx == -1) return null;
+    final block = output.substring(idx);
+    String? pick(String key) => RegExp('^\\s*${RegExp.escape(key)}:\\s*(.+)\$', multiLine: true)
+        .firstMatch(block)
+        ?.group(1)
+        ?.trim();
+    final lines = block.split('\n');
+    String? ssid;
+    if (lines.length > 1) {
+      ssid = lines[1].trim().replaceAll(RegExp(r':$'), '');
+    }
+    final sn = pick('Signal / Noise'); // e.g. -52 dBm / -91 dBm
+    int? rssi;
+    int? noise;
+    if (sn != null) {
+      final nums = RegExp(r'(-?\d+)\s*dBm').allMatches(sn).map((m) => int.parse(m.group(1)!)).toList();
+      if (nums.isNotEmpty) rssi = nums[0];
+      if (nums.length > 1) noise = nums[1];
+    }
+    final ch = pick('Channel');
+    return WifiInfo(
+      ssid: ssid,
+      rssiDbm: rssi,
+      noiseDbm: noise,
+      channel: ch,
+      phyMode: pick('PHY Mode'),
+      txRateMbps: pick('Transmit Rate'),
+      security: pick('Security'),
+      note: ssid == '<redacted>' ? 'macOS 14+ 未授予定位权限时系统会隐藏 SSID，其余链路指标不受影响。' : null,
+      sampledAt: DateTime.now(),
     );
   }
 }

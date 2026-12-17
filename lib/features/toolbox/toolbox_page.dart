@@ -7,17 +7,22 @@ import '../../core/theme/app_tokens.dart';
 import '../../core/widgets/np_components.dart';
 import 'tools/address_convert_page.dart';
 import 'tools/bandwidth_calc_page.dart';
+import 'tools/codec_page.dart';
 import 'tools/dns_page.dart';
 import 'tools/http_diag_page.dart';
 import 'tools/icp_page.dart';
 import 'tools/ip_geo_page.dart';
+import 'tools/monitor_page.dart';
 import 'tools/port_scan_page.dart';
 import 'tools/proxy_test_page.dart';
 import 'tools/reference_page.dart';
 import 'tools/service_discovery_page.dart';
+import 'tools/socket_debug_page.dart';
+import 'tools/speedtest_page.dart';
 import 'tools/ssl_page.dart';
 import 'tools/subnet_calc_page.dart';
 import 'tools/whois_page.dart';
+import 'tools/wifi_info_page.dart';
 import 'tools/wol_page.dart';
 
 class ToolboxPage extends StatefulWidget {
@@ -53,6 +58,11 @@ class _ToolboxPageState extends State<ToolboxPage> {
       ToolIds.proxyTest => const ProxyTestPage(),
       ToolIds.serviceDiscovery => const ServiceDiscoveryPage(),
       ToolIds.bandwidthCalc => const BandwidthCalcPage(),
+      ToolIds.speedtest => const SpeedtestPage(),
+      ToolIds.socketDebug => const SocketDebugPage(),
+      ToolIds.monitor => const MonitorPage(),
+      ToolIds.codec => const CodecPage(),
+      ToolIds.wifiInfo => const WifiInfoPage(),
       _ => const SubnetCalcPage(),
     };
   }

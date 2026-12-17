@@ -1,10 +1,12 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/models/batch2_models.dart';
+import '../../core/models/batch3_models.dart';
 import '../../core/services/system_info_service.dart';
 import '../../core/state/app_controller.dart';
 import '../../core/theme/app_tokens.dart';
 import '../../core/utils/formatters.dart';
+import '../../core/utils/system_parsers.dart';
 import '../../core/widgets/np_components.dart';
 
 class ArpCacheView extends StatefulWidget {
@@ -16,6 +18,8 @@ class ArpCacheView extends StatefulWidget {
 
 class _ArpCacheViewState extends State<ArpCacheView> {
   List<ArpEntry> _entries = const [];
+  List<ArpAnomaly> _anomalies = const [];
+  Map<String, String>? _baseline;
   String? _note;
   bool _loading = true;
   final _searchCtrl = TextEditingController();
@@ -29,10 +33,15 @@ class _ArpCacheViewState extends State<ArpCacheView> {
   Future<void> _load() async {
     setState(() => _loading = true);
     final res = await SystemInfoService.readArpCache();
+    final raw = await SystemInfoService.readRawArpOutput();
     if (!mounted) return;
+    final gw = AppScope.of(context).primaryGateway;
     setState(() {
       _entries = res.entries;
       _note = res.note;
+      _anomalies = raw.isEmpty
+          ? const []
+          : SystemParsers.detectArpAnomalies(raw, baselineIpToMac: _baseline, gatewayIp: gw);
       _loading = false;
     });
   }
@@ -69,6 +78,18 @@ class _ArpCacheViewState extends State<ArpCacheView> {
           ),
         ),
         const SizedBox(height: 12),
+        if (_anomalies.isNotEmpty) ...[
+          for (final a in _anomalies)
+            Padding(
+              padding: const EdgeInsets.only(bottom: 8),
+              child: NpBanner(
+                title: a.title,
+                message: a.detail,
+                tone: a.severity == 'err' ? NpTone.err : NpTone.warn,
+                icon: a.severity == 'err' ? Icons.gpp_maybe_outlined : Icons.info_outline_rounded,
+              ),
+            ),
+        ],
         Row(
           children: [
             Expanded(
@@ -83,6 +104,18 @@ class _ArpCacheViewState extends State<ArpCacheView> {
               ),
             ),
             const SizedBox(width: 8),
+            NpGhostButton(
+              label: _baseline == null ? '记录基线' : '更新基线',
+              height: 36,
+              onPressed: _entries.isEmpty
+                  ? null
+                  : () {
+                      _baseline = {for (final e in _entries.where((x) => !x.isIpv6)) e.ip: e.mac};
+                      _load();
+                      showNotice(context, '已记录 ${_baseline!.length} 条 ARP 基线（网关 MAC 变化将告警）');
+                    },
+            ),
+            const SizedBox(width: 6),
             NpGhostButton(label: '刷新', icon: Icons.refresh_rounded, onPressed: _load),
           ],
         ),

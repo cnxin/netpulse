@@ -212,8 +212,8 @@ class _SettingsPageState extends State<SettingsPage> {
 
             // ICP API Configuration
             const NpSectionHeader(
-              title: 'ICP 备案查询 API',
-              subtitle: '仅支持合法第三方/自建接口，所有凭证仅保存在本机',
+              title: 'ICP 备案查询 API（可选）',
+              subtitle: '留空默认使用免 Key 的 UApiPro 公开接口；如需更高稳定性可覆盖为自己的授权接口',
               icon: Icons.verified_user_outlined,
               tone: NpTone.violet,
             ),
@@ -224,7 +224,7 @@ class _SettingsPageState extends State<SettingsPage> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    'URL 模板支持 {domain} 与 {key} 占位符。',
+                    '仅支持合法第三方/自建接口，所有凭证仅保存在本机。URL 模板支持 {domain} 与 {key} 占位符；清空保存即可恢复默认公开接口。',
                     style: TextStyle(fontSize: 12.5, color: t.muted),
                   ),
                   const SizedBox(height: 12),

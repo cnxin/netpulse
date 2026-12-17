@@ -3,6 +3,7 @@ import 'dart:typed_data';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:netpulse/core/data/tool_registry.dart';
 import 'package:netpulse/core/models/site_check_models.dart';
+import 'package:netpulse/core/services/icp_service.dart';
 import 'package:netpulse/core/services/site_check_service.dart';
 import 'package:netpulse/core/utils/codec_utils.dart';
 import 'package:netpulse/core/utils/system_parsers.dart';
@@ -165,6 +166,67 @@ Wi-Fi:
       expect(SiteCheckService.classifyResponse(statusCode: 451).$1, SiteCheckVerdict.restricted);
       expect(SiteCheckService.classifyResponse(statusCode: 502).$1, SiteCheckVerdict.error);
       expect(SiteCheckService.classifyResponse(statusCode: 0).$1, SiteCheckVerdict.unreachable);
+    });
+  });
+
+  group('IcpService zero-config public API parsing', () {
+    test('parses UApiPro 200/404/429/503 responses and nested custom shapes', () {
+      final now = DateTime(2026, 12, 17);
+      final ok = IcpService.parseHttpResponse(
+        statusCode: 200,
+        rawBody:
+            '{"code":"200","domain":"baidu.com","serviceLicence":"京ICP证030173号-1","unitName":"北京百度网讯科技有限公司","natureName":"企业","msg":"查询成功"}',
+        rawQuery: 'https://www.baidu.com',
+        normalized: 'baidu.com',
+        now: now,
+        usingDefault: true,
+      );
+      expect(ok.found, isTrue);
+      expect(ok.serviceLicence, '京ICP证030173号-1');
+      expect(ok.unitName, '北京百度网讯科技有限公司');
+
+      final notFound = IcpService.parseHttpResponse(
+        statusCode: 404,
+        rawBody: '{"code":"NOT_FOUND","message":"No ICP record found for this domain."}',
+        rawQuery: 'example.com',
+        normalized: 'example.com',
+        now: now,
+        usingDefault: true,
+      );
+      expect(notFound.found, isFalse);
+      expect(notFound.error, contains('未查询到'));
+
+      final limited = IcpService.parseHttpResponse(
+        statusCode: 429,
+        rawBody: '',
+        rawQuery: 'baidu.com',
+        normalized: 'baidu.com',
+        now: now,
+        usingDefault: true,
+      );
+      expect(limited.found, isFalse);
+      expect(limited.error, contains('频繁'));
+
+      final nested = IcpService.parseHttpResponse(
+        statusCode: 200,
+        rawBody: '{"code":200,"data":{"list":[{"domain":"aliyun.com","mainLicence":"浙B2-20080101","organizer":"阿里云计算有限公司"}]}}',
+        rawQuery: 'aliyun.com',
+        normalized: 'aliyun.com',
+        now: now,
+      );
+      expect(nested.found, isTrue);
+      expect(nested.mainLicence, '浙B2-20080101');
+    });
+
+    test('rejects non-domain input on default API and builds direct lookup URLs', () async {
+      final res = await IcpService.lookup(rawQuery: '北京百度网讯科技有限公司');
+      expect(res.found, isFalse);
+      expect(res.error, contains('仅支持按域名'));
+
+      final links = IcpService.publicLookupLinks('https://www.baidu.com/s');
+      expect(links.length, 4);
+      expect(links.first.needsCopy, isTrue);
+      expect(links[1].url, 'https://icp.chinaz.com/baidu.com');
     });
   });
 }

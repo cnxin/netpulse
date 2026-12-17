@@ -92,40 +92,50 @@ class _SettingsPageState extends State<SettingsPage> {
 
     return LayoutBuilder(
       builder: (context, c) {
-        final medium = c.maxWidth >= 560;
         return ListView(
-          padding: EdgeInsets.all(medium ? 24 : 14),
+          padding: npPagePadding(c.maxWidth, maxContentWidth: 820),
           children: [
             const NpPageHeader(
               title: '设置',
               subtitle: '管理外观主题、隐私脱敏、探测参数、ICP 备案 API 与配置备份',
             ),
-            const SizedBox(height: 18),
+            const SizedBox(height: 24),
 
             // Appearance & Privacy
+            const NpSectionHeader(
+              title: '外观与隐私',
+              subtitle: '主题切换、敏感信息脱敏与纯离线模式',
+              icon: Icons.palette_outlined,
+              tone: NpTone.accent,
+            ),
+            const SizedBox(height: 12),
             NpCard(
-              padding: const EdgeInsets.all(18),
+              padding: const EdgeInsets.all(20),
               child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Text('外观与隐私', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: t.ink)),
-                  const SizedBox(height: 12),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  Wrap(
+                    alignment: WrapAlignment.spaceBetween,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    spacing: 12,
+                    runSpacing: 10,
                     children: [
-                      Text('主题模式', style: TextStyle(fontSize: 13, color: t.ink)),
-                      NpSegmented<ThemeMode>(
-                        value: ctrl.themeMode,
-                        items: const [
-                          (ThemeMode.light, '浅色'),
-                          (ThemeMode.dark, '深色'),
-                          (ThemeMode.system, '跟随系统'),
-                        ],
-                        onChanged: ctrl.setThemeMode,
+                      Text('主题模式', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w500, color: t.ink)),
+                      SingleChildScrollView(
+                        scrollDirection: Axis.horizontal,
+                        child: NpSegmented<ThemeMode>(
+                          value: ctrl.themeMode,
+                          items: const [
+                            (ThemeMode.light, '浅色'),
+                            (ThemeMode.dark, '深色'),
+                            (ThemeMode.system, '跟随系统'),
+                          ],
+                          onChanged: ctrl.setThemeMode,
+                        ),
                       ),
                     ],
                   ),
-                  const SizedBox(height: 12),
+                  const SizedBox(height: 14),
                   Divider(color: t.border),
                   SwitchListTile(
                     contentPadding: EdgeInsets.zero,
@@ -144,17 +154,22 @@ class _SettingsPageState extends State<SettingsPage> {
                 ],
               ),
             ),
-            const SizedBox(height: 14),
+            const SizedBox(height: 28),
 
             // Network Probe settings
+            const NpSectionHeader(
+              title: '探测与扫描参数',
+              subtitle: 'IPv6 探针地址与局域网扫描并发控制',
+              icon: Icons.tune_rounded,
+              tone: NpTone.ok,
+            ),
+            const SizedBox(height: 12),
             NpCard(
-              padding: const EdgeInsets.all(18),
+              padding: const EdgeInsets.all(20),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text('探测与扫描参数', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: t.ink)),
-                  const SizedBox(height: 12),
-                  Text('首选 IPv6 连通探针 URL', style: TextStyle(fontSize: 12, color: t.muted)),
+                  Text('首选 IPv6 连通探针 URL', style: TextStyle(fontSize: 12.5, color: t.muted)),
                   const SizedBox(height: 6),
                   TextField(
                     controller: _v6ProbeCtrl,
@@ -193,19 +208,24 @@ class _SettingsPageState extends State<SettingsPage> {
                 ],
               ),
             ),
-            const SizedBox(height: 14),
+            const SizedBox(height: 28),
 
             // ICP API Configuration
+            const NpSectionHeader(
+              title: 'ICP 备案查询 API',
+              subtitle: '仅支持合法第三方/自建接口，所有凭证仅保存在本机',
+              icon: Icons.verified_user_outlined,
+              tone: NpTone.violet,
+            ),
+            const SizedBox(height: 12),
             NpCard(
-              padding: const EdgeInsets.all(18),
+              padding: const EdgeInsets.all(20),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text('ICP 备案查询 API 配置', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: t.ink)),
-                  const SizedBox(height: 4),
                   Text(
-                    '仅支持合法第三方/云市场或自建备案查询接口。URL 模板支持 {domain} 与 {key} 占位符；所有凭证仅保存在本机。',
-                    style: TextStyle(fontSize: 12, color: t.muted),
+                    'URL 模板支持 {domain} 与 {key} 占位符。',
+                    style: TextStyle(fontSize: 12.5, color: t.muted),
                   ),
                   const SizedBox(height: 12),
                   Text('接口 URL 模板', style: TextStyle(fontSize: 12, color: t.muted)),
@@ -254,17 +274,21 @@ class _SettingsPageState extends State<SettingsPage> {
                 ],
               ),
             ),
-            const SizedBox(height: 14),
+            const SizedBox(height: 28),
 
             // Backup & Restore
+            const NpSectionHeader(
+              title: '配置备份与迁移',
+              subtitle: '导入导出备注、收藏、WOL、分组、监控目标与基础设置',
+              icon: Icons.sync_alt_rounded,
+              tone: NpTone.warn,
+            ),
+            const SizedBox(height: 12),
             NpCard(
-              padding: const EdgeInsets.all(18),
+              padding: const EdgeInsets.all(20),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text('配置备份与迁移', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: t.ink)),
-                  const SizedBox(height: 4),
-                  Text('导出设备备注、收藏工具、WOL 主机、批量分组、监控目标与基础设置，方便在四端之间迁移。', style: TextStyle(fontSize: 12, color: t.muted)),
                   const SizedBox(height: 6),
                   Row(
                     children: [

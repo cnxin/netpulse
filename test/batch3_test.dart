@@ -1,6 +1,7 @@
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:netpulse/core/data/tool_registry.dart';
 import 'package:netpulse/core/utils/codec_utils.dart';
 import 'package:netpulse/core/utils/system_parsers.dart';
 
@@ -97,6 +98,23 @@ Wi-Fi:
       expect(m.noiseDbm, -92);
       expect(m.qualityPercent, 92);
       expect(m.note, isNotNull);
+    });
+  });
+
+  group('ToolModule registry', () {
+    test('groups all 19 unique tools into the 5 defined modules without gaps', () {
+      expect(kToolModules.length, 5);
+      expect(kAllTools.length, 19);
+      final ids = kAllTools.map((t) => t.id).toSet();
+      expect(ids.length, 19);
+
+      final moduleIds = kToolModules.map((m) => m.id).toSet();
+      for (final tool in kAllTools) {
+        expect(moduleIds.contains(tool.category), isTrue, reason: '${tool.id} has unknown module ${tool.category}');
+        expect(tool.categoryLabel, isNot('工具'));
+      }
+      final groupedCount = kToolModules.fold<int>(0, (sum, m) => sum + toolsInModule(m.id).length);
+      expect(groupedCount, 19);
     });
   });
 }

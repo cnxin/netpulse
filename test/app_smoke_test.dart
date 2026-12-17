@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:netpulse/app.dart';
+import 'package:netpulse/core/data/tool_registry.dart';
 import 'package:netpulse/core/models/network_models.dart';
 import 'package:netpulse/core/state/app_controller.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -25,6 +26,12 @@ void main() {
       controller.selectTab(tab);
       await tester.pump(const Duration(milliseconds: 80));
       expect(tester.takeException(), isNull, reason: 'Exception on desktop tab $tab');
+    }
+
+    for (final cat in ['all', 'fav', ...kToolModules.map((m) => m.id)]) {
+      controller.openToolboxCategory(cat);
+      await tester.pump(const Duration(milliseconds: 80));
+      expect(tester.takeException(), isNull, reason: 'Exception on desktop toolbox module $cat');
     }
 
     for (final toolId in [
@@ -62,6 +69,17 @@ void main() {
     expect(controller.themeMode, ThemeMode.dark);
     expect(tester.takeException(), isNull);
 
+    // Narrow/short desktop viewport (checks scrollable sidebar & topbar breadcrumb)
+    tester.view.physicalSize = const Size(860, 620);
+    await tester.pump(const Duration(milliseconds: 80));
+    expect(tester.takeException(), isNull, reason: 'Exception on narrow desktop 860x620');
+    controller.openToolboxCategory('all');
+    await tester.pump(const Duration(milliseconds: 80));
+    expect(tester.takeException(), isNull, reason: 'Exception on narrow desktop toolbox');
+    controller.selectTab(MainTab.overview);
+    await tester.pump(const Duration(milliseconds: 80));
+    expect(tester.takeException(), isNull, reason: 'Exception on narrow desktop overview');
+
     // Drain any FakeAsync timeout timers from initial OS probes
     await tester.pump(const Duration(seconds: 5));
     await tester.pump(const Duration(seconds: 5));
@@ -84,6 +102,12 @@ void main() {
       controller.selectTab(tab);
       await tester.pump(const Duration(milliseconds: 80));
       expect(tester.takeException(), isNull, reason: 'Exception on mobile tab $tab');
+    }
+
+    for (final cat in ['all', 'fav', ...kToolModules.map((m) => m.id)]) {
+      controller.openToolboxCategory(cat);
+      await tester.pump(const Duration(milliseconds: 80));
+      expect(tester.takeException(), isNull, reason: 'Exception on mobile toolbox module $cat');
     }
 
     for (final toolId in [

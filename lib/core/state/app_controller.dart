@@ -48,6 +48,7 @@ class AppController extends ChangeNotifier {
   bool _privacyMode = false;
   MainTab _activeTab = MainTab.overview;
   String? _activeToolId;
+  String _selectedToolCategory = 'all';
   PendingNavigation? _pending;
 
   List<String> _favoriteTools = [
@@ -97,6 +98,7 @@ class AppController extends ChangeNotifier {
   bool get privacyMode => _privacyMode;
   MainTab get activeTab => _activeTab;
   String? get activeToolId => _activeToolId;
+  String get selectedToolCategory => _selectedToolCategory;
   PendingNavigation? get pending => _pending;
   List<String> get favoriteTools => List.unmodifiable(_favoriteTools);
   Map<String, String> get deviceAliases => Map.unmodifiable(_deviceAliases);
@@ -247,6 +249,19 @@ class AppController extends ChangeNotifier {
     if (initialInput != null && initialInput.trim().isNotEmpty) {
       _pending = PendingNavigation(toolInput: initialInput.trim());
     }
+    notifyListeners();
+  }
+
+  void setToolCategory(String category) {
+    if (_selectedToolCategory == category) return;
+    _selectedToolCategory = category;
+    notifyListeners();
+  }
+
+  void openToolboxCategory(String category) {
+    _activeTab = MainTab.toolbox;
+    _activeToolId = null;
+    _selectedToolCategory = category;
     notifyListeners();
   }
 

@@ -1,8 +1,20 @@
+import 'dart:math' as math;
+
 import 'package:material_ui/material_ui.dart';
 
 import '../models/network_models.dart';
 import '../theme/app_tokens.dart';
 import '../utils/formatters.dart';
+
+/// Responsive centered page padding that keeps scrollbars at the viewport edge
+/// while giving wide desktop screens comfortable readable gutters.
+EdgeInsets npPagePadding(double viewportWidth, {double maxContentWidth = 1120}) {
+  final wide = viewportWidth >= 900;
+  final medium = viewportWidth >= 600;
+  final baseH = wide ? 32.0 : (medium ? 24.0 : 16.0);
+  final h = math.max(baseH, (viewportWidth - maxContentWidth) / 2);
+  return EdgeInsets.fromLTRB(h, medium ? 26 : 18, h, medium ? 44 : 28);
+}
 
 enum NpTone { muted, accent, ok, warn, err, violet }
 
@@ -103,12 +115,15 @@ class NpPill extends StatelessWidget {
   Widget build(BuildContext context) {
     final t = NetPulseTokens.of(context);
     final (bg, fg, bd) = toneColors(t, tone);
+    final effectiveBorder = tone == NpTone.muted
+        ? Colors.transparent
+        : (bd == Colors.transparent ? Colors.transparent : bd.withValues(alpha: 0.65));
     final child = Container(
       padding: padding ?? const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
       decoration: BoxDecoration(
         color: bg,
         borderRadius: BorderRadius.circular(rounded ? 999 : 6),
-        border: Border.all(color: bd),
+        border: effectiveBorder == Colors.transparent ? null : Border.all(color: effectiveBorder),
       ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
@@ -127,7 +142,7 @@ class NpPill extends StatelessWidget {
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
               style: (mono ? kMonoStyle : const TextStyle()).copyWith(
-                fontSize: 12,
+                fontSize: 11.5,
                 fontWeight: FontWeight.w500,
                 color: fg,
                 height: 1.2,
@@ -169,12 +184,13 @@ class NpCard extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final t = NetPulseTokens.of(context);
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     final inner = onTap == null
         ? Padding(padding: padding, child: child)
         : InkWell(
             onTap: onTap,
             borderRadius: BorderRadius.circular(radius),
-            hoverColor: t.surfaceHover.withValues(alpha: 0.6),
+            hoverColor: t.surfaceHover.withValues(alpha: 0.5),
             child: Padding(padding: padding, child: child),
           );
     if (gradient != null) {
@@ -182,17 +198,27 @@ class NpCard extends StatelessWidget {
         decoration: BoxDecoration(
           gradient: gradient,
           borderRadius: BorderRadius.circular(radius),
-          border: Border.all(color: borderColor ?? t.border),
+          border: Border.all(color: borderColor ?? t.border.withValues(alpha: 0.85)),
+          boxShadow: isDark
+              ? null
+              : const [
+                  BoxShadow(color: Color(0x080F172A), blurRadius: 12, offset: Offset(0, 2)),
+                ],
         ),
         clipBehavior: Clip.antiAlias,
         child: Material(type: MaterialType.transparency, child: inner),
       );
     }
+    final side = soft && borderColor == null
+        ? BorderSide.none
+        : BorderSide(color: borderColor ?? t.border.withValues(alpha: isDark ? 0.9 : 0.85));
     return Material(
       color: color ?? (soft ? t.surface2 : t.surface),
+      elevation: (!soft && !isDark) ? 0.5 : 0,
+      shadowColor: const Color(0x140F172A),
       shape: RoundedRectangleBorder(
         borderRadius: BorderRadius.circular(radius),
-        side: BorderSide(color: borderColor ?? t.border),
+        side: side,
       ),
       clipBehavior: Clip.antiAlias,
       child: inner,
@@ -312,35 +338,56 @@ class NpFilterChip extends StatelessWidget {
     required this.selected,
     required this.onTap,
     this.mono = false,
+    this.count,
   });
 
   final String label;
   final bool selected;
   final VoidCallback onTap;
   final bool mono;
+  final int? count;
 
   @override
   Widget build(BuildContext context) {
     final t = NetPulseTokens.of(context);
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     return Material(
-      color: selected ? t.accentSoft : t.surface2,
+      color: selected ? t.accentSoft : (isDark ? t.surface2 : t.surface),
       borderRadius: BorderRadius.circular(999),
       child: InkWell(
         onTap: onTap,
         borderRadius: BorderRadius.circular(999),
         child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+          padding: const EdgeInsets.symmetric(horizontal: 13, vertical: 7),
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(999),
-            border: Border.all(color: selected ? t.accentBorder : Colors.transparent),
+            border: Border.all(color: selected ? t.accentBorder : t.border),
           ),
-          child: Text(
-            label,
-            style: (mono ? kMonoStyle : const TextStyle()).copyWith(
-              fontSize: 12,
-              fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
-              color: selected ? t.accent : t.ink2,
-            ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                label,
+                style: (mono ? kMonoStyle : const TextStyle()).copyWith(
+                  fontSize: 12.5,
+                  fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+                  color: selected ? t.accent : t.ink2,
+                  height: 1.15,
+                ),
+              ),
+              if (count != null) ...[
+                const SizedBox(width: 5),
+                Text(
+                  '$count',
+                  style: kMonoStyle.copyWith(
+                    fontSize: 11.5,
+                    fontWeight: FontWeight.w500,
+                    color: selected ? t.accent.withValues(alpha: 0.85) : t.muted,
+                    height: 1.15,
+                  ),
+                ),
+              ],
+            ],
           ),
         ),
       ),
@@ -436,17 +483,19 @@ class NpKeyValueRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final t = NetPulseTokens.of(context);
-    final effectiveStyle = (mono ? monoText(context, size: 12, weight: FontWeight.w500, color: valueColor) : TextStyle(fontSize: 13, fontWeight: FontWeight.w500, color: valueColor ?? t.ink));
+    final effectiveStyle = mono
+        ? monoText(context, size: 12.5, weight: FontWeight.w500, color: valueColor)
+        : TextStyle(fontSize: 13, fontWeight: FontWeight.w500, color: valueColor ?? t.ink);
     return Container(
-      padding: const EdgeInsets.symmetric(vertical: 8),
+      padding: const EdgeInsets.symmetric(vertical: 11),
       decoration: showDivider
           ? BoxDecoration(border: Border(bottom: BorderSide(color: t.border)))
           : null,
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.center,
         children: [
-          Text(label, style: TextStyle(fontSize: 12, color: t.muted)),
-          const SizedBox(width: 12),
+          Text(label, style: TextStyle(fontSize: 13, color: t.muted)),
+          const SizedBox(width: 16),
           Expanded(
             child: Align(
               alignment: Alignment.centerRight,
@@ -531,18 +580,23 @@ class NpSectionHeader extends StatelessWidget {
     required this.title,
     this.subtitle,
     this.trailing,
+    this.icon,
+    this.tone = NpTone.accent,
+    this.count,
   });
 
   final String title;
   final String? subtitle;
   final Widget? trailing;
+  final IconData? icon;
+  final NpTone tone;
+  final int? count;
 
   @override
   Widget build(BuildContext context) {
     final t = NetPulseTokens.of(context);
-    return Container(
-      padding: const EdgeInsets.only(bottom: 10),
-      decoration: BoxDecoration(border: Border(bottom: BorderSide(color: t.border))),
+    return SizedBox(
+      width: double.infinity,
       child: Wrap(
         alignment: WrapAlignment.spaceBetween,
         crossAxisAlignment: WrapCrossAlignment.center,
@@ -552,11 +606,42 @@ class NpSectionHeader extends StatelessWidget {
           Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Text(title, style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: t.ink)),
-              if (subtitle != null) ...[
-                const SizedBox(width: 8),
-                Text(subtitle!, style: TextStyle(fontSize: 12, color: t.muted)),
+              if (icon != null) ...[
+                NpSquircleIcon(icon: icon!, tone: tone, size: 28),
+                const SizedBox(width: 10),
               ],
+              Flexible(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          title,
+                          style: TextStyle(
+                            fontSize: 16,
+                            fontWeight: FontWeight.w700,
+                            color: t.ink,
+                            letterSpacing: -0.2,
+                          ),
+                        ),
+                        if (count != null) ...[
+                          const SizedBox(width: 8),
+                          NpPill('$count', mono: true),
+                        ],
+                      ],
+                    ),
+                    if (subtitle != null && subtitle!.isNotEmpty) ...[
+                      const SizedBox(height: 2),
+                      Text(
+                        subtitle!,
+                        style: TextStyle(fontSize: 12.5, color: t.muted, height: 1.35),
+                      ),
+                    ],
+                  ],
+                ),
+              ),
             ],
           ),
           ?trailing,
@@ -571,12 +656,14 @@ class NpPageHeader extends StatelessWidget {
     super.key,
     required this.title,
     this.subtitle,
+    this.eyebrow,
     this.trailing,
     this.onBack,
   });
 
   final String title;
   final String? subtitle;
+  final String? eyebrow;
   final Widget? trailing;
   final VoidCallback? onBack;
 
@@ -585,35 +672,59 @@ class NpPageHeader extends StatelessWidget {
     final t = NetPulseTokens.of(context);
     return LayoutBuilder(
       builder: (context, c) {
-        final narrow = c.maxWidth < 560;
+        final narrow = c.maxWidth < 600;
         final heading = Row(
           mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.center,
           children: [
             if (onBack != null) ...[
               InkWell(
                 onTap: onBack,
-                borderRadius: BorderRadius.circular(10),
+                borderRadius: BorderRadius.circular(11),
                 child: Container(
-                  width: 34,
-                  height: 34,
+                  width: 36,
+                  height: 36,
                   decoration: BoxDecoration(
-                    color: t.surface2,
-                    borderRadius: BorderRadius.circular(10),
+                    color: t.surface,
+                    borderRadius: BorderRadius.circular(11),
                     border: Border.all(color: t.border),
                   ),
                   child: Icon(Icons.arrow_back_rounded, size: 18, color: t.ink),
                 ),
               ),
-              const SizedBox(width: 10),
+              const SizedBox(width: 12),
             ],
             Flexible(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(title, style: TextStyle(fontSize: 19, fontWeight: FontWeight.w700, color: t.ink, letterSpacing: -0.2)),
-                  if (subtitle != null) ...[
+                  if (eyebrow != null && eyebrow!.isNotEmpty) ...[
+                    Text(
+                      eyebrow!,
+                      style: TextStyle(
+                        fontSize: 12,
+                        fontWeight: FontWeight.w600,
+                        color: t.accent,
+                      ),
+                    ),
                     const SizedBox(height: 2),
-                    Text(subtitle!, style: TextStyle(fontSize: 12, color: t.muted)),
+                  ],
+                  Text(
+                    title,
+                    style: TextStyle(
+                      fontSize: narrow ? 20 : 23,
+                      fontWeight: FontWeight.w700,
+                      color: t.ink,
+                      letterSpacing: -0.4,
+                      height: 1.2,
+                    ),
+                  ),
+                  if (subtitle != null) ...[
+                    const SizedBox(height: 4),
+                    Text(
+                      subtitle!,
+                      style: TextStyle(fontSize: 13, color: t.muted, height: 1.4),
+                    ),
                   ],
                 ],
               ),
@@ -636,7 +747,7 @@ class NpPageHeader extends StatelessWidget {
           crossAxisAlignment: CrossAxisAlignment.center,
           children: [
             Expanded(child: heading),
-            const SizedBox(width: 12),
+            const SizedBox(width: 16),
             trailing!,
           ],
         );
@@ -750,10 +861,11 @@ class NpSegmented<T> extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final t = NetPulseTokens.of(context);
+    final isDark = Theme.of(context).brightness == Brightness.dark;
     return Container(
-      padding: const EdgeInsets.all(3),
+      padding: const EdgeInsets.all(4),
       decoration: BoxDecoration(
-        color: t.surface2,
+        color: isDark ? t.surface2 : t.surfaceHover,
         borderRadius: BorderRadius.circular(999),
         border: Border.all(color: t.border),
       ),
@@ -763,20 +875,22 @@ class NpSegmented<T> extends StatelessWidget {
           final active = item.$1 == value;
           return GestureDetector(
             onTap: () => onChanged(item.$1),
+            behavior: HitTestBehavior.opaque,
             child: AnimatedContainer(
               duration: const Duration(milliseconds: 140),
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 6),
+              padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 7),
               decoration: BoxDecoration(
                 color: active ? t.surface : Colors.transparent,
                 borderRadius: BorderRadius.circular(999),
-                boxShadow: active
-                    ? [BoxShadow(color: Colors.black.withValues(alpha: 0.06), blurRadius: 4, offset: const Offset(0, 1))]
+                border: active && isDark ? Border.all(color: t.borderStrong) : null,
+                boxShadow: active && !isDark
+                    ? const [BoxShadow(color: Color(0x100F172A), blurRadius: 4, offset: Offset(0, 1))]
                     : null,
               ),
               child: Text(
                 item.$2,
                 style: TextStyle(
-                  fontSize: 12,
+                  fontSize: 12.5,
                   fontWeight: active ? FontWeight.w600 : FontWeight.w500,
                   color: active ? t.ink : t.muted,
                 ),

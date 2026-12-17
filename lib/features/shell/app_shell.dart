@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 
+import '../../core/data/tool_registry.dart';
 import '../../core/models/network_models.dart';
 import '../../core/state/app_controller.dart';
 import '../../core/theme/app_tokens.dart';
@@ -17,12 +18,21 @@ import '../toolbox/toolbox_page.dart';
 class AppShell extends StatelessWidget {
   const AppShell({super.key});
 
-  static const _navItems = <(MainTab tab, String label, String shortLabel, IconData icon)>[
+  static const double _sidebarWidth = 244;
+
+  static const _workspaceItems = <(MainTab tab, String label, String shortLabel, IconData icon)>[
     (MainTab.overview, '概览与 IPv6', '概览', Icons.dashboard_rounded),
     (MainTab.lan, '局域网扫描', '局域网', Icons.radar_rounded),
-    (MainTab.probe, 'Ping / TCPing', '诊断', Icons.show_chart_rounded),
+    (MainTab.probe, '连通性诊断', '诊断', Icons.show_chart_rounded),
     (MainTab.routes, '本机与路由', '路由', Icons.alt_route_rounded),
-    (MainTab.toolbox, '工具箱', '工具箱', Icons.grid_view_rounded),
+  ];
+
+  static const _mobileNavItems = <(MainTab tab, String shortLabel, IconData icon)>[
+    (MainTab.overview, '概览', Icons.dashboard_rounded),
+    (MainTab.lan, '局域网', Icons.radar_rounded),
+    (MainTab.probe, '诊断', Icons.show_chart_rounded),
+    (MainTab.routes, '路由', Icons.alt_route_rounded),
+    (MainTab.toolbox, '工具箱', Icons.grid_view_rounded),
   ];
 
   int _indexFor(MainTab tab) => switch (tab) {
@@ -34,14 +44,23 @@ class AppShell extends StatelessWidget {
         MainTab.settings => 5,
       };
 
-  String _titleFor(MainTab tab) => switch (tab) {
-        MainTab.overview => '概览与 IPv6',
-        MainTab.lan => '局域网扫描',
-        MainTab.probe => 'Ping / TCPing',
-        MainTab.routes => '本机与路由',
-        MainTab.toolbox => '工具箱',
-        MainTab.settings => '设置',
-      };
+  String _mobileTitleFor(AppController ctrl) {
+    if (ctrl.activeTab == MainTab.toolbox) {
+      if (ctrl.activeToolId != null) {
+        return findToolMeta(ctrl.activeToolId!)?.categoryLabel ?? '工具箱';
+      }
+      if (ctrl.selectedToolCategory == 'fav') return '已收藏工具';
+      return findToolModule(ctrl.selectedToolCategory)?.title ?? '工具箱';
+    }
+    return switch (ctrl.activeTab) {
+      MainTab.overview => 'NetPulse',
+      MainTab.lan => '局域网扫描',
+      MainTab.probe => '连通性诊断',
+      MainTab.routes => '本机与路由',
+      MainTab.settings => '设置',
+      MainTab.toolbox => '工具箱',
+    };
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -67,11 +86,15 @@ class AppShell extends StatelessWidget {
         backgroundColor: t.canvas,
         body: Row(
           children: [
-            _DesktopSidebar(ctrl: ctrl, items: _navItems),
+            _DesktopSidebar(
+              width: _sidebarWidth,
+              ctrl: ctrl,
+              workspaceItems: _workspaceItems,
+            ),
             Expanded(
               child: Column(
                 children: [
-                  _TopStatusBar(ctrl: ctrl, isDesktop: true, width: width - 228),
+                  _TopStatusBar(ctrl: ctrl, isDesktop: true, width: width - _sidebarWidth),
                   Expanded(child: body),
                 ],
               ),
@@ -92,7 +115,7 @@ class AppShell extends StatelessWidget {
               ctrl: ctrl,
               isDesktop: false,
               width: width,
-              mobileTitle: _titleFor(ctrl.activeTab),
+              mobileTitle: _mobileTitleFor(ctrl),
             ),
             Expanded(child: body),
           ],
@@ -100,28 +123,29 @@ class AppShell extends StatelessWidget {
       ),
       bottomNavigationBar: Container(
         decoration: BoxDecoration(
-          color: t.canvas,
+          color: t.surface,
           border: Border(top: BorderSide(color: t.border)),
         ),
         child: NavigationBar(
-          height: 62,
+          height: 64,
           elevation: 0,
-          backgroundColor: t.canvas,
+          backgroundColor: t.surface,
           indicatorColor: t.accentSoft,
           selectedIndex: bottomIdx,
           labelBehavior: NavigationDestinationLabelBehavior.alwaysShow,
           onDestinationSelected: (i) {
-            final tab = _navItems[i].$1;
+            final tab = _mobileNavItems[i].$1;
             if (tab == MainTab.toolbox && ctrl.activeTab == MainTab.toolbox) {
-              ctrl.closeActiveTool();
+              ctrl.openToolboxCategory('all');
+              return;
             }
             ctrl.selectTab(tab);
           },
-          destinations: _navItems
+          destinations: _mobileNavItems
               .map((it) => NavigationDestination(
-                    icon: Icon(it.$4, size: 21, color: t.muted),
-                    selectedIcon: Icon(it.$4, size: 21, color: t.accent),
-                    label: it.$3,
+                    icon: Icon(it.$3, size: 21, color: t.muted),
+                    selectedIcon: Icon(it.$3, size: 21, color: t.accent),
+                    label: it.$2,
                   ))
               .toList(),
         ),
@@ -131,178 +155,230 @@ class AppShell extends StatelessWidget {
 }
 
 class _DesktopSidebar extends StatelessWidget {
-  const _DesktopSidebar({required this.ctrl, required this.items});
+  const _DesktopSidebar({
+    required this.width,
+    required this.ctrl,
+    required this.workspaceItems,
+  });
+
+  final double width;
   final AppController ctrl;
-  final List<(MainTab, String, String, IconData)> items;
+  final List<(MainTab, String, String, IconData)> workspaceItems;
 
   @override
   Widget build(BuildContext context) {
     final t = NetPulseTokens.of(context);
+    final activeTool = ctrl.activeToolId != null ? findToolMeta(ctrl.activeToolId!) : null;
+    final inToolbox = ctrl.activeTab == MainTab.toolbox;
+    final allToolsActive = inToolbox &&
+        activeTool == null &&
+        (ctrl.selectedToolCategory == 'all' || ctrl.selectedToolCategory == 'fav');
+
     return Container(
-      width: 228,
+      width: width,
       decoration: BoxDecoration(
         color: t.sidebar,
         border: Border(right: BorderSide(color: t.border)),
       ),
-      padding: const EdgeInsets.all(12),
+      padding: const EdgeInsets.fromLTRB(12, 16, 12, 12),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
+          // Brand header
           Padding(
-            padding: const EdgeInsets.fromLTRB(6, 4, 6, 18),
+            padding: const EdgeInsets.fromLTRB(8, 0, 8, 20),
             child: Row(
               children: [
-                const NpBrandMark(size: 36),
-                const SizedBox(width: 10),
+                const NpBrandMark(size: 34),
+                const SizedBox(width: 11),
                 Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Text('NetPulse', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w800, color: t.ink, letterSpacing: -0.2)),
-                    Text('跨平台网络工具', style: TextStyle(fontSize: 12, color: t.muted)),
+                    Text(
+                      'NetPulse',
+                      style: TextStyle(
+                        fontSize: 15.5,
+                        fontWeight: FontWeight.w800,
+                        color: t.ink,
+                        letterSpacing: -0.3,
+                      ),
+                    ),
+                    Text('网络诊断与工具', style: TextStyle(fontSize: 11.5, color: t.muted)),
                   ],
                 ),
               ],
             ),
           ),
-          ...items.map((it) {
-            final active = ctrl.activeTab == it.$1;
-            Widget? trailing;
-            if (it.$1 == MainTab.overview) {
-              final (_, fg, _) = toneColors(t, toneForStep(ctrl.ipv6TopStatus));
-              trailing = Container(width: 8, height: 8, decoration: BoxDecoration(color: fg, shape: BoxShape.circle));
-            } else if (it.$1 == MainTab.lan && ctrl.lanDeviceCount > 0) {
-              trailing = NpPill('${ctrl.lanDeviceCount}', mono: true, rounded: false);
-            } else if (it.$1 == MainTab.probe && ctrl.probeRunning) {
-              trailing = const NpPill('实时', tone: NpTone.ok, rounded: false);
-            } else if (it.$1 == MainTab.routes && PlatformInfo.isIOS) {
-              trailing = const NpPill('受限', tone: NpTone.warn, rounded: false);
-            }
-            return Padding(
-              padding: const EdgeInsets.only(bottom: 4),
-              child: Material(
-                color: active ? t.accentSoft : Colors.transparent,
-                borderRadius: BorderRadius.circular(12),
-                child: InkWell(
-                  borderRadius: BorderRadius.circular(12),
-                  hoverColor: active ? t.accentSoft : t.surfaceHover,
-                  onTap: () {
-                    if (it.$1 == MainTab.toolbox && active) ctrl.closeActiveTool();
-                    ctrl.selectTab(it.$1);
-                  },
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                    child: Row(
-                      children: [
-                        Icon(it.$4, size: 18, color: active ? t.accent : t.ink2),
-                        const SizedBox(width: 10),
-                        Expanded(
-                          child: Text(
-                            it.$2,
-                            style: TextStyle(
-                              fontSize: 13,
-                              fontWeight: active ? FontWeight.w600 : FontWeight.w500,
-                              color: active ? t.accent : t.ink2,
-                            ),
-                          ),
-                        ),
-                        ?trailing,
-                      ],
-                    ),
+
+          // Scrollable grouped navigation
+          Expanded(
+            child: ListView(
+              padding: EdgeInsets.zero,
+              children: [
+                _SidebarGroupLabel('工作台'),
+                const SizedBox(height: 6),
+                for (final it in workspaceItems)
+                  _SidebarNavTile(
+                    icon: it.$4,
+                    label: it.$2,
+                    active: ctrl.activeTab == it.$1,
+                    trailing: _workspaceTrailing(t, it.$1),
+                    onTap: () => ctrl.selectTab(it.$1),
                   ),
+                const SizedBox(height: 20),
+                _SidebarGroupLabel('工具模块'),
+                const SizedBox(height: 6),
+                _SidebarNavTile(
+                  icon: Icons.grid_view_rounded,
+                  label: '全部工具',
+                  active: allToolsActive,
+                  count: kAllTools.length,
+                  onTap: () => ctrl.openToolboxCategory('all'),
                 ),
-              ),
-            );
-          }),
-          const SizedBox(height: 12),
+                for (final mod in kToolModules)
+                  _SidebarNavTile(
+                    icon: mod.icon,
+                    label: mod.title,
+                    active: inToolbox &&
+                        (activeTool?.category == mod.id ||
+                            (activeTool == null && ctrl.selectedToolCategory == mod.id)),
+                    count: toolsInModule(mod.id).length,
+                    onTap: () => ctrl.openToolboxCategory(mod.id),
+                  ),
+                const SizedBox(height: 8),
+              ],
+            ),
+          ),
+
+          // Pinned footer
           Divider(color: t.border),
-          const SizedBox(height: 12),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 10),
-            child: Text('快捷探测', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w500, color: t.muted)),
+          const SizedBox(height: 8),
+          _SidebarNavTile(
+            icon: Icons.settings_outlined,
+            label: '设置',
+            active: ctrl.activeTab == MainTab.settings,
+            onTap: () => ctrl.selectTab(MainTab.settings),
           ),
           const SizedBox(height: 6),
-          if (ctrl.primaryGateway != null)
-            _QuickTargetRow(
-              label: '主路由网关',
-              tag: ctrl.primaryGateway!,
-              onTap: () => ctrl.jumpToProbe(ProbeMode.ping, ctrl.primaryGateway!),
-            ),
-          _QuickTargetRow(
-            label: '阿里 DNS',
-            tag: '223.5.5.5',
-            onTap: () => ctrl.jumpToProbe(ProbeMode.ping, '223.5.5.5'),
-          ),
-          _QuickTargetRow(
-            label: 'github.com:443',
-            tag: 'TCP',
-            onTap: () => ctrl.jumpToProbe(ProbeMode.tcping, 'github.com', port: 443),
-          ),
-          const Spacer(),
-          Material(
-            color: ctrl.activeTab == MainTab.settings ? t.accentSoft : Colors.transparent,
-            borderRadius: BorderRadius.circular(10),
-            child: InkWell(
-              borderRadius: BorderRadius.circular(10),
-              onTap: () => ctrl.selectTab(MainTab.settings),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
-                child: Row(
-                  children: [
-                    Icon(Icons.settings_outlined, size: 17, color: ctrl.activeTab == MainTab.settings ? t.accent : t.ink2),
-                    const SizedBox(width: 10),
-                    Text('设置', style: TextStyle(fontSize: 13, color: ctrl.activeTab == MainTab.settings ? t.accent : t.ink2)),
-                  ],
-                ),
+          Tooltip(
+            message: PlatformInfo.permissionSummary,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+              child: Row(
+                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                children: [
+                  Text(PlatformInfo.label, style: TextStyle(fontSize: 11.5, color: t.muted)),
+                  Text('v1.0', style: monoText(context, size: 11.5, color: t.muted)),
+                ],
               ),
-            ),
-          ),
-          const SizedBox(height: 10),
-          NpCard(
-            soft: true,
-            radius: 12,
-            padding: const EdgeInsets.all(11),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                  children: [
-                    Text(PlatformInfo.label, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: t.ink)),
-                    Text('v0.1', style: TextStyle(fontSize: 12, color: t.muted)),
-                  ],
-                ),
-                const SizedBox(height: 2),
-                Text(PlatformInfo.permissionSummary, style: TextStyle(fontSize: 12, color: t.muted)),
-              ],
             ),
           ),
         ],
       ),
     );
   }
+
+  Widget? _workspaceTrailing(NetPulseTokens t, MainTab tab) {
+    if (tab == MainTab.overview) {
+      final (_, fg, _) = toneColors(t, toneForStep(ctrl.ipv6TopStatus));
+      return Container(width: 7, height: 7, decoration: BoxDecoration(color: fg, shape: BoxShape.circle));
+    }
+    if (tab == MainTab.lan && ctrl.lanDeviceCount > 0) {
+      return Text('${ctrl.lanDeviceCount}', style: kMonoStyle.copyWith(fontSize: 11.5, color: t.muted));
+    }
+    if (tab == MainTab.probe && ctrl.probeRunning) {
+      return Container(width: 7, height: 7, decoration: BoxDecoration(color: t.ok, shape: BoxShape.circle));
+    }
+    if (tab == MainTab.routes && PlatformInfo.isIOS) {
+      return Text('受限', style: TextStyle(fontSize: 11, color: t.warn, fontWeight: FontWeight.w500));
+    }
+    return null;
+  }
 }
 
-class _QuickTargetRow extends StatelessWidget {
-  const _QuickTargetRow({required this.label, required this.tag, required this.onTap});
-  final String label;
-  final String tag;
-  final VoidCallback onTap;
+class _SidebarGroupLabel extends StatelessWidget {
+  const _SidebarGroupLabel(this.text);
+  final String text;
 
   @override
   Widget build(BuildContext context) {
     final t = NetPulseTokens.of(context);
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(8),
-      child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-        child: Row(
-          mainAxisAlignment: MainAxisAlignment.spaceBetween,
-          children: [
-            Flexible(child: Text(label, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 12, color: t.ink2))),
-            const SizedBox(width: 6),
-            Text(tag, style: monoText(context, size: 12, color: t.muted)),
-          ],
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 10),
+      child: Text(
+        text,
+        style: TextStyle(
+          fontSize: 11.5,
+          fontWeight: FontWeight.w600,
+          color: t.muted,
+          letterSpacing: 0.4,
+        ),
+      ),
+    );
+  }
+}
+
+class _SidebarNavTile extends StatelessWidget {
+  const _SidebarNavTile({
+    required this.icon,
+    required this.label,
+    required this.active,
+    required this.onTap,
+    this.trailing,
+    this.count,
+  });
+
+  final IconData icon;
+  final String label;
+  final bool active;
+  final VoidCallback onTap;
+  final Widget? trailing;
+  final int? count;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = NetPulseTokens.of(context);
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 2),
+      child: Material(
+        color: active ? t.accentSoft : Colors.transparent,
+        borderRadius: BorderRadius.circular(10),
+        child: InkWell(
+          borderRadius: BorderRadius.circular(10),
+          hoverColor: active ? t.accentSoft : t.surfaceHover,
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+            child: Row(
+              children: [
+                Icon(icon, size: 18, color: active ? t.accent : t.muted),
+                const SizedBox(width: 10),
+                Expanded(
+                  child: Text(
+                    label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      fontSize: 13.5,
+                      fontWeight: active ? FontWeight.w600 : FontWeight.w500,
+                      color: active ? t.accent : t.ink2,
+                    ),
+                  ),
+                ),
+                if (trailing != null)
+                  trailing!
+                else if (count != null)
+                  Text(
+                    '$count',
+                    style: monoText(
+                      context,
+                      size: 11.5,
+                      color: active ? t.accent.withValues(alpha: 0.85) : t.muted,
+                    ),
+                  ),
+              ],
+            ),
+          ),
         ),
       ),
     );
@@ -326,114 +402,124 @@ class _TopStatusBar extends StatelessWidget {
   Widget build(BuildContext context) {
     final t = NetPulseTokens.of(context);
     final isDark = Theme.of(context).brightness == Brightness.dark;
+    final activeTool = (ctrl.activeTab == MainTab.toolbox && ctrl.activeToolId != null)
+        ? findToolMeta(ctrl.activeToolId!)
+        : null;
+
     return Container(
-      height: 54,
-      padding: EdgeInsets.symmetric(horizontal: isDesktop ? 20 : 12),
+      height: 56,
+      padding: EdgeInsets.symmetric(horizontal: isDesktop ? 24 : 14),
       decoration: BoxDecoration(
-        color: t.canvas,
+        color: t.surface,
         border: Border(bottom: BorderSide(color: t.border)),
       ),
       child: Row(
         children: [
           if (isDesktop)
             Expanded(
-              child: Row(
-                children: [
-                  Container(width: 8, height: 8, decoration: BoxDecoration(color: t.ok, shape: BoxShape.circle)),
-                  const SizedBox(width: 7),
-                  Text(ctrl.primaryInterfaceName, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: t.ink)),
-                  if (width >= 680 && ctrl.primaryIpv4 != null) ...[
-                    Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 8),
-                      child: Text('/', style: TextStyle(color: t.borderStrong)),
+              child: activeTool != null
+                  ? _ToolBreadcrumb(ctrl: ctrl, tool: activeTool)
+                  : Row(
+                      children: [
+                        Container(width: 7, height: 7, decoration: BoxDecoration(color: t.ok, shape: BoxShape.circle)),
+                        const SizedBox(width: 8),
+                        Flexible(
+                          child: Text(
+                            ctrl.primaryInterfaceName,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: t.ink),
+                          ),
+                        ),
+                        if (width >= 760 && ctrl.primaryIpv4 != null) ...[
+                          Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 6),
+                            child: Text('·', style: TextStyle(color: t.borderStrong, fontWeight: FontWeight.w700)),
+                          ),
+                          NpCopyable(display: ctrl.primaryIpv4!),
+                        ],
+                        if (width >= 640) ...[
+                          const SizedBox(width: 10),
+                          NpPill(ctrl.ipv6TopBadge, tone: toneForStep(ctrl.ipv6TopStatus)),
+                        ],
+                        if (width >= 900 && ctrl.hasVpnTunnel) ...[
+                          const SizedBox(width: 6),
+                          const NpPill('VPN', tone: NpTone.violet),
+                        ],
+                      ],
                     ),
-                    NpCopyable(display: ctrl.primaryIpv4!),
-                  ],
-                  if (width >= 580) ...[
-                    const SizedBox(width: 8),
-                    NpPill(ctrl.ipv6TopBadge, tone: toneForStep(ctrl.ipv6TopStatus)),
-                  ],
-                  if (width >= 880 && ctrl.hasVpnTunnel) ...[
-                    const SizedBox(width: 8),
-                    const NpPill('VPN 隧道已连', tone: NpTone.violet),
-                  ],
-                ],
-              ),
             )
           else
             Expanded(
               child: Row(
                 children: [
                   const NpBrandMark(size: 28),
-                  const SizedBox(width: 8),
+                  const SizedBox(width: 10),
                   Expanded(
                     child: Text(
                       mobileTitle ?? 'NetPulse',
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: t.ink),
+                      style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700, color: t.ink, letterSpacing: -0.2),
                     ),
                   ),
                 ],
               ),
             ),
+
           if (isDesktop) ...[
-            NpGhostButton(
-              label: '搜索 ${PlatformInfo.shortcutHint}',
-              icon: Icons.search_rounded,
-              height: 32,
-              onPressed: () => showCommandPalette(context, ctrl),
-            ),
-            const SizedBox(width: 6),
-          ] else
-            _TopIconBtn(
-              icon: Icons.search_rounded,
-              tooltip: '快捷搜索',
+            const SizedBox(width: 12),
+            if (ctrl.offlineMode) ...[
+              const NpPill('离线模式', tone: NpTone.warn),
+              const SizedBox(width: 8),
+            ],
+            _SearchTrigger(
+              width: width >= 820 ? 236 : 168,
               onTap: () => showCommandPalette(context, ctrl),
             ),
-          if (isDesktop)
-            NpGhostButton(
-              label: ctrl.privacyMode ? '已脱敏' : '脱敏',
-              icon: ctrl.privacyMode ? Icons.visibility_off_outlined : Icons.visibility_outlined,
-              height: 32,
-              active: ctrl.privacyMode,
-              onPressed: () {
-                ctrl.setPrivacyMode(!ctrl.privacyMode);
-                showNotice(context, ctrl.privacyMode ? '已开启隐私脱敏' : '已关闭隐私脱敏');
-              },
-            )
-          else ...[
-            const SizedBox(width: 6),
+            const SizedBox(width: 8),
             _TopIconBtn(
               icon: ctrl.privacyMode ? Icons.visibility_off_outlined : Icons.visibility_outlined,
-              tooltip: '隐私脱敏模式',
+              tooltip: ctrl.privacyMode ? '关闭隐私脱敏' : '开启隐私脱敏',
               active: ctrl.privacyMode,
               onTap: () {
                 ctrl.setPrivacyMode(!ctrl.privacyMode);
                 showNotice(context, ctrl.privacyMode ? '已开启隐私脱敏' : '已关闭隐私脱敏');
               },
             ),
-          ],
-          const SizedBox(width: 6),
-          _TopIconBtn(
-            icon: Icons.refresh_rounded,
-            tooltip: '刷新网络状态',
-            onTap: () {
-              ctrl.triggerGlobalRefresh();
-              showNotice(context, '已刷新网络状态');
-            },
-          ),
-          const SizedBox(width: 6),
-          _TopIconBtn(
-            icon: isDark ? Icons.light_mode_outlined : Icons.dark_mode_outlined,
-            tooltip: '切换浅色 / 深色主题',
-            onTap: () => ctrl.toggleLightDark(context),
-          ),
-          if (!isDesktop) ...[
-            const SizedBox(width: 6),
+            const SizedBox(width: 4),
+            _TopIconBtn(
+              icon: Icons.refresh_rounded,
+              tooltip: '刷新网络状态',
+              onTap: () {
+                ctrl.triggerGlobalRefresh();
+                showNotice(context, '已刷新网络状态');
+              },
+            ),
+            const SizedBox(width: 4),
+            _TopIconBtn(
+              icon: isDark ? Icons.light_mode_outlined : Icons.dark_mode_outlined,
+              tooltip: '切换浅色 / 深色主题',
+              onTap: () => ctrl.toggleLightDark(context),
+            ),
+          ] else ...[
+            _TopIconBtn(
+              icon: Icons.search_rounded,
+              tooltip: '快捷搜索',
+              onTap: () => showCommandPalette(context, ctrl),
+            ),
+            const SizedBox(width: 4),
+            _TopIconBtn(
+              icon: isDark ? Icons.light_mode_outlined : Icons.dark_mode_outlined,
+              tooltip: '切换浅色 / 深色主题',
+              onTap: () => ctrl.toggleLightDark(context),
+            ),
+            const SizedBox(width: 4),
             _TopIconBtn(
               icon: Icons.settings_outlined,
               tooltip: '设置',
+              active: ctrl.activeTab == MainTab.settings,
+              showDot: ctrl.privacyMode || ctrl.offlineMode,
               onTap: () => ctrl.selectTab(MainTab.settings),
             ),
           ],
@@ -443,30 +529,138 @@ class _TopStatusBar extends StatelessWidget {
   }
 }
 
+class _ToolBreadcrumb extends StatelessWidget {
+  const _ToolBreadcrumb({required this.ctrl, required this.tool});
+  final AppController ctrl;
+  final ToolMeta tool;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = NetPulseTokens.of(context);
+    return Row(
+      children: [
+        InkWell(
+          onTap: () => ctrl.openToolboxCategory('all'),
+          borderRadius: BorderRadius.circular(6),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+            child: Text('工具箱', style: TextStyle(fontSize: 13, color: t.muted)),
+          ),
+        ),
+        Icon(Icons.chevron_right_rounded, size: 16, color: t.muted),
+        InkWell(
+          onTap: () => ctrl.openToolboxCategory(tool.category),
+          borderRadius: BorderRadius.circular(6),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+            child: Text(tool.categoryLabel, style: TextStyle(fontSize: 13, color: t.muted)),
+          ),
+        ),
+        Icon(Icons.chevron_right_rounded, size: 16, color: t.muted),
+        Flexible(
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 4),
+            child: Text(
+              tool.title,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: t.ink),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _SearchTrigger extends StatelessWidget {
+  const _SearchTrigger({required this.width, required this.onTap});
+  final double width;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = NetPulseTokens.of(context);
+    return InkWell(
+      onTap: onTap,
+      borderRadius: BorderRadius.circular(10),
+      child: Container(
+        width: width,
+        height: 34,
+        padding: const EdgeInsets.symmetric(horizontal: 10),
+        decoration: BoxDecoration(
+          color: t.surface2,
+          borderRadius: BorderRadius.circular(10),
+          border: Border.all(color: t.border),
+        ),
+        child: Row(
+          children: [
+            Icon(Icons.search_rounded, size: 16, color: t.muted),
+            const SizedBox(width: 8),
+            Expanded(
+              child: Text(
+                '搜索工具、IP 或域名...',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 12.5, color: t.muted),
+              ),
+            ),
+            const SizedBox(width: 6),
+            Text(PlatformInfo.shortcutHint, style: monoText(context, size: 11, color: t.muted)),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 class _TopIconBtn extends StatelessWidget {
-  const _TopIconBtn({required this.icon, required this.tooltip, required this.onTap, this.active = false});
+  const _TopIconBtn({
+    required this.icon,
+    required this.tooltip,
+    required this.onTap,
+    this.active = false,
+    this.showDot = false,
+  });
+
   final IconData icon;
   final String tooltip;
   final VoidCallback onTap;
   final bool active;
+  final bool showDot;
 
   @override
   Widget build(BuildContext context) {
     final t = NetPulseTokens.of(context);
     return Tooltip(
       message: tooltip,
-      child: InkWell(
-        onTap: onTap,
+      child: Material(
+        color: active ? t.accentSoft : Colors.transparent,
         borderRadius: BorderRadius.circular(10),
-        child: Container(
-          width: 32,
-          height: 32,
-          decoration: BoxDecoration(
-            color: active ? t.accentSoft : t.surface2,
-            borderRadius: BorderRadius.circular(10),
-            border: Border.all(color: active ? t.accentBorder : t.border),
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(10),
+          hoverColor: active ? t.accentSoft : t.surfaceHover,
+          child: SizedBox(
+            width: 34,
+            height: 34,
+            child: Stack(
+              alignment: Alignment.center,
+              children: [
+                Icon(icon, size: 18, color: active ? t.accent : t.ink2),
+                if (showDot)
+                  Positioned(
+                    top: 6,
+                    right: 6,
+                    child: Container(
+                      width: 6,
+                      height: 6,
+                      decoration: BoxDecoration(color: t.accent, shape: BoxShape.circle),
+                    ),
+                  ),
+              ],
+            ),
           ),
-          child: Icon(icon, size: 16, color: active ? t.accent : t.ink),
         ),
       ),
     );

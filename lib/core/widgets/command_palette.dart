@@ -15,12 +15,14 @@ class _CommandItem {
     required this.onRun,
     this.subtitle,
     this.badge,
+    this.keywords = '',
   });
 
   final String title;
   final String? subtitle;
   final IconData icon;
   final String? badge;
+  final String keywords;
   final VoidCallback onRun;
 }
 
@@ -163,16 +165,17 @@ class _CommandPaletteDialogState extends State<_CommandPaletteDialog> {
     final navs = <_CommandItem>[
       _CommandItem(title: '前往：概览与 IPv6', icon: Icons.dashboard_rounded, onRun: () => closeAnd(() => c.selectTab(MainTab.overview))),
       _CommandItem(title: '前往：局域网扫描', icon: Icons.radar_rounded, onRun: () => closeAnd(() => c.selectTab(MainTab.lan))),
-      _CommandItem(title: '前往：Ping / TCPing', icon: Icons.show_chart_rounded, onRun: () => closeAnd(() => c.selectTab(MainTab.probe))),
-      _CommandItem(title: '前往：本机与路由', icon: Icons.alt_route_rounded, onRun: () => closeAnd(() => c.selectTab(MainTab.routes))),
-      _CommandItem(title: '前往：工具箱', icon: Icons.grid_view_rounded, onRun: () => closeAnd(() { c.closeActiveTool(); c.selectTab(MainTab.toolbox); })),
+      _CommandItem(title: '前往：连通性诊断', icon: Icons.show_chart_rounded, keywords: 'ping tcping mtr traceroute', onRun: () => closeAnd(() => c.selectTab(MainTab.probe))),
+      _CommandItem(title: '前往：本机与路由', icon: Icons.alt_route_rounded, keywords: 'route arp hosts traffic port', onRun: () => closeAnd(() => c.selectTab(MainTab.routes))),
+      _CommandItem(title: '前往：全部工具', icon: Icons.grid_view_rounded, onRun: () => closeAnd(() => c.openToolboxCategory('all'))),
       _CommandItem(title: '前往：设置', icon: Icons.settings_outlined, onRun: () => closeAnd(() => c.selectTab(MainTab.settings))),
-      for (final tool in kBatch1Tools)
+      for (final tool in kAllTools)
         _CommandItem(
           title: tool.title,
           subtitle: tool.subtitle,
           icon: tool.icon,
-          badge: tool.offline ? '离线' : '联网',
+          badge: tool.categoryLabel,
+          keywords: tool.keywords.join(' '),
           onRun: () => closeAnd(() => c.openTool(tool.id)),
         ),
       _CommandItem(
@@ -193,7 +196,7 @@ class _CommandPaletteDialogState extends State<_CommandPaletteDialog> {
     if (q.isEmpty) return navs;
     final lower = q.toLowerCase();
     final filtered = navs.where((it) {
-      final hay = '${it.title} ${it.subtitle ?? ''} ${it.badge ?? ''}'.toLowerCase();
+      final hay = '${it.title} ${it.subtitle ?? ''} ${it.badge ?? ''} ${it.keywords}'.toLowerCase();
       return hay.contains(lower);
     }).toList();
     return [...smart, ...filtered];
@@ -262,9 +265,7 @@ class _CommandPaletteDialogState extends State<_CommandPaletteDialog> {
                               ? null
                               : NpPill(
                                   it.badge!,
-                                  tone: it.badge == '智能推荐'
-                                      ? NpTone.accent
-                                      : (it.badge == '离线' ? NpTone.ok : NpTone.muted),
+                                  tone: it.badge == '智能推荐' ? NpTone.accent : NpTone.muted,
                                 ),
                           onTap: it.onRun,
                         );

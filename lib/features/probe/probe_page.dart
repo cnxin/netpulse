@@ -3,6 +3,7 @@ import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
 
+import '../../core/data/tool_registry.dart';
 import '../../core/models/network_models.dart';
 import '../../core/services/probe_service.dart';
 import '../../core/state/app_controller.dart';
@@ -195,32 +196,46 @@ class _ProbePageState extends State<ProbePage> {
         final wide = c.maxWidth >= 780;
         final medium = c.maxWidth >= 520;
         return ListView(
-          padding: EdgeInsets.all(medium ? 24 : 14),
+          padding: npPagePadding(c.maxWidth),
           children: [
-            SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: NpSegmented<String>(
-                value: _section,
-                items: const [
-                  ('ping', 'Ping'),
-                  ('tcping', 'TCPing'),
-                  ('batch', '批量拨测'),
-                  ('trace', '路由追踪 / MTR'),
-                ],
-                onChanged: (v) {
-                  if (v == 'ping' || v == 'tcping') {
-                    if (_section != v) {
-                      _stop();
-                      setState(() => _section = v);
-                      _clear();
-                    }
-                  } else {
-                    setState(() => _section = v);
-                  }
-                },
+            NpPageHeader(
+              title: '连通性诊断',
+              subtitle: '支持 Ping、TCPing 端口握手、批量拨测与路由追踪 / MTR',
+              trailing: NpGhostButton(
+                label: '测速与监控工具',
+                icon: Icons.speed_rounded,
+                pill: true,
+                onPressed: () => ctrl.openToolboxCategory(ToolModuleIds.perf),
               ),
             ),
-            const SizedBox(height: 14),
+            const SizedBox(height: 18),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: NpSegmented<String>(
+                  value: _section,
+                  items: const [
+                    ('ping', 'Ping'),
+                    ('tcping', 'TCPing'),
+                    ('batch', '批量拨测'),
+                    ('trace', '路由追踪 / MTR'),
+                  ],
+                  onChanged: (v) {
+                    if (v == 'ping' || v == 'tcping') {
+                      if (_section != v) {
+                        _stop();
+                        setState(() => _section = v);
+                        _clear();
+                      }
+                    } else {
+                      setState(() => _section = v);
+                    }
+                  },
+                ),
+              ),
+            ),
+            const SizedBox(height: 20),
             if (_section == 'batch')
               BatchProbeView(onJumpSingle: _jumpAndRun)
             else if (_section == 'trace')
@@ -300,9 +315,9 @@ class _ProbePageState extends State<ProbePage> {
           const SizedBox(height: 12),
         ],
         NpCard(
-          padding: const EdgeInsets.all(14),
+          padding: const EdgeInsets.all(18),
           child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               Flex(
                 direction: medium ? Axis.horizontal : Axis.vertical,
@@ -372,88 +387,118 @@ class _ProbePageState extends State<ProbePage> {
                   ),
                 ],
               ),
-              const SizedBox(height: 10),
+              const SizedBox(height: 14),
+              // Host presets
+              Row(
+                children: [
+                  Text('常用目标', style: TextStyle(fontSize: 12, color: t.muted)),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      child: Row(
+                        children: [
+                          if (ctrl.primaryGateway != null) ...[
+                            NpFilterChip(
+                              label: '网关',
+                              selected: _hostCtrl.text == ctrl.primaryGateway,
+                              onTap: () => _jumpAndRun(_mode, ctrl.primaryGateway!, isTcp ? 80 : null),
+                            ),
+                            const SizedBox(width: 6),
+                          ],
+                          for (final h in ['223.5.5.5', '119.29.29.29', '1.1.1.1', 'github.com']) ...[
+                            NpFilterChip(
+                              label: h,
+                              selected: _hostCtrl.text == h,
+                              mono: true,
+                              onTap: () => _jumpAndRun(_mode, h, null),
+                            ),
+                            const SizedBox(width: 6),
+                          ],
+                        ],
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              if (isTcp) ...[
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    Text('常用端口', style: TextStyle(fontSize: 12, color: t.muted)),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: SingleChildScrollView(
+                        scrollDirection: Axis.horizontal,
+                        child: Row(
+                          children: [
+                            for (final pt in ['80', '443', '22', '3306', '6379']) ...[
+                              NpFilterChip(
+                                label: pt,
+                                selected: _portCtrl.text == pt,
+                                mono: true,
+                                onTap: () {
+                                  setState(() => _portCtrl.text = pt);
+                                  _clear();
+                                  _start();
+                                },
+                              ),
+                              const SizedBox(width: 6),
+                            ],
+                          ],
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ],
+              const SizedBox(height: 14),
+              Divider(color: t.border),
+              const SizedBox(height: 12),
               Wrap(
-                spacing: 10,
-                runSpacing: 8,
+                spacing: 12,
+                runSpacing: 10,
                 crossAxisAlignment: WrapCrossAlignment.center,
                 alignment: WrapAlignment.spaceBetween,
                 children: [
-                  SingleChildScrollView(
-                    scrollDirection: Axis.horizontal,
-                    child: Row(
-                      children: [
-                        if (ctrl.primaryGateway != null) ...[
-                          NpFilterChip(
-                            label: '网关',
-                            selected: _hostCtrl.text == ctrl.primaryGateway,
-                            onTap: () => _jumpAndRun(_mode, ctrl.primaryGateway!, isTcp ? 80 : null),
-                          ),
-                          const SizedBox(width: 6),
-                        ],
-                        for (final h in ['223.5.5.5', '119.29.29.29', '1.1.1.1', 'github.com']) ...[
-                          NpFilterChip(
-                            label: h,
-                            selected: _hostCtrl.text == h,
-                            mono: true,
-                            onTap: () => _jumpAndRun(_mode, h, null),
-                          ),
-                          const SizedBox(width: 6),
-                        ],
-                        if (isTcp) ...[
-                          for (final pt in ['80', '443', '22', '3306', '6379']) ...[
-                            NpFilterChip(
-                              label: pt,
-                              selected: _portCtrl.text == pt,
-                              mono: true,
-                              onTap: () {
-                                setState(() => _portCtrl.text = pt);
-                                _clear();
-                                _start();
-                              },
-                            ),
-                            const SizedBox(width: 5),
-                          ],
-                        ],
-                      ],
-                    ),
-                  ),
                   Wrap(
                     spacing: 8,
+                    runSpacing: 8,
                     crossAxisAlignment: WrapCrossAlignment.center,
                     children: [
                       NpDropdown<int>(
                         value: _intervalSec,
-                        height: 30,
-                        items: const [(1, '1s'), (2, '2s'), (5, '5s')],
+                        height: 32,
+                        items: const [(1, '间隔 1s'), (2, '间隔 2s'), (5, '间隔 5s')],
                         onChanged: (v) => setState(() => _intervalSec = v),
                       ),
                       NpDropdown<int>(
                         value: _maxCount,
-                        height: 30,
-                        items: const [(0, '连续'), (10, '10次'), (30, '30次')],
+                        height: 32,
+                        items: const [(0, '持续探测'), (10, '10 次'), (30, '30 次')],
                         onChanged: (v) => setState(() => _maxCount = v),
                       ),
-                      Row(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          SizedBox(
-                            height: 24,
-                            child: Switch(
-                              value: _compare,
-                              onChanged: (v) {
-                                setState(() {
-                                  _compare = v;
-                                  if (v && _extraCtrl.text.trim().isEmpty && ctrl.primaryGateway != null) {
-                                    _extraCtrl.text = '${ctrl.primaryGateway}, 1.1.1.1';
-                                  }
-                                });
-                              },
-                            ),
-                          ),
-                          Text('多目标对比', style: TextStyle(fontSize: 12, color: t.ink2)),
-                        ],
+                    ],
+                  ),
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      SizedBox(
+                        height: 24,
+                        child: Switch(
+                          value: _compare,
+                          onChanged: (v) {
+                            setState(() {
+                              _compare = v;
+                              if (v && _extraCtrl.text.trim().isEmpty && ctrl.primaryGateway != null) {
+                                _extraCtrl.text = '${ctrl.primaryGateway}, 1.1.1.1';
+                              }
+                            });
+                          },
+                        ),
                       ),
+                      const SizedBox(width: 4),
+                      Text('多目标对比', style: TextStyle(fontSize: 12.5, color: t.ink2)),
                     ],
                   ),
                 ],
@@ -472,13 +517,13 @@ class _ProbePageState extends State<ProbePage> {
             ],
           ),
         ),
-        const SizedBox(height: 14),
+        const SizedBox(height: 18),
 
         // KPI row
         LayoutBuilder(
           builder: (context, kc) {
             final cols = wide ? 5 : 2;
-            final w = (kc.maxWidth - (cols - 1) * 10) / cols;
+            final w = (kc.maxWidth - (cols - 1) * 12) / cols;
             final cards = [
               _KpiCard(title: '当前延迟', value: curText, valueColor: curColor, sub: last == null ? '点击开始探测' : (last.message ?? (last.rttMs! < 40 ? '连接稳定' : '正常响应'))),
               _KpiCard(title: '平均延迟', value: avg != null ? '${avg.toStringAsFixed(1)} ms' : '—', sub: minV != null ? '${minV.toStringAsFixed(1)} / ${maxV!.toStringAsFixed(1)} ms' : '最小 / 最大'),
@@ -487,8 +532,8 @@ class _ProbePageState extends State<ProbePage> {
               _KpiCard(title: isTcp ? 'DNS 解析' : 'TTL / 解析', value: isTcp ? (last?.dnsMs != null ? '${last!.dnsMs!.toStringAsFixed(0)} ms' : '—') : (last?.ttl != null ? 'TTL ${last!.ttl}' : '—'), sub: last?.resolvedIp ?? '—'),
             ];
             return Wrap(
-              spacing: 10,
-              runSpacing: 10,
+              spacing: 12,
+              runSpacing: 12,
               children: [
                 for (var i = 0; i < cards.length; i++)
                   SizedBox(width: (!wide && i == 4) ? kc.maxWidth : w, child: cards[i]),
@@ -496,13 +541,13 @@ class _ProbePageState extends State<ProbePage> {
             );
           },
         ),
-        const SizedBox(height: 14),
+        const SizedBox(height: 18),
 
         // Chart
         NpCard(
-          padding: const EdgeInsets.all(16),
+          padding: const EdgeInsets.all(20),
           child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               Wrap(
                 spacing: 12,
@@ -534,7 +579,7 @@ class _ProbePageState extends State<ProbePage> {
             ],
           ),
         ),
-        const SizedBox(height: 14),
+        const SizedBox(height: 18),
 
         // Raw logs
         NpCard(
@@ -627,14 +672,14 @@ class _KpiCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final t = NetPulseTokens.of(context);
     return NpCard(
-      padding: const EdgeInsets.all(14),
+      padding: const EdgeInsets.all(16),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text(title, style: TextStyle(fontSize: 12, color: t.muted)),
-          const SizedBox(height: 6),
+          Text(title, style: TextStyle(fontSize: 12.5, color: t.muted)),
+          const SizedBox(height: 8),
           Text(value, maxLines: 1, overflow: TextOverflow.ellipsis, style: monoText(context, size: 22, weight: FontWeight.w800, color: valueColor ?? t.ink)),
-          const SizedBox(height: 3),
+          const SizedBox(height: 4),
           Text(sub, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 12, color: t.muted)),
         ],
       ),

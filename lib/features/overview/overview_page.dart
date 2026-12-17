@@ -150,189 +150,223 @@ class _OverviewPageState extends State<OverviewPage> {
     return LayoutBuilder(
       builder: (context, constraints) {
         final wide = constraints.maxWidth >= 820;
-        final medium = constraints.maxWidth >= 520;
+        final twoColIpv6 = constraints.maxWidth >= 960 || (!wide && constraints.maxWidth >= 520);
+        final medium = constraints.maxWidth >= 560;
         return ListView(
-          padding: EdgeInsets.all(medium ? 24 : 14),
+          padding: npPagePadding(constraints.maxWidth),
           children: [
-            // Hero Banner (UI Notes soft gradient)
+            // Hero Banner (soft gradient, calm spacing)
             NpCard(
               gradient: LinearGradient(
                 begin: Alignment.topLeft,
                 end: Alignment.bottomRight,
                 colors: heroColors,
               ),
-              padding: EdgeInsets.all(medium ? 24 : 16),
-              child: Flex(
-                direction: wide ? Axis.horizontal : Axis.vertical,
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                crossAxisAlignment: wide ? CrossAxisAlignment.center : CrossAxisAlignment.start,
+              padding: EdgeInsets.all(medium ? 28 : 20),
+              radius: 20,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Flexible(
-                    flex: wide ? 1 : 0,
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Wrap(
-                          spacing: 8,
-                          runSpacing: 6,
-                          crossAxisAlignment: WrapCrossAlignment.center,
-                          children: [
-                            NpPill(
-                              primary != null ? '已连接 · 主出口' : '未检测到活跃网卡',
-                              tone: primary != null ? NpTone.ok : NpTone.warn,
-                              dot: true,
-                            ),
-                            if (primary != null)
-                              Text(
-                                '${primary.displayName} · ${primary.name}${primary.mtu != null ? " · MTU ${primary.mtu}" : ""}',
-                                style: TextStyle(fontSize: 12, color: t.muted),
-                              ),
-                          ],
-                        ),
-                        const SizedBox(height: 10),
-                        Text(
-                          v6?.headline ?? (_loading ? '正在检测本机网络与 IPv6...' : '本机网络概览'),
-                          style: TextStyle(
-                            fontSize: medium ? 23 : 19,
-                            fontWeight: FontWeight.w800,
-                            color: t.ink,
-                            letterSpacing: -0.3,
-                            height: 1.25,
-                          ),
-                        ),
-                        const SizedBox(height: 10),
-                        Wrap(
-                          spacing: 14,
-                          runSpacing: 6,
-                          crossAxisAlignment: WrapCrossAlignment.center,
-                          children: [
-                            if (primary?.ipv4.isNotEmpty == true)
-                              _HeroStat(label: '内网', value: primary!.ipv4.first, copy: primary.ipv4.first),
-                            if (primary?.gateway != null && primary!.gateway!.isNotEmpty)
-                              _HeroStat(label: '网关', value: primary.gateway!, copy: primary.gateway!),
-                            if (!ctrl.offlineMode && _egress?.ipv4 != null)
-                              _HeroStat(
-                                label: '公网',
-                                value: maskIpv4(_egress!.ipv4!, ctrl.privacyMode),
-                                copy: _egress!.ipv4!,
-                              ),
-                            if (v6?.v4RttMs != null || v6?.v6RttMs != null)
-                              Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Text('延迟 ', style: TextStyle(fontSize: 12, color: t.muted)),
-                                  Text(
-                                    '${v6?.v6RttMs ?? v6?.v4RttMs} ms',
-                                    style: monoText(context, size: 12, weight: FontWeight.w700, color: t.ok),
-                                  ),
-                                ],
-                              ),
-                          ],
-                        ),
-                      ],
-                    ),
-                  ),
-                  SizedBox(width: wide ? 20 : 0, height: wide ? 0 : 14),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
+                  Flex(
+                    direction: wide ? Axis.horizontal : Axis.vertical,
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    crossAxisAlignment: wide ? CrossAxisAlignment.center : CrossAxisAlignment.start,
                     children: [
-                      NpCtaButton(
-                        label: '一键体检',
-                        icon: Icons.health_and_safety_outlined,
-                        onPressed: () => showCheckupDialog(context, ctrl),
+                      Flexible(
+                        flex: wide ? 1 : 0,
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Wrap(
+                              spacing: 10,
+                              runSpacing: 6,
+                              crossAxisAlignment: WrapCrossAlignment.center,
+                              children: [
+                                NpPill(
+                                  primary != null ? '已连接 · 主出口' : '未检测到活跃网卡',
+                                  tone: primary != null ? NpTone.ok : NpTone.warn,
+                                  dot: true,
+                                ),
+                                if (primary != null)
+                                  Text(
+                                    '${primary.displayName} · ${primary.name}${primary.mtu != null ? " · MTU ${primary.mtu}" : ""}',
+                                    style: TextStyle(fontSize: 12.5, color: t.muted),
+                                  ),
+                              ],
+                            ),
+                            const SizedBox(height: 12),
+                            Text(
+                              v6?.headline ?? (_loading ? '正在检测本机网络与 IPv6...' : '本机网络概览'),
+                              style: TextStyle(
+                                fontSize: medium ? 24 : 20,
+                                fontWeight: FontWeight.w800,
+                                color: t.ink,
+                                letterSpacing: -0.4,
+                                height: 1.25,
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
-                      NpGhostButton(
-                        label: '复制摘要',
-                        icon: Icons.copy_rounded,
-                        height: 40,
-                        pill: true,
-                        onPressed: () => _copySummary(context, ctrl),
-                      ),
-                      NpGhostButton(
-                        label: _loading ? '检测中' : '重测',
-                        icon: Icons.refresh_rounded,
-                        height: 40,
-                        pill: true,
-                        onPressed: _loading ? null : _loadAll,
+                      SizedBox(width: wide ? 24 : 0, height: wide ? 0 : 16),
+                      Wrap(
+                        spacing: 10,
+                        runSpacing: 8,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          NpCtaButton(
+                            label: '一键体检',
+                            icon: Icons.health_and_safety_outlined,
+                            onPressed: () => showCheckupDialog(context, ctrl),
+                          ),
+                          NpGhostButton(
+                            label: '复制摘要',
+                            icon: Icons.copy_rounded,
+                            height: 40,
+                            pill: true,
+                            onPressed: () => _copySummary(context, ctrl),
+                          ),
+                          Tooltip(
+                            message: _loading ? '正在检测' : '重新检测',
+                            child: Material(
+                              color: t.surface.withValues(alpha: 0.72),
+                              shape: CircleBorder(side: BorderSide(color: t.border)),
+                              child: InkWell(
+                                customBorder: const CircleBorder(),
+                                onTap: _loading ? null : _loadAll,
+                                child: SizedBox(
+                                  width: 40,
+                                  height: 40,
+                                  child: Icon(Icons.refresh_rounded, size: 18, color: _loading ? t.muted : t.ink),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
                     ],
                   ),
+                  if (primary?.ipv4.isNotEmpty == true ||
+                      (primary?.gateway != null && primary!.gateway!.isNotEmpty) ||
+                      (!ctrl.offlineMode && _egress?.ipv4 != null) ||
+                      v6?.v4RttMs != null ||
+                      v6?.v6RttMs != null) ...[
+                    const SizedBox(height: 18),
+                    Divider(color: t.border.withValues(alpha: 0.75)),
+                    const SizedBox(height: 14),
+                    Wrap(
+                      spacing: 24,
+                      runSpacing: 10,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        if (primary?.ipv4.isNotEmpty == true)
+                          _HeroStat(label: '内网 IP', value: primary!.ipv4.first, copy: primary.ipv4.first),
+                        if (primary?.gateway != null && primary!.gateway!.isNotEmpty)
+                          _HeroStat(label: '默认网关', value: primary.gateway!, copy: primary.gateway!),
+                        if (!ctrl.offlineMode && _egress?.ipv4 != null)
+                          _HeroStat(
+                            label: '公网 IP',
+                            value: maskIpv4(_egress!.ipv4!, ctrl.privacyMode),
+                            copy: _egress!.ipv4!,
+                          ),
+                        if (v6?.v4RttMs != null || v6?.v6RttMs != null)
+                          Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Text('连通延迟 ', style: TextStyle(fontSize: 12.5, color: t.muted)),
+                              Text(
+                                '${v6?.v6RttMs ?? v6?.v4RttMs} ms',
+                                style: monoText(context, size: 13, weight: FontWeight.w700, color: t.ok),
+                              ),
+                            ],
+                          ),
+                      ],
+                    ),
+                  ],
                 ],
               ),
             ),
-            const SizedBox(height: 18),
+            const SizedBox(height: 22),
 
-            // Mid 2-column: IPv6 4-step + Public Egress
+            // Mid 2-column: IPv6 4-step + Public Egress (matched height on desktop)
             if (wide)
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Expanded(flex: 7, child: _buildIpv6Card(context, ctrl, t, v6, twoCol: true)),
-                  const SizedBox(width: 16),
-                  Expanded(flex: 5, child: _buildEgressCard(context, ctrl, t, v6)),
-                ],
+              IntrinsicHeight(
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Expanded(flex: 7, child: _buildIpv6Card(context, ctrl, t, v6, twoCol: twoColIpv6, expand: true)),
+                    const SizedBox(width: 18),
+                    Expanded(flex: 5, child: _buildEgressCard(context, ctrl, t, v6)),
+                  ],
+                ),
               )
             else ...[
-              _buildIpv6Card(context, ctrl, t, v6, twoCol: medium),
-              const SizedBox(height: 14),
+              _buildIpv6Card(context, ctrl, t, v6, twoCol: twoColIpv6, expand: false),
+              const SizedBox(height: 16),
               _buildEgressCard(context, ctrl, t, v6),
             ],
-            const SizedBox(height: 18),
+            const SizedBox(height: 28),
 
-            // Quick launch + Pinned favorites
+            // Pinned favorite tools
             NpSectionHeader(
-              title: '常用工具快捷入口',
-              subtitle: '可在工具箱中点击星标自定义置顶',
+              title: '常用工具',
+              subtitle: '在工具箱中点击星标可自定义置顶',
               trailing: InkWell(
-                onTap: () {
-                  ctrl.closeActiveTool();
-                  ctrl.selectTab(MainTab.toolbox);
-                },
+                onTap: () => ctrl.openToolboxCategory('all'),
                 borderRadius: BorderRadius.circular(8),
                 child: Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-                  child: Text('全部工具 ›', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: t.accent)),
+                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+                  child: Text('全部工具 ›', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: t.accent)),
                 ),
               ),
             ),
-            const SizedBox(height: 12),
-            GridView.builder(
-              shrinkWrap: true,
-              physics: const NeverScrollableScrollPhysics(),
-              gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
-                crossAxisCount: wide ? 4 : 2,
-                mainAxisSpacing: 10,
-                crossAxisSpacing: 10,
-                mainAxisExtent: 68,
-              ),
-              itemCount: favMetas.length,
-              itemBuilder: (_, i) {
-                final m = favMetas[i];
-                return NpCard(
-                  radius: 12,
-                  padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                  onTap: () => ctrl.openTool(m.id),
-                  child: Row(
-                    children: [
-                      NpSquircleIcon(icon: m.icon, tone: m.tone, size: 36),
-                      const SizedBox(width: 10),
-                      Expanded(
-                        child: Column(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(m.title, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: t.ink)),
-                            Text(m.offline ? '离线可用' : '联网查询', maxLines: 1, style: TextStyle(fontSize: 12, color: t.muted)),
-                          ],
+            const SizedBox(height: 14),
+            if (favMetas.isEmpty)
+              NpCard(
+                child: NpEmptyState(
+                  icon: Icons.star_outline_rounded,
+                  message: '尚未置顶常用工具，去工具箱点亮星标即可快速直达',
+                  action: NpGhostButton(label: '前往工具箱', pill: true, onPressed: () => ctrl.openToolboxCategory('all')),
+                ),
+              )
+            else
+              GridView.builder(
+                shrinkWrap: true,
+                physics: const NeverScrollableScrollPhysics(),
+                gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+                  crossAxisCount: wide ? 4 : 2,
+                  mainAxisSpacing: 14,
+                  crossAxisSpacing: 14,
+                  mainAxisExtent: 76,
+                ),
+                itemCount: favMetas.length,
+                itemBuilder: (_, i) {
+                  final m = favMetas[i];
+                  return NpCard(
+                    radius: 14,
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                    onTap: () => ctrl.openTool(m.id),
+                    child: Row(
+                      children: [
+                        NpSquircleIcon(icon: m.icon, tone: m.tone, size: 38),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(m.title, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600, color: t.ink)),
+                              const SizedBox(height: 2),
+                              Text(m.categoryLabel, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 12, color: t.muted)),
+                            ],
+                          ),
                         ),
-                      ),
-                    ],
-                  ),
-                );
-              },
-            ),
-            const SizedBox(height: 22),
+                      ],
+                    ),
+                  );
+                },
+              ),
+            const SizedBox(height: 28),
 
             // Network Interfaces List
             NpSectionHeader(
@@ -355,7 +389,7 @@ class _OverviewPageState extends State<OverviewPage> {
                 ],
               ),
             ),
-            const SizedBox(height: 12),
+            const SizedBox(height: 14),
             if (_loading && _interfaces.isEmpty)
               const Padding(
                 padding: EdgeInsets.all(32),
@@ -365,7 +399,7 @@ class _OverviewPageState extends State<OverviewPage> {
               const NpCard(child: NpEmptyState(message: '暂未检测到网络接口'))
             else
               ...visibleIfaces.map((it) => Padding(
-                    padding: const EdgeInsets.only(bottom: 12),
+                    padding: const EdgeInsets.only(bottom: 14),
                     child: _InterfaceCard(info: it, privacy: ctrl.privacyMode),
                   )),
           ],
@@ -380,6 +414,7 @@ class _OverviewPageState extends State<OverviewPage> {
     NetPulseTokens t,
     Ipv6Report? v6, {
     required bool twoCol,
+    required bool expand,
   }) {
     final badgeTone = switch (v6?.verdict) {
       'full' => NpTone.ok,
@@ -394,100 +429,112 @@ class _OverviewPageState extends State<OverviewPage> {
           Ipv6Step(index: 4, title: '公网端到端连通', detail: '检测中...', status: StepStatus.pending, label: '检测中'),
         ];
 
+    Widget buildStepTile(Ipv6Step s) {
+      final tone = toneForStep(s.status);
+      final (bg, fg, _) = toneColors(t, tone);
+      final displayDetail = s.detail.startsWith('2') || s.detail.startsWith('3')
+          ? maskIpv6(s.detail, ctrl.privacyMode)
+          : s.detail;
+      return NpCard(
+        soft: true,
+        radius: 12,
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 13),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.center,
+          children: [
+            Container(
+              width: 24,
+              height: 24,
+              decoration: BoxDecoration(color: bg, shape: BoxShape.circle),
+              alignment: Alignment.center,
+              child: s.status == StepStatus.pending
+                  ? SizedBox(width: 11, height: 11, child: CircularProgressIndicator(strokeWidth: 1.6, color: fg))
+                  : Icon(
+                      switch (s.status) {
+                        StepStatus.ok => Icons.check_rounded,
+                        StepStatus.warn => Icons.priority_high_rounded,
+                        StepStatus.fail => Icons.close_rounded,
+                        _ => Icons.remove_rounded,
+                      },
+                      size: 14,
+                      color: fg,
+                    ),
+            ),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(s.title, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: t.ink)),
+                  const SizedBox(height: 2),
+                  Text(displayDetail, maxLines: 1, overflow: TextOverflow.ellipsis, style: monoText(context, size: 12, color: t.muted)),
+                ],
+              ),
+            ),
+            const SizedBox(width: 8),
+            Text(s.label, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: fg)),
+          ],
+        ),
+      );
+    }
+
     return NpCard(
-      padding: const EdgeInsets.all(18),
+      padding: const EdgeInsets.all(20),
       child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Wrap(
-            spacing: 8,
+            spacing: 10,
             runSpacing: 6,
+            alignment: WrapAlignment.spaceBetween,
             crossAxisAlignment: WrapCrossAlignment.center,
             children: [
-              Text('IPv6 可用性诊断', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: t.ink)),
+              Text('IPv6 可用性诊断', style: TextStyle(fontSize: 15.5, fontWeight: FontWeight.w700, color: t.ink)),
               NpPill(v6?.badge ?? '检测中...', tone: badgeTone),
             ],
           ),
-          const SizedBox(height: 14),
-          LayoutBuilder(
-            builder: (context, c) {
-              final cols = twoCol && c.maxWidth >= 420 ? 2 : 1;
-              final itemW = cols == 2 ? (c.maxWidth - 10) / 2 : c.maxWidth;
-              return Wrap(
-                spacing: 10,
-                runSpacing: 10,
-                children: steps.map((s) {
-                  final tone = toneForStep(s.status);
-                  final (bg, fg, _) = toneColors(t, tone);
-                  final displayDetail = s.detail.startsWith('2') || s.detail.startsWith('3')
-                      ? maskIpv6(s.detail, ctrl.privacyMode)
-                      : s.detail;
-                  return SizedBox(
-                    width: itemW,
-                    child: NpCard(
-                      soft: true,
-                      radius: 12,
-                      padding: const EdgeInsets.all(12),
-                      child: Row(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Container(
-                            width: 20,
-                            height: 20,
-                            margin: const EdgeInsets.only(top: 1),
-                            decoration: BoxDecoration(color: bg, shape: BoxShape.circle),
-                            alignment: Alignment.center,
-                            child: s.status == StepStatus.pending
-                                ? SizedBox(width: 10, height: 10, child: CircularProgressIndicator(strokeWidth: 1.6, color: fg))
-                                : Icon(
-                                    switch (s.status) {
-                                      StepStatus.ok => Icons.check_rounded,
-                                      StepStatus.warn => Icons.priority_high_rounded,
-                                      StepStatus.fail => Icons.close_rounded,
-                                      _ => Icons.remove_rounded,
-                                    },
-                                    size: 13,
-                                    color: fg,
-                                  ),
-                          ),
-                          const SizedBox(width: 10),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(s.title, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: t.ink, height: 1.3)),
-                                const SizedBox(height: 2),
-                                Text(displayDetail, maxLines: 1, overflow: TextOverflow.ellipsis, style: monoText(context, size: 12, color: t.muted)),
-                              ],
-                            ),
-                          ),
-                          const SizedBox(width: 6),
-                          NpPill(s.label, tone: tone, rounded: false),
-                        ],
-                      ),
-                    ),
-                  );
-                }).toList(),
-              );
-            },
-          ),
-          const SizedBox(height: 14),
+          const SizedBox(height: 16),
+          if (twoCol && steps.length >= 4) ...[
+            Row(
+              children: [
+                Expanded(child: buildStepTile(steps[0])),
+                const SizedBox(width: 12),
+                Expanded(child: buildStepTile(steps[1])),
+              ],
+            ),
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                Expanded(child: buildStepTile(steps[2])),
+                const SizedBox(width: 12),
+                Expanded(child: buildStepTile(steps[3])),
+              ],
+            ),
+          ] else
+            for (var i = 0; i < steps.length; i++) ...[
+              buildStepTile(steps[i]),
+              if (i < steps.length - 1) const SizedBox(height: 10),
+            ],
+          if (expand) const Spacer() else const SizedBox(height: 16),
+          const SizedBox(height: 12),
           Divider(color: t.border),
-          const SizedBox(height: 10),
+          const SizedBox(height: 12),
           Wrap(
-            spacing: 10,
+            spacing: 12,
             runSpacing: 8,
             alignment: WrapAlignment.spaceBetween,
             crossAxisAlignment: WrapCrossAlignment.center,
             children: [
-              Text(v6?.summary ?? '正在检测四项 IPv6 指标...', style: TextStyle(fontSize: 12, color: t.ink2)),
+              Text(v6?.summary ?? '正在检测四项 IPv6 指标...', style: TextStyle(fontSize: 12.5, color: t.ink2)),
               if (v6?.v6RttMs != null || v6?.v4RttMs != null)
                 Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    if (v6?.v6RttMs != null) NpPill('v6 ${v6!.v6RttMs}ms', tone: NpTone.ok, mono: true, rounded: false),
-                    if (v6?.v6RttMs != null && v6?.v4RttMs != null) const SizedBox(width: 6),
-                    if (v6?.v4RttMs != null) NpPill('v4 ${v6!.v4RttMs}ms', tone: NpTone.muted, mono: true, rounded: false),
+                    if (v6?.v6RttMs != null) Text('v6 ${v6!.v6RttMs}ms', style: monoText(context, size: 12, weight: FontWeight.w600, color: t.ok)),
+                    if (v6?.v6RttMs != null && v6?.v4RttMs != null)
+                      Padding(padding: const EdgeInsets.symmetric(horizontal: 8), child: Text('·', style: TextStyle(color: t.borderStrong))),
+                    if (v6?.v4RttMs != null) Text('v4 ${v6!.v4RttMs}ms', style: monoText(context, size: 12, color: t.muted)),
                   ],
                 ),
             ],
@@ -505,7 +552,7 @@ class _OverviewPageState extends State<OverviewPage> {
   ) {
     final eg = _egress;
     return NpCard(
-      padding: const EdgeInsets.all(18),
+      padding: const EdgeInsets.all(20),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -517,8 +564,11 @@ class _OverviewPageState extends State<OverviewPage> {
                   runSpacing: 4,
                   crossAxisAlignment: WrapCrossAlignment.center,
                   children: [
-                    Text('公网出口信息', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: t.ink)),
-                    NpPill(ctrl.offlineMode ? '已离线' : (eg?.source ?? '联网探测')),
+                    Text('公网出口信息', style: TextStyle(fontSize: 15.5, fontWeight: FontWeight.w700, color: t.ink)),
+                    Text(
+                      ctrl.offlineMode ? '已离线' : (eg?.source ?? '联网探测'),
+                      style: TextStyle(fontSize: 12, color: t.muted),
+                    ),
                   ],
                 ),
               ),
@@ -533,7 +583,7 @@ class _OverviewPageState extends State<OverviewPage> {
               ),
             ],
           ),
-          const SizedBox(height: 10),
+          const SizedBox(height: 12),
           if (ctrl.offlineMode)
             NpCard(
               soft: true,
@@ -660,53 +710,51 @@ class _InterfaceCard extends StatelessWidget {
       if (info.dns.isNotEmpty) ('DNS 服务器', info.dns.take(3).join(', '), info.dns.first),
     ];
 
+    final metaParts = <String>[
+      info.name,
+      if (info.isPrimary) '主出口',
+      if (info.hasGuaIpv6) 'IPv4/IPv6 双栈',
+      if (info.mtu != null) 'MTU ${info.mtu}' else if (info.isTunnel) '虚拟隧道',
+    ];
+
     return NpCard(
-      padding: const EdgeInsets.all(16),
+      padding: const EdgeInsets.all(20),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
+            crossAxisAlignment: CrossAxisAlignment.center,
             children: [
               NpSquircleIcon(icon: icon, tone: tone, size: 42),
-              const SizedBox(width: 12),
+              const SizedBox(width: 14),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 4,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      children: [
-                        Text(info.displayName, style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: t.ink)),
-                        NpPill(info.name, mono: true, rounded: false),
-                      ],
+                    Text(
+                      info.displayName,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: t.ink),
                     ),
                     const SizedBox(height: 2),
                     Text(
-                      info.mtu != null ? 'MTU ${info.mtu}' : (info.isTunnel ? '虚拟隧道接口' : '系统网络接口'),
-                      style: TextStyle(fontSize: 12, color: t.muted),
+                      metaParts.join(' · '),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 12.5, color: t.muted),
                     ),
                   ],
                 ),
               ),
-              Wrap(
-                spacing: 4,
-                runSpacing: 4,
-                alignment: WrapAlignment.end,
-                children: [
-                  NpPill(info.isActive ? '已连接' : '虚拟', tone: tone, rounded: false),
-                  if (info.isPrimary) const NpPill('主出口', rounded: false),
-                  if (info.hasGuaIpv6) const NpPill('双栈', rounded: false),
-                ],
-              ),
+              const SizedBox(width: 10),
+              NpPill(info.isActive ? '已连接' : '虚拟', tone: tone, dot: info.isActive),
             ],
           ),
           if (fields.isNotEmpty) ...[
-            const SizedBox(height: 12),
+            const SizedBox(height: 16),
             Divider(color: t.border),
-            const SizedBox(height: 10),
+            const SizedBox(height: 14),
             LayoutBuilder(
               builder: (context, c) {
                 final cols = c.maxWidth >= 680 ? 3 : (c.maxWidth >= 420 ? 2 : 1);

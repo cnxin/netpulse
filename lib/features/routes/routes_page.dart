@@ -130,40 +130,44 @@ class _RoutesPageState extends State<RoutesPage> {
       builder: (context, c) {
         final medium = c.maxWidth >= 560;
         return ListView(
-          padding: EdgeInsets.all(medium ? 24 : 14),
+          padding: npPagePadding(c.maxWidth),
           children: [
             NpPageHeader(
               title: '本机与路由',
-              subtitle: '路由表、快照 Diff、监听端口、ARP 缓存、Hosts / 系统代理与实时流量',
+              subtitle: '路由表、快照对比、监听端口、ARP 缓存、Hosts / 系统代理与实时流量',
               trailing: (_subTab == 'routes' || _subTab == 'listening')
                   ? NpGhostButton(
                       label: '刷新',
                       icon: Icons.refresh_rounded,
+                      pill: true,
                       onPressed: _subTab == 'routes' ? _loadRoutes : _loadPorts,
                     )
                   : null,
             ),
-            const SizedBox(height: 14),
-            SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: NpSegmented<String>(
-                value: _subTab,
-                items: const [
-                  ('routes', '路由规则'),
-                  ('listening', '监听端口'),
-                  ('arp', 'ARP 缓存'),
-                  ('hosts', 'Hosts & 代理'),
-                  ('traffic', '实时流量'),
-                ],
-                onChanged: (v) {
-                  setState(() => _subTab = v);
-                  if (v == 'listening' && _ports.isEmpty && !_loadingPorts) {
-                    _loadPorts();
-                  }
-                },
+            const SizedBox(height: 18),
+            Align(
+              alignment: Alignment.centerLeft,
+              child: SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: NpSegmented<String>(
+                  value: _subTab,
+                  items: const [
+                    ('routes', '路由规则'),
+                    ('listening', '监听端口'),
+                    ('arp', 'ARP 缓存'),
+                    ('hosts', 'Hosts & 代理'),
+                    ('traffic', '实时流量'),
+                  ],
+                  onChanged: (v) {
+                    setState(() => _subTab = v);
+                    if (v == 'listening' && _ports.isEmpty && !_loadingPorts) {
+                      _loadPorts();
+                    }
+                  },
+                ),
               ),
             ),
-            const SizedBox(height: 16),
+            const SizedBox(height: 20),
             switch (_subTab) {
               'routes' => _buildRoutesTab(context, medium),
               'listening' => _buildListeningTab(context, medium),
@@ -235,9 +239,9 @@ class _RoutesPageState extends State<RoutesPage> {
         ],
         // Route lookup card
         NpCard(
-          padding: const EdgeInsets.all(14),
+          padding: const EdgeInsets.all(18),
           child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               Wrap(
                 spacing: 8,
@@ -395,172 +399,202 @@ class _RoutesPageState extends State<RoutesPage> {
           const SizedBox(height: 14),
         ],
 
+        const SizedBox(height: 20),
+
         // Filter bar
-        Container(
-          padding: const EdgeInsets.only(bottom: 12),
-          decoration: BoxDecoration(border: Border(bottom: BorderSide(color: t.border))),
-          child: Wrap(
-            spacing: 8,
-            runSpacing: 8,
-            alignment: WrapAlignment.spaceBetween,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: [
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                crossAxisAlignment: WrapCrossAlignment.center,
-                children: [
-                  NpSegmented<bool>(
-                    value: _showIpv6,
-                    items: const [(false, 'IPv4'), (true, 'IPv6')],
-                    onChanged: (v) => setState(() => _showIpv6 = v),
-                  ),
-                  NpDropdown<String>(
-                    value: _ifaceFilter,
-                    height: 36,
-                    items: [
-                      for (final f in ifaces) (f, f == 'all' ? '网卡：全部' : f),
-                    ],
-                    onChanged: (v) => setState(() => _ifaceFilter = v),
-                  ),
-                  SizedBox(
-                    width: medium ? 190 : 180,
-                    child: TextField(
-                      controller: _routeSearchCtrl,
-                      onChanged: (_) => setState(() {}),
-                      style: TextStyle(fontSize: 12, color: t.ink),
-                      decoration: const InputDecoration(
-                        hintText: '筛选网段或网关...',
-                        contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                      ),
+        Wrap(
+          spacing: 10,
+          runSpacing: 10,
+          alignment: WrapAlignment.spaceBetween,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                NpSegmented<bool>(
+                  value: _showIpv6,
+                  items: const [(false, 'IPv4'), (true, 'IPv6')],
+                  onChanged: (v) => setState(() => _showIpv6 = v),
+                ),
+                NpDropdown<String>(
+                  value: _ifaceFilter,
+                  height: 36,
+                  items: [
+                    for (final f in ifaces) (f, f == 'all' ? '网卡：全部' : f),
+                  ],
+                  onChanged: (v) => setState(() => _ifaceFilter = v),
+                ),
+                SizedBox(
+                  width: medium ? 200 : 180,
+                  child: TextField(
+                    controller: _routeSearchCtrl,
+                    onChanged: (_) => setState(() {}),
+                    style: TextStyle(fontSize: 12.5, color: t.ink),
+                    decoration: const InputDecoration(
+                      hintText: '筛选网段或网关...',
+                      contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
                     ),
                   ),
-                ],
-              ),
-              Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Text('隐藏噪声', style: TextStyle(fontSize: 12, color: t.muted)),
-                  const SizedBox(width: 4),
-                  SizedBox(
-                    height: 26,
-                    child: Switch(
-                      value: _hideNoise,
-                      onChanged: (v) => setState(() => _hideNoise = v),
-                    ),
+                ),
+              ],
+            ),
+            Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text('隐藏噪声', style: TextStyle(fontSize: 12.5, color: t.muted)),
+                const SizedBox(width: 4),
+                SizedBox(
+                  height: 26,
+                  child: Switch(
+                    value: _hideNoise,
+                    onChanged: (v) => setState(() => _hideNoise = v),
                   ),
-                  const SizedBox(width: 8),
-                  Text(
-                    hiddenNoise > 0 ? '共 ${visible.length} 条（已隐藏 $hiddenNoise）' : '共 ${visible.length} 条',
-                    style: TextStyle(fontSize: 12, color: t.muted),
-                  ),
-                ],
-              ),
-            ],
-          ),
+                ),
+                const SizedBox(width: 10),
+                Text(
+                  hiddenNoise > 0 ? '共 ${visible.length} 条（隐藏 $hiddenNoise）' : '共 ${visible.length} 条',
+                  style: TextStyle(fontSize: 12.5, color: t.muted),
+                ),
+              ],
+            ),
+          ],
         ),
-        const SizedBox(height: 12),
+        const SizedBox(height: 14),
 
         // Route list
         NpCard(
           padding: EdgeInsets.zero,
           child: _loadingRoutes
-              ? const Padding(padding: EdgeInsets.all(32), child: Center(child: CircularProgressIndicator(strokeWidth: 2)))
+              ? const Padding(padding: EdgeInsets.all(36), child: Center(child: CircularProgressIndicator(strokeWidth: 2)))
               : visible.isEmpty
                   ? const NpEmptyState(message: '没有匹配的路由条目')
-                  : ListView.separated(
-                      shrinkWrap: true,
-                      physics: const NeverScrollableScrollPhysics(),
-                      itemCount: visible.length,
-                      separatorBuilder: (_, _) => Divider(color: t.border),
-                      itemBuilder: (_, i) {
-                        final r = visible[i];
-                        final isMatched = _lookupResult != null &&
-                            _lookupResult!.error == null &&
-                            _lookupResult!.interfaceName == r.interfaceName &&
-                            (r.destination.startsWith(_lookupResult!.destination ?? '') ||
-                                (_lookupResult!.destination == 'default' && r.type == '默认路由'));
-                        final bg = isMatched
-                            ? t.rowHighlight
-                            : (r.isTunnel ? t.rowTunnel : Colors.transparent);
-                        final typeTone = r.type == '默认路由'
-                            ? NpTone.ok
-                            : (r.isTunnel ? NpTone.violet : NpTone.muted);
-                        return Container(
-                          color: bg,
-                          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 11),
-                          child: medium
-                              ? Row(
-                                  children: [
-                                    Expanded(
-                                      flex: 3,
-                                      child: Column(
-                                        crossAxisAlignment: CrossAxisAlignment.start,
-                                        children: [
-                                          Wrap(
-                                            spacing: 6,
-                                            runSpacing: 4,
-                                            crossAxisAlignment: WrapCrossAlignment.center,
+                  : Column(
+                      children: [
+                        if (medium)
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
+                            decoration: BoxDecoration(
+                              color: t.surface2,
+                              border: Border(bottom: BorderSide(color: t.border)),
+                            ),
+                            child: Row(
+                              children: [
+                                Expanded(flex: 3, child: Text('目标网段', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: t.muted))),
+                                Expanded(flex: 2, child: Text('网关 / 下一跳', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: t.muted))),
+                                SizedBox(width: 96, child: Text('出站网卡', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: t.muted))),
+                                SizedBox(width: 84, child: Text('类型', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: t.muted))),
+                                SizedBox(width: 76, child: Text('标志', textAlign: TextAlign.right, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: t.muted))),
+                              ],
+                            ),
+                          ),
+                        ListView.separated(
+                          shrinkWrap: true,
+                          physics: const NeverScrollableScrollPhysics(),
+                          itemCount: visible.length,
+                          separatorBuilder: (_, _) => Divider(color: t.border),
+                          itemBuilder: (_, i) {
+                            final r = visible[i];
+                            final isMatched = _lookupResult != null &&
+                                _lookupResult!.error == null &&
+                                _lookupResult!.interfaceName == r.interfaceName &&
+                                (r.destination.startsWith(_lookupResult!.destination ?? '') ||
+                                    (_lookupResult!.destination == 'default' && r.type == '默认路由'));
+                            final bg = isMatched
+                                ? t.rowHighlight
+                                : (r.isTunnel ? t.rowTunnel : Colors.transparent);
+                            final typeTone = r.type == '默认路由'
+                                ? NpTone.ok
+                                : (r.isTunnel ? NpTone.violet : NpTone.muted);
+                            return Container(
+                              color: bg,
+                              padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 13),
+                              child: medium
+                                  ? Row(
+                                      children: [
+                                        Expanded(
+                                          flex: 3,
+                                          child: Column(
+                                            crossAxisAlignment: CrossAxisAlignment.start,
                                             children: [
-                                              NpCopyable(display: r.destination),
-                                              if (isMatched) const NpPill('当前命中', tone: NpTone.accent, rounded: false),
+                                              Wrap(
+                                                spacing: 6,
+                                                runSpacing: 4,
+                                                crossAxisAlignment: WrapCrossAlignment.center,
+                                                children: [
+                                                  NpCopyable(display: r.destination),
+                                                  if (isMatched) const NpPill('当前命中', tone: NpTone.accent, rounded: false),
+                                                ],
+                                              ),
+                                              if (r.note != null)
+                                                Padding(
+                                                  padding: const EdgeInsets.only(left: 4, top: 2),
+                                                  child: Text(r.note!, style: TextStyle(fontSize: 12, color: t.muted)),
+                                                ),
                                             ],
                                           ),
-                                          if (r.note != null)
-                                            Padding(
-                                              padding: const EdgeInsets.only(left: 4),
-                                              child: Text(r.note!, style: TextStyle(fontSize: 12, color: t.muted)),
+                                        ),
+                                        Expanded(
+                                          flex: 2,
+                                          child: r.isDirect
+                                              ? Align(
+                                                  alignment: Alignment.centerLeft,
+                                                  child: Tooltip(
+                                                    message: r.gateway,
+                                                    child: Text('直连', style: TextStyle(fontSize: 12.5, color: t.muted)),
+                                                  ),
+                                                )
+                                              : NpCopyable(display: r.gateway),
+                                        ),
+                                        SizedBox(
+                                          width: 96,
+                                          child: Text(r.interfaceName, overflow: TextOverflow.ellipsis, style: monoText(context, size: 12.5, weight: FontWeight.w600)),
+                                        ),
+                                        SizedBox(width: 84, child: Align(alignment: Alignment.centerLeft, child: NpPill(r.type, tone: typeTone, rounded: false))),
+                                        SizedBox(
+                                          width: 76,
+                                          child: Align(
+                                            alignment: Alignment.centerRight,
+                                            child: Tooltip(
+                                              message: decodeRouteFlags(r.flags),
+                                              child: Text(
+                                                r.flags.isEmpty ? '—' : r.flags,
+                                                style: monoText(context, size: 11.5, color: t.muted),
+                                              ),
                                             ),
-                                        ],
-                                      ),
-                                    ),
-                                    Expanded(
-                                      flex: 2,
-                                      child: r.isDirect
-                                          ? Align(
-                                              alignment: Alignment.centerLeft,
-                                              child: NpPill('直连', rounded: false, tooltip: r.gateway),
-                                            )
-                                          : NpCopyable(display: r.gateway),
-                                    ),
-                                    SizedBox(
-                                      width: 96,
-                                      child: Text(r.interfaceName, style: monoText(context, size: 12, weight: FontWeight.w600)),
-                                    ),
-                                    SizedBox(width: 84, child: Align(alignment: Alignment.centerLeft, child: NpPill(r.type, tone: typeTone, rounded: false))),
-                                    SizedBox(
-                                      width: 88,
-                                      child: Align(
-                                        alignment: Alignment.centerRight,
-                                        child: NpPill(r.flags, mono: true, rounded: false, tooltip: decodeRouteFlags(r.flags)),
-                                      ),
-                                    ),
-                                  ],
-                                )
-                              : Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Row(
+                                          ),
+                                        ),
+                                      ],
+                                    )
+                                  : Column(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
                                       children: [
-                                        Expanded(child: NpCopyable(display: r.destination)),
-                                        NpPill(r.interfaceName, mono: true, rounded: false, tone: r.isTunnel ? NpTone.violet : NpTone.muted),
+                                        Row(
+                                          children: [
+                                            Expanded(child: NpCopyable(display: r.destination)),
+                                            const SizedBox(width: 8),
+                                            NpPill(r.interfaceName, mono: true, rounded: false, tone: r.isTunnel ? NpTone.violet : NpTone.muted),
+                                          ],
+                                        ),
+                                        const SizedBox(height: 6),
+                                        Wrap(
+                                          spacing: 10,
+                                          runSpacing: 4,
+                                          crossAxisAlignment: WrapCrossAlignment.center,
+                                          children: [
+                                            Text(r.isDirect ? '直连' : r.gateway, style: monoText(context, size: 12, color: t.muted)),
+                                            NpPill(r.type, tone: typeTone, rounded: false),
+                                            if (r.flags.isNotEmpty)
+                                              Text(r.flags, style: monoText(context, size: 11.5, color: t.muted)),
+                                          ],
+                                        ),
                                       ],
                                     ),
-                                    const SizedBox(height: 4),
-                                    Wrap(
-                                      spacing: 8,
-                                      runSpacing: 4,
-                                      children: [
-                                        Text(r.isDirect ? '直连' : r.gateway, style: monoText(context, size: 12, color: t.muted)),
-                                        NpPill(r.type, tone: typeTone, rounded: false),
-                                        if (r.flags.isNotEmpty)
-                                          NpPill(r.flags, mono: true, rounded: false, tooltip: decodeRouteFlags(r.flags)),
-                                      ],
-                                    ),
-                                  ],
-                                ),
-                        );
-                      },
+                            );
+                          },
+                        ),
+                      ],
                     ),
         ),
       ],
@@ -606,51 +640,96 @@ class _RoutesPageState extends State<RoutesPage> {
             Text('共 ${visible.length} 个监听端口', style: TextStyle(fontSize: 12, color: t.muted)),
           ],
         ),
-        const SizedBox(height: 12),
+        const SizedBox(height: 14),
         NpCard(
           padding: EdgeInsets.zero,
           child: _loadingPorts
-              ? const Padding(padding: EdgeInsets.all(32), child: Center(child: CircularProgressIndicator(strokeWidth: 2)))
+              ? const Padding(padding: EdgeInsets.all(36), child: Center(child: CircularProgressIndicator(strokeWidth: 2)))
               : visible.isEmpty
                   ? const NpEmptyState(message: '未发现匹配的监听端口')
-                  : ListView.separated(
-                      shrinkWrap: true,
-                      physics: const NeverScrollableScrollPhysics(),
-                      itemCount: visible.length,
-                      separatorBuilder: (_, _) => Divider(color: t.border),
-                      itemBuilder: (_, i) {
-                        final p = visible[i];
-                        return Padding(
-                          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
-                          child: Row(
-                            children: [
-                              SizedBox(
-                                width: 68,
-                                child: NpPill(':${p.port}', mono: true, rounded: false, tone: p.isExposed ? NpTone.warn : NpTone.ok),
-                              ),
-                              const SizedBox(width: 10),
-                              Expanded(
-                                flex: 2,
-                                child: Column(
-                                  crossAxisAlignment: CrossAxisAlignment.start,
-                                  children: [
-                                    Text(p.processName, style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: t.ink)),
-                                    Text('PID ${p.pid} · ${p.protocol}', style: monoText(context, size: 12, color: t.muted)),
-                                  ],
-                                ),
-                              ),
-                              Expanded(
-                                child: Text(p.localAddress, style: monoText(context, size: 12, color: t.ink2)),
-                              ),
-                              NpPill(
-                                p.isExposed ? '全网卡暴露' : '仅本机',
-                                tone: p.isExposed ? NpTone.warn : NpTone.muted,
-                                rounded: false,
-                              ),
-                            ],
+                  : Column(
+                      children: [
+                        if (medium)
+                          Container(
+                            padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 10),
+                            decoration: BoxDecoration(
+                              color: t.surface2,
+                              border: Border(bottom: BorderSide(color: t.border)),
+                            ),
+                            child: Row(
+                              children: [
+                                SizedBox(width: 82, child: Text('端口', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: t.muted))),
+                                Expanded(flex: 2, child: Text('进程 / PID', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: t.muted))),
+                                Expanded(child: Text('监听地址', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: t.muted))),
+                                SizedBox(width: 88, child: Text('暴露范围', textAlign: TextAlign.right, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: t.muted))),
+                              ],
+                            ),
                           ),
-                        );
-                      },
+                        ListView.separated(
+                          shrinkWrap: true,
+                          physics: const NeverScrollableScrollPhysics(),
+                          itemCount: visible.length,
+                          separatorBuilder: (_, _) => Divider(color: t.border),
+                          itemBuilder: (_, i) {
+                            final p = visible[i];
+                            return Padding(
+                              padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 13),
+                              child: medium
+                                  ? Row(
+                                      children: [
+                                        SizedBox(
+                                          width: 82,
+                                          child: Align(
+                                            alignment: Alignment.centerLeft,
+                                            child: NpPill(':${p.port}', mono: true, rounded: false, tone: p.isExposed ? NpTone.warn : NpTone.ok),
+                                          ),
+                                        ),
+                                        Expanded(
+                                          flex: 2,
+                                          child: Column(
+                                            crossAxisAlignment: CrossAxisAlignment.start,
+                                            children: [
+                                              Text(p.processName, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600, color: t.ink)),
+                                              const SizedBox(height: 2),
+                                              Text('PID ${p.pid} · ${p.protocol}', style: monoText(context, size: 12, color: t.muted)),
+                                            ],
+                                          ),
+                                        ),
+                                        Expanded(
+                                          child: Text(p.localAddress, maxLines: 1, overflow: TextOverflow.ellipsis, style: monoText(context, size: 12.5, color: t.ink2)),
+                                        ),
+                                        SizedBox(
+                                          width: 88,
+                                          child: Align(
+                                            alignment: Alignment.centerRight,
+                                            child: NpPill(
+                                              p.isExposed ? '全网卡暴露' : '仅本机',
+                                              tone: p.isExposed ? NpTone.warn : NpTone.muted,
+                                              rounded: false,
+                                            ),
+                                          ),
+                                        ),
+                                      ],
+                                    )
+                                  : Column(
+                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      children: [
+                                        Row(
+                                          children: [
+                                            NpPill(':${p.port}', mono: true, rounded: false, tone: p.isExposed ? NpTone.warn : NpTone.ok),
+                                            const SizedBox(width: 8),
+                                            Expanded(child: Text(p.processName, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600, color: t.ink))),
+                                            NpPill(p.isExposed ? '全网卡' : '仅本机', tone: p.isExposed ? NpTone.warn : NpTone.muted, rounded: false),
+                                          ],
+                                        ),
+                                        const SizedBox(height: 4),
+                                        Text('PID ${p.pid} · ${p.protocol} · ${p.localAddress}', style: monoText(context, size: 12, color: t.muted)),
+                                      ],
+                                    ),
+                            );
+                          },
+                        ),
+                      ],
                     ),
         ),
       ],

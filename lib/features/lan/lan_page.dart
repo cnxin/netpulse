@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
+import '../../core/data/tool_registry.dart';
 import '../../core/models/network_models.dart';
 import '../../core/services/lan_scanner_service.dart';
 import '../../core/services/local_network_service.dart';
@@ -149,70 +150,80 @@ class _LanPageState extends State<LanPage> {
       builder: (context, c) {
         final medium = c.maxWidth >= 560;
         return ListView(
-          padding: EdgeInsets.all(medium ? 24 : 14),
+          padding: npPagePadding(c.maxWidth),
           children: [
             NpPageHeader(
               title: '局域网扫描',
               subtitle: '发现同网段在线设备与地址，点击任意行可备注、WOL 唤醒及扫描 TCP 端口',
-              trailing: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  SizedBox(
-                    width: medium ? 185 : 170,
-                    child: TextField(
-                      controller: _cidrCtrl,
-                      style: monoText(context, size: 12),
-                      decoration: const InputDecoration(hintText: '192.168.1.0/24'),
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  NpCtaButton(
-                    label: _scanning ? '停止' : '开始扫描',
-                    icon: _scanning ? Icons.stop_rounded : Icons.radar_rounded,
-                    onPressed: _scanning ? _stopScan : () => _startScan(ctrl),
-                  ),
-                ],
+              trailing: NpGhostButton(
+                label: '更多局域网工具',
+                icon: Icons.hub_outlined,
+                pill: true,
+                onPressed: () => ctrl.openToolboxCategory(ToolModuleIds.lan),
               ),
             ),
-            if (_detectedSubnets.length > 1) ...[
-              const SizedBox(height: 10),
-              Wrap(
-                spacing: 6,
-                runSpacing: 6,
-                crossAxisAlignment: WrapCrossAlignment.center,
+            const SizedBox(height: 18),
+            NpCard(
+              padding: const EdgeInsets.all(18),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
-                  Text('检测到的网段：', style: TextStyle(fontSize: 12, color: t.muted)),
-                  for (final s in _detectedSubnets)
-                    NpFilterChip(
-                      label: s,
-                      selected: _cidrCtrl.text == s,
-                      mono: true,
-                      onTap: () => setState(() => _cidrCtrl.text = s),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: _cidrCtrl,
+                          style: monoText(context, size: 13),
+                          onSubmitted: (_) {
+                            if (!_scanning) _startScan(ctrl);
+                          },
+                          decoration: const InputDecoration(
+                            hintText: '输入目标网段，如 192.168.1.0/24',
+                            prefixIcon: Icon(Icons.lan_outlined, size: 18),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      NpCtaButton(
+                        label: _scanning ? '停止' : '开始扫描',
+                        icon: _scanning ? Icons.stop_rounded : Icons.radar_rounded,
+                        onPressed: _scanning ? _stopScan : () => _startScan(ctrl),
+                      ),
+                    ],
+                  ),
+                  if (_detectedSubnets.length > 1) ...[
+                    const SizedBox(height: 12),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        Text('检测到的网段', style: TextStyle(fontSize: 12, color: t.muted)),
+                        for (final s in _detectedSubnets)
+                          NpFilterChip(
+                            label: s,
+                            selected: _cidrCtrl.text == s,
+                            mono: true,
+                            onTap: () => setState(() => _cidrCtrl.text = s),
+                          ),
+                      ],
                     ),
-                ],
-              ),
-            ],
-            if (_scanning) ...[
-              const SizedBox(height: 12),
-              NpCard(
-                radius: 12,
-                padding: const EdgeInsets.all(12),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
+                  ],
+                  if (_scanning) ...[
+                    const SizedBox(height: 14),
                     Row(
                       mainAxisAlignment: MainAxisAlignment.spaceBetween,
                       children: [
-                        Expanded(child: Text(_stage, style: TextStyle(fontSize: 12, fontWeight: FontWeight.w500, color: t.ink))),
-                        Text('${(_progress * 100).round()}%', style: monoText(context, size: 12, color: t.accent, weight: FontWeight.w600)),
+                        Expanded(child: Text(_stage, style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w500, color: t.ink))),
+                        Text('${(_progress * 100).round()}%', style: monoText(context, size: 12.5, color: t.accent, weight: FontWeight.w600)),
                       ],
                     ),
                     const SizedBox(height: 8),
                     LinearProgressIndicator(value: _progress, minHeight: 5, borderRadius: BorderRadius.circular(999)),
                   ],
-                ),
+                ],
               ),
-            ],
+            ),
             if (PlatformInfo.isAndroid) ...[
               const SizedBox(height: 12),
               const NpBanner(
@@ -226,54 +237,58 @@ class _LanPageState extends State<LanPage> {
                 tone: NpTone.warn,
               ),
             ],
-            const SizedBox(height: 14),
+            const SizedBox(height: 20),
 
-            // Filter bar
-            Container(
-              padding: const EdgeInsets.only(bottom: 12),
-              decoration: BoxDecoration(border: Border(bottom: BorderSide(color: t.border))),
-              child: Flex(
-                direction: medium ? Axis.horizontal : Axis.vertical,
-                crossAxisAlignment: medium ? CrossAxisAlignment.center : CrossAxisAlignment.stretch,
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                children: [
-                  Wrap(
-                    spacing: 6,
-                    runSpacing: 8,
-                    crossAxisAlignment: WrapCrossAlignment.center,
+            // Filter bar (overflow-safe across all widths)
+            Wrap(
+              spacing: 12,
+              runSpacing: 12,
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
                     children: [
                       for (final (k, lbl) in [
                         ('all', '全部'),
                         ('ports', '有开放端口'),
                         ('v6', '含 IPv6'),
                         ('new', '新发现'),
-                      ])
+                      ]) ...[
                         NpFilterChip(
                           label: lbl,
                           selected: _filter == k,
                           onTap: () => setState(() => _filter = k),
                         ),
-                      SizedBox(
-                        width: medium ? 220 : double.infinity,
-                        child: TextField(
-                          controller: _searchCtrl,
-                          onChanged: (_) => setState(() {}),
-                          style: TextStyle(fontSize: 12, color: t.ink),
-                          decoration: const InputDecoration(
-                            hintText: '搜索 IP / 主机名 / 厂商 / 备注...',
-                            prefixIcon: Icon(Icons.search_rounded, size: 16),
-                            contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-                          ),
-                        ),
-                      ),
+                        const SizedBox(width: 8),
+                      ],
                     ],
                   ),
-                  SizedBox(width: medium ? 12 : 0, height: medium ? 0 : 8),
-                  Text('共 ${filtered.length} 台设备', style: TextStyle(fontSize: 12, color: t.muted)),
-                ],
-              ),
+                ),
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    SizedBox(
+                      width: medium ? 230 : 200,
+                      child: TextField(
+                        controller: _searchCtrl,
+                        onChanged: (_) => setState(() {}),
+                        style: TextStyle(fontSize: 12.5, color: t.ink),
+                        decoration: const InputDecoration(
+                          hintText: '搜索 IP / 主机名 / 厂商...',
+                          prefixIcon: Icon(Icons.search_rounded, size: 16),
+                          contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 12),
+                    Text('共 ${filtered.length} 台', style: TextStyle(fontSize: 12.5, color: t.muted)),
+                  ],
+                ),
+              ],
             ),
-            const SizedBox(height: 12),
+            const SizedBox(height: 14),
 
             // Device list
             NpCard(
@@ -312,7 +327,7 @@ class _LanPageState extends State<LanPage> {
                             },
                           ),
                           child: Padding(
-                            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+                            padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 14),
                             child: Row(
                               children: [
                                 NpSquircleIcon(icon: iconForDeviceKind(d.kind), tone: NpTone.muted, size: 40),

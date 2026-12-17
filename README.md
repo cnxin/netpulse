@@ -12,7 +12,7 @@
 
 ## 分批路线图
 
-### Batch 1 — 核心全能闭环（进行中）
+### Batch 1 — 核心全能闭环（已完成 ✅）
 - **概览与本机**：网卡与 IPv4/IPv6（区分 GUA / ULA / Link-Local）、公网出口（支持纯离线模式）、IPv6 四步分级诊断、一键综合网络体检
 - **局域网**：网段设备扫描（ARP/NDP + 并发探测 + 离线 OUI 厂商识别 + Android/iOS 降级）、设备备注、设备详情与并发 TCP 端口扫描、WOL 远程唤醒
 - **连通诊断**：Ping (ICMP) 与 TCPing (TCP) 实时探测（KPI 卡、延迟曲线、阈值线、丢包标记、智能粘贴、原始日志）
@@ -25,3 +25,43 @@
 
 ### Batch 3 — 按需扩展
 - 内网互测 / iPerf3 与无广告公网测速、TCP/UDP/WebSocket 调试助手、Wi-Fi 信号与信道分析、定时掉线监控、轻量网络编解码、桌面端托盘/菜单栏快捷弹窗
+
+## 快速开始
+
+### 1. 环境要求
+- Flutter `stable`（本仓库基于 Flutter 3.50+ / Dart 3.14+ 初始化）
+- 如在国内网络环境，建议配置官方镜像：
+
+```bash
+export PUB_HOSTED_URL="https://pub.flutter-io.cn"
+export FLUTTER_STORAGE_BASE_URL="https://storage.flutter-io.cn"
+```
+
+### 2. 获取依赖与检查
+
+```bash
+flutter pub get
+flutter analyze
+flutter test
+```
+
+### 3. 运行与构建
+
+```bash
+# Android APK（需安装 JDK 17 与 Android SDK）
+flutter build apk --release
+
+# Windows 桌面端（在 Windows 上运行）
+flutter build windows --release
+
+# macOS 桌面端（需安装完整 Xcode）
+flutter build macos --release
+
+# iOS（需完整 Xcode 与开发者签名）
+flutter build ios --release --no-codesign
+```
+
+> **macOS 沙盒说明**：由于直接调用系统 `/sbin/ping`、`/usr/sbin/arp`、`/sbin/route`、`/usr/sbin/netstat`、`/usr/sbin/lsof`，`macos/Runner/*.entitlements` 默认关闭了 `com.apple.security.app-sandbox`（适用于直接分发）。若后续计划上架 Mac App Store，需开启沙盒并将子进程调用替换为对应的原生 API。
+
+> **ICP 备案查询说明**：本应用不内置任何绕过工信部官网验证码的逻辑。请在「设置 → ICP 备案查询 API 配置」中填写你自己合法购买的第三方/云市场或自建备案接口模板（支持 `{domain}` 与 `{key}` 占位符，凭证仅存本机），或直接使用「工信部官网核验」跳转。
+

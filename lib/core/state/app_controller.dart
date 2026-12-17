@@ -1,0 +1,450 @@
+import 'dart:convert';
+
+import 'package:material_ui/material_ui.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import '../models/network_models.dart';
+
+@immutable
+class PendingNavigation {
+  const PendingNavigation({
+    this.probeMode,
+    this.probeHost,
+    this.probePort,
+    this.routeQuery,
+    this.toolInput,
+  });
+
+  final ProbeMode? probeMode;
+  final String? probeHost;
+  final int? probePort;
+  final String? routeQuery;
+  final String? toolInput;
+}
+
+class AppController extends ChangeNotifier {
+  static const _kTheme = 'np_theme';
+  static const _kOffline = 'np_offline';
+  static const _kPrivacy = 'np_privacy';
+  static const _kFavorites = 'np_favorites';
+  static const _kAliases = 'np_aliases';
+  static const _kKnownIps = 'np_known_ips';
+  static const _kWol = 'np_wol';
+  static const _kIcpHistory = 'np_icp_history';
+  static const _kIcpApiUrl = 'np_icp_api_url';
+  static const _kIcpApiKey = 'np_icp_api_key';
+  static const _kIcpAuthHeader = 'np_icp_auth_header';
+  static const _kV6ProbeUrl = 'np_v6_probe_url';
+  static const _kScanConcurrency = 'np_scan_concurrency';
+
+  SharedPreferences? _prefs;
+
+  ThemeMode _themeMode = ThemeMode.light;
+  bool _offlineMode = false;
+  bool _privacyMode = false;
+  MainTab _activeTab = MainTab.overview;
+  String? _activeToolId;
+  PendingNavigation? _pending;
+
+  List<String> _favoriteTools = [
+    ToolIds.subnet,
+    ToolIds.icp,
+    ToolIds.dns,
+    ToolIds.ssl,
+  ];
+  Map<String, String> _deviceAliases = {};
+  Set<String> _knownDeviceKeys = {};
+  List<WolDevice> _wolDevices = [];
+  List<IcpRecord> _icpHistory = [];
+
+  String _icpApiUrl = '';
+  String _icpApiKey = '';
+  String _icpAuthHeader = '';
+  String _v6ProbeUrl = 'https://6.ipw.cn';
+  int _scanConcurrency = 64;
+
+  // Global status bar summary populated by Overview / LocalNetworkService
+  String _primaryInterfaceName = '—';
+  String? _primaryIpv4;
+  String? _primaryGateway;
+  String _ipv6TopBadge = '检测中';
+  StepStatus _ipv6TopStatus = StepStatus.pending;
+  bool _hasVpnTunnel = false;
+  int _lanDeviceCount = 0;
+  bool _probeRunning = false;
+  int _refreshEpoch = 0;
+
+  ThemeMode get themeMode => _themeMode;
+  bool get offlineMode => _offlineMode;
+  bool get privacyMode => _privacyMode;
+  MainTab get activeTab => _activeTab;
+  String? get activeToolId => _activeToolId;
+  PendingNavigation? get pending => _pending;
+  List<String> get favoriteTools => List.unmodifiable(_favoriteTools);
+  Map<String, String> get deviceAliases => Map.unmodifiable(_deviceAliases);
+  Set<String> get knownDeviceKeys => Set.unmodifiable(_knownDeviceKeys);
+  List<WolDevice> get wolDevices => List.unmodifiable(_wolDevices);
+  List<IcpRecord> get icpHistory => List.unmodifiable(_icpHistory);
+  String get icpApiUrl => _icpApiUrl;
+  String get icpApiKey => _icpApiKey;
+  String get icpAuthHeader => _icpAuthHeader;
+  String get v6ProbeUrl => _v6ProbeUrl;
+  int get scanConcurrency => _scanConcurrency;
+
+  String get primaryInterfaceName => _primaryInterfaceName;
+  String? get primaryIpv4 => _primaryIpv4;
+  String? get primaryGateway => _primaryGateway;
+  String get ipv6TopBadge => _ipv6TopBadge;
+  StepStatus get ipv6TopStatus => _ipv6TopStatus;
+  bool get hasVpnTunnel => _hasVpnTunnel;
+  int get lanDeviceCount => _lanDeviceCount;
+  bool get probeRunning => _probeRunning;
+  int get refreshEpoch => _refreshEpoch;
+
+  Future<void> load() async {
+    _prefs = await SharedPreferences.getInstance();
+    final t = _prefs!.getString(_kTheme);
+    _themeMode = switch (t) {
+      'dark' => ThemeMode.dark,
+      'system' => ThemeMode.system,
+      _ => ThemeMode.light,
+    };
+    _offlineMode = _prefs!.getBool(_kOffline) ?? false;
+    _privacyMode = _prefs!.getBool(_kPrivacy) ?? false;
+
+    final favs = _prefs!.getStringList(_kFavorites);
+    if (favs != null) _favoriteTools = favs;
+
+    final aliasRaw = _prefs!.getString(_kAliases);
+    if (aliasRaw != null) {
+      try {
+        final decoded = jsonDecode(aliasRaw) as Map<String, dynamic>;
+        _deviceAliases = decoded.map((k, v) => MapEntry(k, v.toString()));
+      } catch (_) {}
+    }
+
+    _knownDeviceKeys = (_prefs!.getStringList(_kKnownIps) ?? []).toSet();
+
+    final wolRaw = _prefs!.getString(_kWol);
+    if (wolRaw != null) {
+      try {
+        final list = jsonDecode(wolRaw) as List<dynamic>;
+        _wolDevices = list
+            .whereType<Map<String, dynamic>>()
+            .map(WolDevice.fromJson)
+            .toList();
+      } catch (_) {}
+    }
+
+    final icpRaw = _prefs!.getString(_kIcpHistory);
+    if (icpRaw != null) {
+      try {
+        final list = jsonDecode(icpRaw) as List<dynamic>;
+        _icpHistory = list
+            .whereType<Map<String, dynamic>>()
+            .map(IcpRecord.fromJson)
+            .toList();
+      } catch (_) {}
+    }
+
+    _icpApiUrl = _prefs!.getString(_kIcpApiUrl) ?? '';
+    _icpApiKey = _prefs!.getString(_kIcpApiKey) ?? '';
+    _icpAuthHeader = _prefs!.getString(_kIcpAuthHeader) ?? '';
+    _v6ProbeUrl = _prefs!.getString(_kV6ProbeUrl) ?? 'https://6.ipw.cn';
+    _scanConcurrency = (_prefs!.getInt(_kScanConcurrency) ?? 64).clamp(16, 256);
+    notifyListeners();
+  }
+
+  void setThemeMode(ThemeMode mode) {
+    _themeMode = mode;
+    _prefs?.setString(_kTheme, switch (mode) {
+      ThemeMode.dark => 'dark',
+      ThemeMode.system => 'system',
+      ThemeMode.light => 'light',
+    });
+    notifyListeners();
+  }
+
+  void toggleLightDark(BuildContext context) {
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    setThemeMode(isDark ? ThemeMode.light : ThemeMode.dark);
+  }
+
+  void setOfflineMode(bool value) {
+    _offlineMode = value;
+    _prefs?.setBool(_kOffline, value);
+    notifyListeners();
+  }
+
+  void setPrivacyMode(bool value) {
+    _privacyMode = value;
+    _prefs?.setBool(_kPrivacy, value);
+    notifyListeners();
+  }
+
+  void triggerGlobalRefresh() {
+    _refreshEpoch += 1;
+    notifyListeners();
+  }
+
+  void selectTab(MainTab tab) {
+    _activeTab = tab;
+    if (tab != MainTab.toolbox) {
+      // Keep activeToolId null when returning via top-level nav
+    }
+    notifyListeners();
+  }
+
+  void openTool(String toolId, {String? initialInput}) {
+    _activeTab = MainTab.toolbox;
+    _activeToolId = toolId;
+    if (initialInput != null && initialInput.trim().isNotEmpty) {
+      _pending = PendingNavigation(toolInput: initialInput.trim());
+    }
+    notifyListeners();
+  }
+
+  void closeActiveTool() {
+    _activeToolId = null;
+    notifyListeners();
+  }
+
+  void jumpToProbe(ProbeMode mode, String host, {int? port}) {
+    _activeTab = MainTab.probe;
+    _pending = PendingNavigation(probeMode: mode, probeHost: host, probePort: port);
+    notifyListeners();
+  }
+
+  void jumpToRouteLookup(String query) {
+    _activeTab = MainTab.routes;
+    _pending = PendingNavigation(routeQuery: query);
+    notifyListeners();
+  }
+
+  PendingNavigation? consumePending() {
+    final p = _pending;
+    _pending = null;
+    return p;
+  }
+
+  void toggleFavoriteTool(String toolId) {
+    if (_favoriteTools.contains(toolId)) {
+      _favoriteTools.remove(toolId);
+    } else {
+      _favoriteTools.insert(0, toolId);
+    }
+    _prefs?.setStringList(_kFavorites, _favoriteTools);
+    notifyListeners();
+  }
+
+  bool isFavoriteTool(String toolId) => _favoriteTools.contains(toolId);
+
+  String aliasFor(String key) => _deviceAliases[key] ?? '';
+
+  void setDeviceAlias(String key, String alias) {
+    final trimmed = alias.trim();
+    if (trimmed.isEmpty) {
+      _deviceAliases.remove(key);
+    } else {
+      _deviceAliases[key] = trimmed;
+    }
+    _prefs?.setString(_kAliases, jsonEncode(_deviceAliases));
+    notifyListeners();
+  }
+
+  void rememberDevices(Iterable<String> keys) {
+    var changed = false;
+    for (final k in keys) {
+      if (_knownDeviceKeys.add(k)) changed = true;
+    }
+    if (changed) {
+      _prefs?.setStringList(_kKnownIps, _knownDeviceKeys.take(1000).toList());
+    }
+  }
+
+  void saveWolDevice(WolDevice device) {
+    final idx = _wolDevices.indexWhere((d) => d.id == device.id);
+    if (idx >= 0) {
+      _wolDevices[idx] = device;
+    } else {
+      _wolDevices.insert(0, device);
+    }
+    _prefs?.setString(_kWol, jsonEncode(_wolDevices.map((d) => d.toJson()).toList()));
+    notifyListeners();
+  }
+
+  void deleteWolDevice(String id) {
+    _wolDevices.removeWhere((d) => d.id == id);
+    _prefs?.setString(_kWol, jsonEncode(_wolDevices.map((d) => d.toJson()).toList()));
+    notifyListeners();
+  }
+
+  void addIcpRecords(List<IcpRecord> records) {
+    for (final r in records.reversed) {
+      _icpHistory.removeWhere((e) => e.domain.toLowerCase() == r.domain.toLowerCase());
+      _icpHistory.insert(0, r);
+    }
+    if (_icpHistory.length > 200) {
+      _icpHistory = _icpHistory.sublist(0, 200);
+    }
+    _prefs?.setString(_kIcpHistory, jsonEncode(_icpHistory.map((e) => e.toJson()).toList()));
+    notifyListeners();
+  }
+
+  void clearIcpHistory() {
+    _icpHistory.clear();
+    _prefs?.remove(_kIcpHistory);
+    notifyListeners();
+  }
+
+  void saveIcpConfig({required String url, required String key, required String authHeader}) {
+    _icpApiUrl = url.trim();
+    _icpApiKey = key.trim();
+    _icpAuthHeader = authHeader.trim();
+    _prefs?.setString(_kIcpApiUrl, _icpApiUrl);
+    _prefs?.setString(_kIcpApiKey, _icpApiKey);
+    _prefs?.setString(_kIcpAuthHeader, _icpAuthHeader);
+    notifyListeners();
+  }
+
+  void saveNetworkSettings({required String v6ProbeUrl, required int scanConcurrency}) {
+    _v6ProbeUrl = v6ProbeUrl.trim().isEmpty ? 'https://6.ipw.cn' : v6ProbeUrl.trim();
+    _scanConcurrency = scanConcurrency.clamp(16, 256);
+    _prefs?.setString(_kV6ProbeUrl, _v6ProbeUrl);
+    _prefs?.setInt(_kScanConcurrency, _scanConcurrency);
+    notifyListeners();
+  }
+
+  void updateGlobalNetworkSummary({
+    String? interfaceName,
+    String? ipv4,
+    String? gateway,
+    String? ipv6Badge,
+    StepStatus? ipv6Status,
+    bool? hasVpn,
+    int? lanCount,
+    bool? probeRunning,
+  }) {
+    var changed = false;
+    if (interfaceName != null && interfaceName != _primaryInterfaceName) {
+      _primaryInterfaceName = interfaceName;
+      changed = true;
+    }
+    if (ipv4 != null && ipv4 != _primaryIpv4) {
+      _primaryIpv4 = ipv4;
+      changed = true;
+    }
+    if (gateway != null && gateway != _primaryGateway) {
+      _primaryGateway = gateway;
+      changed = true;
+    }
+    if (ipv6Badge != null && ipv6Badge != _ipv6TopBadge) {
+      _ipv6TopBadge = ipv6Badge;
+      changed = true;
+    }
+    if (ipv6Status != null && ipv6Status != _ipv6TopStatus) {
+      _ipv6TopStatus = ipv6Status;
+      changed = true;
+    }
+    if (hasVpn != null && hasVpn != _hasVpnTunnel) {
+      _hasVpnTunnel = hasVpn;
+      changed = true;
+    }
+    if (lanCount != null && lanCount != _lanDeviceCount) {
+      _lanDeviceCount = lanCount;
+      changed = true;
+    }
+    if (probeRunning != null && probeRunning != _probeRunning) {
+      _probeRunning = probeRunning;
+      changed = true;
+    }
+    if (changed) notifyListeners();
+  }
+
+  String exportConfigJson({bool includeSecrets = false}) {
+    final map = <String, dynamic>{
+      'version': 1,
+      'theme': _themeMode.name,
+      'offlineMode': _offlineMode,
+      'privacyMode': _privacyMode,
+      'favoriteTools': _favoriteTools,
+      'deviceAliases': _deviceAliases,
+      'wolDevices': _wolDevices.map((e) => e.toJson()).toList(),
+      'v6ProbeUrl': _v6ProbeUrl,
+      'scanConcurrency': _scanConcurrency,
+      'icpApiUrl': _icpApiUrl,
+      if (includeSecrets) 'icpApiKey': _icpApiKey,
+      if (includeSecrets) 'icpAuthHeader': _icpAuthHeader,
+    };
+    return const JsonEncoder.withIndent('  ').convert(map);
+  }
+
+  String? importConfigJson(String raw) {
+    try {
+      final map = jsonDecode(raw) as Map<String, dynamic>;
+      if (map['theme'] is String) {
+        setThemeMode(switch (map['theme']) {
+          'dark' => ThemeMode.dark,
+          'system' => ThemeMode.system,
+          _ => ThemeMode.light,
+        });
+      }
+      if (map['offlineMode'] is bool) setOfflineMode(map['offlineMode'] as bool);
+      if (map['privacyMode'] is bool) setPrivacyMode(map['privacyMode'] as bool);
+      if (map['favoriteTools'] is List) {
+        _favoriteTools = (map['favoriteTools'] as List).map((e) => e.toString()).toList();
+        _prefs?.setStringList(_kFavorites, _favoriteTools);
+      }
+      if (map['deviceAliases'] is Map) {
+        _deviceAliases = (map['deviceAliases'] as Map)
+            .map((k, v) => MapEntry(k.toString(), v.toString()));
+        _prefs?.setString(_kAliases, jsonEncode(_deviceAliases));
+      }
+      if (map['wolDevices'] is List) {
+        _wolDevices = (map['wolDevices'] as List)
+            .whereType<Map<String, dynamic>>()
+            .map(WolDevice.fromJson)
+            .toList();
+        _prefs?.setString(_kWol, jsonEncode(_wolDevices.map((d) => d.toJson()).toList()));
+      }
+      if (map['v6ProbeUrl'] is String) {
+        _v6ProbeUrl = map['v6ProbeUrl'] as String;
+        _prefs?.setString(_kV6ProbeUrl, _v6ProbeUrl);
+      }
+      if (map['scanConcurrency'] is int) {
+        _scanConcurrency = (map['scanConcurrency'] as int).clamp(16, 256);
+        _prefs?.setInt(_kScanConcurrency, _scanConcurrency);
+      }
+      if (map['icpApiUrl'] is String) {
+        _icpApiUrl = map['icpApiUrl'] as String;
+        _prefs?.setString(_kIcpApiUrl, _icpApiUrl);
+      }
+      if (map['icpApiKey'] is String) {
+        _icpApiKey = map['icpApiKey'] as String;
+        _prefs?.setString(_kIcpApiKey, _icpApiKey);
+      }
+      if (map['icpAuthHeader'] is String) {
+        _icpAuthHeader = map['icpAuthHeader'] as String;
+        _prefs?.setString(_kIcpAuthHeader, _icpAuthHeader);
+      }
+      notifyListeners();
+      return null;
+    } catch (e) {
+      return 'JSON 格式无效：$e';
+    }
+  }
+}
+
+class AppScope extends InheritedNotifier<AppController> {
+  const AppScope({
+    super.key,
+    required AppController controller,
+    required super.child,
+  }) : super(notifier: controller);
+
+  static AppController of(BuildContext context) {
+    final scope = context.dependOnInheritedWidgetOfExactType<AppScope>();
+    assert(scope != null, 'AppScope not found in widget tree');
+    return scope!.notifier!;
+  }
+}

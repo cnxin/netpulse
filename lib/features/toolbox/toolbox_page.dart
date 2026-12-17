@@ -17,6 +17,7 @@ import 'tools/port_scan_page.dart';
 import 'tools/proxy_test_page.dart';
 import 'tools/reference_page.dart';
 import 'tools/service_discovery_page.dart';
+import 'tools/site_check_page.dart';
 import 'tools/socket_debug_page.dart';
 import 'tools/speedtest_page.dart';
 import 'tools/ssl_page.dart';
@@ -62,6 +63,7 @@ class _ToolboxPageState extends State<ToolboxPage> {
       ToolIds.monitor => const MonitorPage(),
       ToolIds.codec => const CodecPage(),
       ToolIds.wifiInfo => const WifiInfoPage(),
+      ToolIds.siteCheck => const SiteCheckPage(),
       _ => const SubnetCalcPage(),
     };
   }

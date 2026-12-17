@@ -2,6 +2,8 @@ import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:netpulse/core/data/tool_registry.dart';
+import 'package:netpulse/core/models/site_check_models.dart';
+import 'package:netpulse/core/services/site_check_service.dart';
 import 'package:netpulse/core/utils/codec_utils.dart';
 import 'package:netpulse/core/utils/system_parsers.dart';
 
@@ -102,11 +104,11 @@ Wi-Fi:
   });
 
   group('ToolModule registry', () {
-    test('groups all 19 unique tools into the 5 defined modules without gaps', () {
+    test('groups all 20 unique tools into the 5 defined modules without gaps', () {
       expect(kToolModules.length, 5);
-      expect(kAllTools.length, 19);
+      expect(kAllTools.length, 20);
       final ids = kAllTools.map((t) => t.id).toSet();
-      expect(ids.length, 19);
+      expect(ids.length, 20);
 
       final moduleIds = kToolModules.map((m) => m.id).toSet();
       for (final tool in kAllTools) {
@@ -114,7 +116,55 @@ Wi-Fi:
         expect(tool.categoryLabel, isNot('工具'));
       }
       final groupedCount = kToolModules.fold<int>(0, (sum, m) => sum + toolsInModule(m.id).length);
-      expect(groupedCount, 19);
+      expect(groupedCount, 20);
+    });
+  });
+
+  group('SiteCheckService & presets', () {
+    test('default presets cover requested services with unique IDs and valid URLs', () {
+      final ids = kDefaultSiteCheckTargets.map((e) => e.id).toSet();
+      expect(ids.length, kDefaultSiteCheckTargets.length);
+      final names = kDefaultSiteCheckTargets.map((e) => e.name.toLowerCase()).toSet();
+      for (final expected in ['chatgpt', 'gemini', 'grok', 'google', 'youtube']) {
+        expect(names.contains(expected), isTrue, reason: 'missing preset $expected');
+      }
+      for (final t in kDefaultSiteCheckTargets) {
+        expect(SiteCheckService.normalizeUrl(t.url), isNotNull, reason: 'invalid preset url ${t.url}');
+        final decoded = SiteCheckTarget.fromJson(t.toJson());
+        expect(decoded, isNotNull);
+        expect(decoded!.url, t.url);
+      }
+    });
+
+    test('normalizes URLs and classifies HTTP responses accurately', () {
+      expect(SiteCheckService.normalizeUrl('grok.com').toString(), 'https://grok.com');
+      expect(SiteCheckService.normalizeUrl('http://192.168.1.1:8080/ok')?.port, 8080);
+      expect(SiteCheckService.normalizeUrl('ftp://example.com'), isNull);
+      expect(SiteCheckService.normalizeUrl('not a url'), isNull);
+      expect(SiteCheckService.normalizeUrl(''), isNull);
+
+      expect(SiteCheckService.classifyResponse(statusCode: 204).$1, SiteCheckVerdict.reachable);
+      expect(SiteCheckService.classifyResponse(statusCode: 200).$1, SiteCheckVerdict.reachable);
+      expect(SiteCheckService.classifyResponse(statusCode: 401).$1, SiteCheckVerdict.reachable);
+      expect(
+        SiteCheckService.classifyResponse(statusCode: 302, location: 'https://www.google.com/sorry/index').$1,
+        SiteCheckVerdict.restricted,
+      );
+      expect(
+        SiteCheckService.classifyResponse(statusCode: 302, location: 'https://sorry.google.com/sorry/index').$1,
+        SiteCheckVerdict.restricted,
+      );
+      expect(
+        SiteCheckService.classifyResponse(statusCode: 403, cfMitigated: 'challenge').$1,
+        SiteCheckVerdict.restricted,
+      );
+      expect(
+        SiteCheckService.classifyResponse(statusCode: 403, bodySnippet: '{"error":{"code":"unsupported_country_region_territory"}}').$1,
+        SiteCheckVerdict.restricted,
+      );
+      expect(SiteCheckService.classifyResponse(statusCode: 451).$1, SiteCheckVerdict.restricted);
+      expect(SiteCheckService.classifyResponse(statusCode: 502).$1, SiteCheckVerdict.error);
+      expect(SiteCheckService.classifyResponse(statusCode: 0).$1, SiteCheckVerdict.unreachable);
     });
   });
 }

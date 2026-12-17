@@ -50,9 +50,13 @@ class ProxyTestService {
       probeSock.destroy();
       final handshakeMs = tcpSw.elapsedMilliseconds;
 
-      final mainRes = protocol == 'socks5'
-          ? await _socks5Get(cleanHost, port, username, password, uri, timeout)
-          : await _httpProxyGet(cleanHost, port, username, password, uri, timeout);
+      final ({int statusCode, String body, int elapsedMs}) mainRes;
+      if (protocol == 'socks5') {
+        final s = await _socks5Get(cleanHost, port, username, password, uri, timeout);
+        mainRes = (statusCode: s.statusCode, body: s.body, elapsedMs: s.elapsedMs);
+      } else {
+        mainRes = await _httpProxyGet(cleanHost, port, username, password, uri, timeout);
+      }
 
       String? exitIp;
       String? exitLoc;
@@ -84,6 +88,34 @@ class ProxyTestService {
     }
   }
 
+  /// Lightweight SOCKS5 probe exposing response status, lowercase headers,
+  /// truncated body snippet, and elapsed ms for reuse by connectivity checks.
+  static Future<({int statusCode, Map<String, String> headers, String body, int elapsedMs})> probeSocks5({
+    required String proxyHost,
+    required int proxyPort,
+    required Uri uri,
+    String username = '',
+    String password = '',
+    Duration timeout = const Duration(seconds: 6),
+    int maxBytes = 16 * 1024,
+  }) async {
+    final res = await _socks5Get(
+      proxyHost,
+      proxyPort,
+      username,
+      password,
+      uri,
+      timeout,
+      maxBytes: maxBytes,
+    );
+    return (
+      statusCode: res.statusCode,
+      headers: res.headers,
+      body: res.body,
+      elapsedMs: res.elapsedMs,
+    );
+  }
+
   static Future<(String?, String?)> _fetchExitInfo(
     String protocol,
     String host,
@@ -91,10 +123,13 @@ class ProxyTestService {
     String username,
     String password,
   ) async {
-    Future<({int statusCode, String body, int elapsedMs})> req(Uri u, Duration t) =>
-        protocol == 'socks5'
-            ? _socks5Get(host, port, username, password, u, t)
-            : _httpProxyGet(host, port, username, password, u, t);
+    Future<({int statusCode, String body, int elapsedMs})> req(Uri u, Duration t) async {
+      if (protocol == 'socks5') {
+        final s = await _socks5Get(host, port, username, password, u, t);
+        return (statusCode: s.statusCode, body: s.body, elapsedMs: s.elapsedMs);
+      }
+      return _httpProxyGet(host, port, username, password, u, t);
+    }
 
     try {
       final r = await req(Uri.parse('https://ipwho.is/?lang=zh-CN'), const Duration(seconds: 5));
@@ -152,14 +187,15 @@ class ProxyTestService {
     }
   }
 
-  static Future<({int statusCode, String body, int elapsedMs})> _socks5Get(
+  static Future<({int statusCode, Map<String, String> headers, String body, int elapsedMs})> _socks5Get(
     String proxyHost,
     int proxyPort,
     String username,
     String password,
     Uri uri,
-    Duration timeout,
-  ) async {
+    Duration timeout, {
+    int maxBytes = 64 * 1024,
+  }) async {
     final isHttps = uri.scheme.toLowerCase() == 'https';
     final targetPort = uri.hasPort ? uri.port : (isHttps ? 443 : 80);
     final raw = await RawSocket.connect(proxyHost, proxyPort, timeout: timeout);
@@ -261,7 +297,7 @@ class ProxyTestService {
             if (ev == RawSocketEvent.read) {
               final d = secure.read();
               if (d != null) resp.addAll(d);
-              if (resp.length > 64 * 1024 && !done.isCompleted) done.complete();
+              if (resp.length > maxBytes && !done.isCompleted) done.complete();
             } else if (ev == RawSocketEvent.readClosed || ev == RawSocketEvent.closed) {
               if (!done.isCompleted) done.complete();
             }
@@ -277,7 +313,7 @@ class ProxyTestService {
       } else {
         active = raw;
         _writeAll(raw, reqBytes);
-        while (!closed && buf.length < 64 * 1024) {
+        while (!closed && buf.length < maxBytes) {
           waiter = Completer<void>();
           await waiter!.future.timeout(timeout);
         }
@@ -285,7 +321,7 @@ class ProxyTestService {
       }
       sw.stop();
       final parsed = _parseHttp(resp);
-      return (statusCode: parsed.$1, body: parsed.$2, elapsedMs: sw.elapsedMilliseconds);
+      return (statusCode: parsed.$1, headers: parsed.$2, body: parsed.$3, elapsedMs: sw.elapsedMilliseconds);
     } finally {
       await sub?.cancel();
       active?.close();
@@ -302,7 +338,7 @@ class ProxyTestService {
     }
   }
 
-  static (int, String) _parseHttp(List<int> bytes) {
+  static (int, Map<String, String>, String) _parseHttp(List<int> bytes) {
     var sep = -1;
     for (var i = 0; i <= bytes.length - 4; i++) {
       if (bytes[i] == 13 && bytes[i + 1] == 10 && bytes[i + 2] == 13 && bytes[i + 3] == 10) {
@@ -312,7 +348,18 @@ class ProxyTestService {
     }
     final hdr = utf8.decode(sep == -1 ? bytes : bytes.sublist(0, sep), allowMalformed: true);
     final body = sep == -1 ? '' : utf8.decode(bytes.sublist(sep + 4), allowMalformed: true);
-    final code = int.tryParse(RegExp(r'^HTTP/\S+\s+(\d{3})').firstMatch(hdr)?.group(1) ?? '0') ?? 0;
-    return (code, body);
+    final lines = hdr.split('\r\n');
+    final first = lines.isEmpty ? '' : lines.first;
+    final code = int.tryParse(RegExp(r'^HTTP/\S+\s+(\d{3})').firstMatch(first)?.group(1) ?? '0') ?? 0;
+    final headers = <String, String>{};
+    for (var i = 1; i < lines.length; i++) {
+      final colon = lines[i].indexOf(':');
+      if (colon > 0) {
+        final k = lines[i].substring(0, colon).trim().toLowerCase();
+        final v = lines[i].substring(colon + 1).trim();
+        headers[k] = v;
+      }
+    }
+    return (code, headers, body);
   }
 }

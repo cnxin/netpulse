@@ -32,7 +32,7 @@ const List<ToolModule> kToolModules = [
   ToolModule(
     id: ToolModuleIds.perf,
     title: '连通与测速',
-    subtitle: '公网/局域网吞吐测速、代理验证、HTTP 耗时与持续巡检',
+    subtitle: 'AI/常用站点连通测试、公网与局域网测速、代理验证与持续巡检',
     icon: Icons.speed_rounded,
     tone: NpTone.ok,
   ),
@@ -95,7 +95,20 @@ class ToolMeta {
 
 /// Ordered by functional module ([kToolModules]).
 const List<ToolMeta> kBatch1Tools = [
-  // ==================== 连通与测速 (4) ====================
+  // ==================== 连通与测速 (5) ====================
+  ToolMeta(
+    id: ToolIds.siteCheck,
+    title: '站点 / AI 连通性测试',
+    subtitle: '一键测 Google、YouTube、Gemini、ChatGPT、Grok 等，支持自定义与代理',
+    category: ToolModuleIds.perf,
+    icon: Icons.language_rounded,
+    tone: NpTone.accent,
+    offline: false,
+    keywords: [
+      'site', 'check', 'youtube', 'google', 'gemini', 'grok', 'chatgpt', 'openai',
+      'claude', 'github', 'twitter', 'ai', '谷歌', '油管', '连通', '站点', '自定义', '代理',
+    ],
+  ),
   ToolMeta(
     id: ToolIds.speedtest,
     title: '网络测速 / 局域网互测',

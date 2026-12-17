@@ -6,6 +6,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../models/batch2_models.dart';
 import '../models/batch3_models.dart';
 import '../models/network_models.dart';
+import '../models/site_check_models.dart';
 
 @immutable
 class PendingNavigation {
@@ -34,6 +35,7 @@ class AppController extends ChangeNotifier {
   static const _kWol = 'np_wol';
   static const _kBatchGroups = 'np_batch_groups';
   static const _kMonitorTargets = 'np_monitor_targets';
+  static const _kSiteCheckTargets = 'np_site_check_targets';
   static const _kIcpHistory = 'np_icp_history';
   static const _kIcpApiUrl = 'np_icp_api_url';
   static const _kIcpApiKey = 'np_icp_api_key';
@@ -52,10 +54,10 @@ class AppController extends ChangeNotifier {
   PendingNavigation? _pending;
 
   List<String> _favoriteTools = [
+    ToolIds.siteCheck,
     ToolIds.subnet,
     ToolIds.icp,
     ToolIds.dns,
-    ToolIds.ssl,
   ];
   Map<String, String> _deviceAliases = {};
   Set<String> _knownDeviceKeys = {};
@@ -110,6 +112,8 @@ class AppController extends ChangeNotifier {
     MonitorTarget(id: 'm_gh', name: 'GitHub HTTPS', host: 'github.com', mode: ProbeMode.tcping, port: 443),
   ];
   List<MonitorTarget> get monitorTargets => List.unmodifiable(_monitorTargets);
+  List<SiteCheckTarget> _siteCheckTargets = List<SiteCheckTarget>.from(kDefaultSiteCheckTargets);
+  List<SiteCheckTarget> get siteCheckTargets => List.unmodifiable(_siteCheckTargets);
   List<IcpRecord> get icpHistory => List.unmodifiable(_icpHistory);
   String get icpApiUrl => _icpApiUrl;
   String get icpApiKey => _icpApiKey;
@@ -192,6 +196,19 @@ class AppController extends ChangeNotifier {
             .whereType<Map<String, dynamic>>()
             .map(MonitorTarget.fromJson)
             .toList();
+      } catch (_) {}
+    }
+
+    final scRaw = _prefs!.getString(_kSiteCheckTargets);
+    if (scRaw != null) {
+      try {
+        final list = jsonDecode(scRaw) as List<dynamic>;
+        final parsed = list
+            .whereType<Map<String, dynamic>>()
+            .map(SiteCheckTarget.fromJson)
+            .whereType<SiteCheckTarget>()
+            .toList();
+        if (parsed.isNotEmpty) _siteCheckTargets = parsed;
       } catch (_) {}
     }
 
@@ -378,6 +395,31 @@ class AppController extends ChangeNotifier {
     notifyListeners();
   }
 
+  void saveSiteCheckTarget(SiteCheckTarget target) {
+    final copy = List<SiteCheckTarget>.from(_siteCheckTargets);
+    final idx = copy.indexWhere((t) => t.id == target.id);
+    if (idx >= 0) {
+      copy[idx] = target;
+    } else {
+      copy.add(target);
+    }
+    _siteCheckTargets = copy;
+    _prefs?.setString(_kSiteCheckTargets, jsonEncode(_siteCheckTargets.map((t) => t.toJson()).toList()));
+    notifyListeners();
+  }
+
+  void deleteSiteCheckTarget(String id) {
+    _siteCheckTargets = _siteCheckTargets.where((t) => t.id != id).toList();
+    _prefs?.setString(_kSiteCheckTargets, jsonEncode(_siteCheckTargets.map((t) => t.toJson()).toList()));
+    notifyListeners();
+  }
+
+  void resetSiteCheckTargets() {
+    _siteCheckTargets = List<SiteCheckTarget>.from(kDefaultSiteCheckTargets);
+    _prefs?.remove(_kSiteCheckTargets);
+    notifyListeners();
+  }
+
   void addIcpRecords(List<IcpRecord> records) {
     for (final r in records.reversed) {
       _icpHistory.removeWhere((e) => e.domain.toLowerCase() == r.domain.toLowerCase());
@@ -471,6 +513,7 @@ class AppController extends ChangeNotifier {
       'wolDevices': _wolDevices.map((e) => e.toJson()).toList(),
       'batchGroups': _batchGroups.map((e) => e.toJson()).toList(),
       'monitorTargets': _monitorTargets.map((e) => e.toJson()).toList(),
+      'siteCheckTargets': _siteCheckTargets.map((e) => e.toJson()).toList(),
       'v6ProbeUrl': _v6ProbeUrl,
       'scanConcurrency': _scanConcurrency,
       'icpApiUrl': _icpApiUrl,
@@ -521,6 +564,17 @@ class AppController extends ChangeNotifier {
             .map(MonitorTarget.fromJson)
             .toList();
         _prefs?.setString(_kMonitorTargets, jsonEncode(_monitorTargets.map((t) => t.toJson()).toList()));
+      }
+      if (map['siteCheckTargets'] is List) {
+        final parsed = (map['siteCheckTargets'] as List)
+            .whereType<Map<String, dynamic>>()
+            .map(SiteCheckTarget.fromJson)
+            .whereType<SiteCheckTarget>()
+            .toList();
+        if (parsed.isNotEmpty) {
+          _siteCheckTargets = parsed;
+          _prefs?.setString(_kSiteCheckTargets, jsonEncode(_siteCheckTargets.map((t) => t.toJson()).toList()));
+        }
       }
       if (map['v6ProbeUrl'] is String) {
         _v6ProbeUrl = map['v6ProbeUrl'] as String;

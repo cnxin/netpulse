@@ -640,4 +640,5 @@ class ToolIds {
   static const monitor = 'monitor';
   static const codec = 'codec';
   static const wifiInfo = 'wifi_info';
+  static const siteCheck = 'site_check';
 }

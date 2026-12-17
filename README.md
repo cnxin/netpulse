@@ -20,8 +20,10 @@
 - **工具箱（离线）**：IPv4/IPv6 子网掩码计算器（反掩码、32 位二进制条、VLSM 拆分、CIDR 聚合、IPv6 展开压缩）、IP/MAC 格式换算、端口/HTTP 状态码/私网段速查
 - **工具箱（联网）**：ICP 备案查询（支持合法第三方 API Key / 自定义接口 / 官网核验跳转，批量与导出）、DNS 多源并发对比（含 DoH）、SSL/TLS 证书检测（支持指定 IP + SNI）、WHOIS/RDAP 查询、HTTP/HTTPS 耗时瀑布与重定向链、IP 归属地与 ASN 查询
 
-### Batch 2 — 专业进阶
-- Traceroute / MTR 实时路由追踪、Ping/TCPing 多目标对比与批量拨测、HTTP/SOCKS5 代理连通性测试、独立网段单端口扫描、mDNS/Bonjour 发现、带宽/MTU 计算、Hosts 与系统代理查看、实时网速、路由快照 Diff
+### Batch 2 — 专业进阶（已完成 ✅）
+- **诊断增强**：Traceroute / MTR 实时路由追踪（逐跳 IP / 归属地 / ASN / 丢包 / 延迟条）、Ping / TCPing 多目标同图对比、批量 Ping / TCPing 拨测（分组保存 + 排序 + CSV 导出）
+- **本机与路由增强**：路由快照 Diff 对比、ARP / NDP 缓存查看与 DNS 刷新命令提示、Hosts 与系统代理只读查看、实时网速与流量曲线
+- **工具箱新增 4 项**：独立端口扫描（单机多端口 + 整网段端口发现）、代理连通性测试（HTTP / SOCKS5 含认证与出口 IP）、mDNS / SSDP 局域网服务发现、带宽 / 传输时间 / MTU 计算
 
 ### Batch 3 — 按需扩展
 - 内网互测 / iPerf3 与无广告公网测速、TCP/UDP/WebSocket 调试助手、Wi-Fi 信号与信道分析、定时掉线监控、轻量网络编解码、桌面端托盘/菜单栏快捷弹窗

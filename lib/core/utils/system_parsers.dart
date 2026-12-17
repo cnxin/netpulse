@@ -1,3 +1,4 @@
+import '../models/batch2_models.dart';
 import '../models/network_models.dart';
 import 'address_converter.dart';
 
@@ -349,5 +350,174 @@ class SystemParsers {
       if (out.length >= 6) break;
     }
     return out.toList();
+  }
+
+  /// Parses one hop line from `traceroute -n` (macOS/Linux) or `tracert -d` (Windows).
+  static ({int hop, String? ip, List<double> rttsMs, bool isTimeout})?
+      parseTracerouteLine(String line) {
+    final t = line.trim();
+    if (t.isEmpty) return null;
+    final hopMatch = RegExp(r'^(\d{1,2})\s+(.*)$').firstMatch(t);
+    if (hopMatch == null) return null;
+    final hop = int.tryParse(hopMatch.group(1)!);
+    if (hop == null || hop <= 0 || hop > 64) return null;
+    final rest = hopMatch.group(2)!.trim();
+    if (rest.startsWith('*') && !RegExp(r'\d+\s*ms', caseSensitive: false).hasMatch(rest)) {
+      return (hop: hop, ip: null, rttsMs: const [], isTimeout: true);
+    }
+    final ipMatch = RegExp(r'\b(\d{1,3}(?:\.\d{1,3}){3})\b').firstMatch(rest) ??
+        RegExp(r'\b([0-9a-fA-F:]*:[0-9a-fA-F:]+)\b').firstMatch(rest);
+    final rtts = <double>[];
+    for (final m in RegExp(r'(?:<)?([0-9]+(?:\.[0-9]+)?)\s*ms', caseSensitive: false).allMatches(rest)) {
+      final v = double.tryParse(m.group(1)!);
+      if (v != null) rtts.add(v);
+    }
+    if (ipMatch == null && rtts.isEmpty) {
+      if (rest.contains('*') || rest.toLowerCase().contains('timed out') || rest.contains('超时')) {
+        return (hop: hop, ip: null, rttsMs: const [], isTimeout: true);
+      }
+      return null;
+    }
+    return (hop: hop, ip: ipMatch?.group(1), rttsMs: rtts, isTimeout: ipMatch == null);
+  }
+
+  /// Parses `/etc/hosts` or Windows `hosts` file into active & commented IP entries.
+  static List<HostEntry> parseHostsFile(String content) {
+    final out = <HostEntry>[];
+    final lines = content.split(RegExp(r'\r?\n'));
+    for (var i = 0; i < lines.length; i++) {
+      var line = lines[i].trim();
+      if (line.isEmpty) continue;
+      var enabled = true;
+      if (line.startsWith('#')) {
+        enabled = false;
+        line = line.replaceFirst(RegExp(r'^#+\s*'), '');
+      }
+      String? comment;
+      final hashIdx = line.indexOf('#');
+      if (hashIdx != -1) {
+        comment = line.substring(hashIdx + 1).trim();
+        line = line.substring(0, hashIdx).trim();
+      }
+      final parts = line.split(RegExp(r'\s+')).where((e) => e.isNotEmpty).toList();
+      if (parts.length < 2) continue;
+      final ip = parts.first;
+      final isIp = RegExp(r'^\d{1,3}(?:\.\d{1,3}){3}$').hasMatch(ip) ||
+          (ip.contains(':') && RegExp(r'^[0-9a-fA-F:]+$').hasMatch(ip));
+      if (!isIp) continue;
+      out.add(HostEntry(
+        lineNumber: i + 1,
+        ip: ip,
+        hostnames: parts.sublist(1),
+        enabled: enabled,
+        comment: comment?.isEmpty == true ? null : comment,
+      ));
+    }
+    return out;
+  }
+
+  /// Aggregates total RX/TX bytes from macOS `netstat -ibn` across non-loopback Link# rows.
+  static ({int rx, int tx})? parseMacNetstatIbn(String output) {
+    var rx = 0;
+    var tx = 0;
+    var seen = <String>{};
+    for (final line in output.split(RegExp(r'\r?\n'))) {
+      final t = line.trim();
+      if (t.isEmpty || t.startsWith('Name')) continue;
+      final cols = t.split(RegExp(r'\s+'));
+      if (cols.length < 10) continue;
+      final name = cols[0];
+      final net = cols[2];
+      if (name.startsWith('lo') || !net.startsWith('<Link#')) continue;
+      if (!seen.add(name)) continue;
+      // With or without MAC address column: take the 4th-from-last (Ibytes) and 1st-from-last (Obytes) when Coll omitted,
+      // standard macOS columns: Name Mtu Network [Address] Ipkts Ierrs Ibytes Opkts Oerrs Obytes Coll
+      final ib = int.tryParse(cols[cols.length - 5]);
+      final ob = int.tryParse(cols[cols.length - 2]);
+      if (ib != null && ob != null) {
+        rx += ib;
+        tx += ob;
+      }
+    }
+    return seen.isEmpty ? null : (rx: rx, tx: tx);
+  }
+
+  /// Aggregates total RX/TX bytes from Linux/Android `/proc/net/dev`.
+  static ({int rx, int tx})? parseProcNetDev(String content) {
+    var rx = 0;
+    var tx = 0;
+    var found = false;
+    for (final line in content.split(RegExp(r'\r?\n'))) {
+      final idx = line.indexOf(':');
+      if (idx == -1) continue;
+      final name = line.substring(0, idx).trim();
+      if (name == 'lo' || name.isEmpty) continue;
+      final nums = line.substring(idx + 1).trim().split(RegExp(r'\s+'));
+      if (nums.length < 9) continue;
+      final ib = int.tryParse(nums[0]);
+      final ob = int.tryParse(nums[8]);
+      if (ib != null && ob != null) {
+        rx += ib;
+        tx += ob;
+        found = true;
+      }
+    }
+    return found ? (rx: rx, tx: tx) : null;
+  }
+
+  /// Parses Windows `netstat -e` first two byte counters (locale-independent).
+  static ({int rx, int tx})? parseWindowsNetstatE(String output) {
+    for (final line in output.split(RegExp(r'\r?\n'))) {
+      final m = RegExp(r'^\s*\S+\s+(\d{4,})\s+(\d{4,})\s*$').firstMatch(line);
+      if (m != null) {
+        final rx = int.tryParse(m.group(1)!);
+        final tx = int.tryParse(m.group(2)!);
+        if (rx != null && tx != null) return (rx: rx, tx: tx);
+      }
+    }
+    return null;
+  }
+
+  /// Computes a diff between two routing table snapshots (ignoring noise entries by default).
+  static RouteDiffResult diffRoutes(
+    List<RouteEntry> before,
+    List<RouteEntry> after,
+    DateTime snapshotAt, {
+    bool ignoreNoise = true,
+  }) {
+    String idOf(RouteEntry r) => '${r.isIpv6 ? "6" : "4"}|${r.destination}|${r.interfaceName}';
+    final bMap = <String, RouteEntry>{};
+    for (final r in before) {
+      if (ignoreNoise && r.isNoise) continue;
+      bMap[idOf(r)] = r;
+    }
+    final aMap = <String, RouteEntry>{};
+    for (final r in after) {
+      if (ignoreNoise && r.isNoise) continue;
+      aMap[idOf(r)] = r;
+    }
+    final added = <RouteEntry>[];
+    final removed = <RouteEntry>[];
+    final changed = <RouteChange>[];
+
+    for (final e in aMap.entries) {
+      final prev = bMap[e.key];
+      if (prev == null) {
+        added.add(e.value);
+      } else if (prev.gateway != e.value.gateway || prev.flags != e.value.flags) {
+        changed.add(RouteChange(before: prev, after: e.value));
+      }
+    }
+    for (final e in bMap.entries) {
+      if (!aMap.containsKey(e.key)) {
+        removed.add(e.value);
+      }
+    }
+    return RouteDiffResult(
+      snapshotAt: snapshotAt,
+      added: added,
+      removed: removed,
+      changed: changed,
+    );
   }
 }

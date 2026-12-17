@@ -1,13 +1,18 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../../core/data/reference_data.dart';
+import '../../core/models/batch2_models.dart';
 import '../../core/models/network_models.dart';
 import '../../core/services/route_service.dart';
 import '../../core/state/app_controller.dart';
 import '../../core/theme/app_tokens.dart';
 import '../../core/utils/formatters.dart';
 import '../../core/utils/platform_info.dart';
+import '../../core/utils/system_parsers.dart';
 import '../../core/widgets/np_components.dart';
+import 'arp_cache_view.dart';
+import 'hosts_proxy_view.dart';
+import 'traffic_view.dart';
 
 class RoutesPage extends StatefulWidget {
   const RoutesPage({super.key});
@@ -17,9 +22,12 @@ class RoutesPage extends StatefulWidget {
 }
 
 class _RoutesPageState extends State<RoutesPage> {
-  String _subTab = 'routes'; // routes | listening
+  String _subTab = 'routes'; // routes | listening | arp | hosts | traffic
   // Routes state
   List<RouteEntry> _routes = const [];
+  List<RouteEntry>? _snapshotRoutes;
+  DateTime? _snapshotAt;
+  RouteDiffResult? _diff;
   String? _routeNote;
   bool _loadingRoutes = true;
   bool _showIpv6 = false;
@@ -79,6 +87,9 @@ class _RoutesPageState extends State<RoutesPage> {
       _routes = res.routes;
       _routeNote = res.note;
       _loadingRoutes = false;
+      if (_snapshotRoutes != null && _snapshotAt != null && _diff != null) {
+        _diff = SystemParsers.diffRoutes(_snapshotRoutes!, res.routes, _snapshotAt!);
+      }
     });
   }
 
@@ -123,37 +134,43 @@ class _RoutesPageState extends State<RoutesPage> {
           children: [
             NpPageHeader(
               title: '本机与路由',
-              subtitle: '查询目标命中的出站路由规则，查看系统路由表与本机监听端口',
-              trailing: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  NpSegmented<String>(
-                    value: _subTab,
-                    items: const [
-                      ('routes', '路由规则'),
-                      ('listening', '监听端口'),
-                    ],
-                    onChanged: (v) {
-                      setState(() => _subTab = v);
-                      if (v == 'listening' && _ports.isEmpty && !_loadingPorts) {
-                        _loadPorts();
-                      }
-                    },
-                  ),
-                  const SizedBox(width: 8),
-                  NpGhostButton(
-                    label: '刷新',
-                    icon: Icons.refresh_rounded,
-                    onPressed: _subTab == 'routes' ? _loadRoutes : _loadPorts,
-                  ),
+              subtitle: '路由表、快照 Diff、监听端口、ARP 缓存、Hosts / 系统代理与实时流量',
+              trailing: (_subTab == 'routes' || _subTab == 'listening')
+                  ? NpGhostButton(
+                      label: '刷新',
+                      icon: Icons.refresh_rounded,
+                      onPressed: _subTab == 'routes' ? _loadRoutes : _loadPorts,
+                    )
+                  : null,
+            ),
+            const SizedBox(height: 14),
+            SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: NpSegmented<String>(
+                value: _subTab,
+                items: const [
+                  ('routes', '路由规则'),
+                  ('listening', '监听端口'),
+                  ('arp', 'ARP 缓存'),
+                  ('hosts', 'Hosts & 代理'),
+                  ('traffic', '实时流量'),
                 ],
+                onChanged: (v) {
+                  setState(() => _subTab = v);
+                  if (v == 'listening' && _ports.isEmpty && !_loadingPorts) {
+                    _loadPorts();
+                  }
+                },
               ),
             ),
             const SizedBox(height: 16),
-            if (_subTab == 'routes')
-              _buildRoutesTab(context, medium)
-            else
-              _buildListeningTab(context, medium),
+            switch (_subTab) {
+              'routes' => _buildRoutesTab(context, medium),
+              'listening' => _buildListeningTab(context, medium),
+              'arp' => const ArpCacheView(),
+              'hosts' => const HostsProxyView(),
+              _ => const TrafficView(),
+            },
           ],
         );
       },
@@ -222,11 +239,45 @@ class _RoutesPageState extends State<RoutesPage> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                alignment: WrapAlignment.spaceBetween,
+                crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
                   Text('去哪儿走？路由命中查询', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: t.ink)),
-                  const NpPill('只读安全模式', rounded: true),
+                  Wrap(
+                    spacing: 6,
+                    children: [
+                      NpGhostButton(
+                        label: _snapshotRoutes == null ? '保存快照' : '更新快照',
+                        icon: Icons.camera_alt_outlined,
+                        height: 28,
+                        onPressed: () {
+                          setState(() {
+                            _snapshotRoutes = List.of(_routes);
+                            _snapshotAt = DateTime.now();
+                            _diff = null;
+                          });
+                          showNotice(context, '已保存路由快照（开关 VPN 后可点「对比差异」）');
+                        },
+                      ),
+                      if (_snapshotRoutes != null)
+                        NpGhostButton(
+                          label: '对比差异',
+                          icon: Icons.compare_arrows_rounded,
+                          height: 28,
+                          active: _diff != null,
+                          onPressed: () async {
+                            await _loadRoutes();
+                            if (!mounted) return;
+                            setState(() {
+                              _diff = SystemParsers.diffRoutes(_snapshotRoutes!, _routes, _snapshotAt!);
+                            });
+                          },
+                        ),
+                    ],
+                  ),
                 ],
               ),
               const SizedBox(height: 10),
@@ -288,6 +339,61 @@ class _RoutesPageState extends State<RoutesPage> {
           ),
         ),
         const SizedBox(height: 14),
+        if (_diff != null) ...[
+          NpCard(
+            soft: true,
+            radius: 14,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  children: [
+                    Text(
+                      '路由快照差异（对比 ${formatTimeHms(_diff!.snapshotAt)}）',
+                      style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: t.ink),
+                    ),
+                    InkWell(
+                      onTap: () => setState(() => _diff = null),
+                      child: Text('收起', style: TextStyle(fontSize: 12, color: t.muted)),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 8),
+                if (!_diff!.hasChanges)
+                  Text('与快照相比无新增、删除或网关变更（已忽略系统噪声路由）。', style: TextStyle(fontSize: 12, color: t.muted))
+                else ...[
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
+                      NpPill('+${_diff!.added.length} 新增', tone: NpTone.ok, rounded: false),
+                      NpPill('-${_diff!.removed.length} 删除', tone: NpTone.err, rounded: false),
+                      NpPill('~${_diff!.changed.length} 变更', tone: NpTone.warn, rounded: false),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
+                  for (final r in _diff!.added.take(15))
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 2),
+                      child: Text('+ ${r.destination}  →  ${r.isDirect ? "直连" : r.gateway} (${r.interfaceName})', style: monoText(context, size: 12, color: t.ok)),
+                    ),
+                  for (final r in _diff!.removed.take(15))
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 2),
+                      child: Text('- ${r.destination}  →  ${r.isDirect ? "直连" : r.gateway} (${r.interfaceName})', style: monoText(context, size: 12, color: t.err)),
+                    ),
+                  for (final ch in _diff!.changed.take(15))
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 2),
+                      child: Text('~ ${ch.after.destination} (${ch.after.interfaceName}): ${ch.before.gateway} → ${ch.after.gateway}', style: monoText(context, size: 12, color: t.warn)),
+                    ),
+                ],
+              ],
+            ),
+          ),
+          const SizedBox(height: 14),
+        ],
 
         // Filter bar
         Container(

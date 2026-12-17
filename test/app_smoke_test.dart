@@ -38,6 +38,10 @@ void main() {
       ToolIds.whois,
       ToolIds.httpDiag,
       ToolIds.ipGeo,
+      ToolIds.portScan,
+      ToolIds.proxyTest,
+      ToolIds.serviceDiscovery,
+      ToolIds.bandwidthCalc,
     ]) {
       controller.openTool(toolId);
       await tester.pump(const Duration(milliseconds: 80));
@@ -58,7 +62,7 @@ void main() {
     await tester.pump(const Duration(seconds: 5));
   });
 
-  testWidgets('Mobile 390x844 layout renders all tabs and all 10 tools cleanly without layout exception', (tester) async {
+  testWidgets('Mobile 390x844 layout renders all tabs and all 14 tools cleanly without layout exception', (tester) async {
     SharedPreferences.setMockInitialValues({'np_offline': true, 'np_theme': 'dark'});
     final controller = AppController();
     await controller.load();
@@ -88,6 +92,10 @@ void main() {
       ToolIds.whois,
       ToolIds.httpDiag,
       ToolIds.ipGeo,
+      ToolIds.portScan,
+      ToolIds.proxyTest,
+      ToolIds.serviceDiscovery,
+      ToolIds.bandwidthCalc,
     ]) {
       controller.openTool(toolId);
       await tester.pump(const Duration(milliseconds: 80));

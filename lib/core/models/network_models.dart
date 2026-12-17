@@ -631,4 +631,8 @@ class ToolIds {
   static const whois = 'whois';
   static const httpDiag = 'http_diag';
   static const ipGeo = 'ip_geo';
+  static const portScan = 'port_scan';
+  static const proxyTest = 'proxy_test';
+  static const serviceDiscovery = 'service_discovery';
+  static const bandwidthCalc = 'bandwidth_calc';
 }

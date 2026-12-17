@@ -5,6 +5,7 @@ import 'dart:typed_data';
 
 import '../data/oui_database.dart';
 import '../data/reference_data.dart';
+import '../models/batch2_models.dart';
 import '../models/network_models.dart';
 import '../utils/platform_info.dart';
 import '../utils/subnet_math.dart';
@@ -390,6 +391,62 @@ class LanScannerService {
       }
     } catch (_) {}
     return null;
+  }
+
+  /// Scans a CIDR subnet for a small set of TCP ports (e.g. find all SSH/HTTP hosts).
+  static Stream<({double progress, List<SubnetPortHit> hits, bool done})>
+      scanSubnetPorts({
+    required String cidr,
+    required List<int> ports,
+    int concurrency = 80,
+    Duration timeout = const Duration(milliseconds: 350),
+    bool Function()? isCancelled,
+  }) async* {
+    final hosts = SubnetMath.enumerateHosts(cidr, maxHosts: 512);
+    final tasks = <(String, int)>[
+      for (final h in hosts)
+        for (final p in ports.take(10)) (h, p),
+    ];
+    if (tasks.isEmpty) {
+      yield (progress: 1, hits: const [], done: true);
+      return;
+    }
+    final hits = <SubnetPortHit>[];
+    final queue = List<(String, int)>.from(tasks);
+    var done = 0;
+
+    Future<void> worker() async {
+      while (queue.isNotEmpty) {
+        if (isCancelled?.call() == true) return;
+        final (ip, port) = queue.removeAt(0);
+        final sw = Stopwatch()..start();
+        try {
+          final sock = await Socket.connect(ip, port, timeout: timeout);
+          sw.stop();
+          sock.destroy();
+          hits.add(SubnetPortHit(
+            ip: ip,
+            port: port,
+            service: serviceNameForPort(port),
+            rttMs: sw.elapsedMilliseconds,
+          ));
+        } catch (_) {}
+        done++;
+      }
+    }
+
+    final all = Future.wait(List.generate(concurrency.clamp(12, 128), (_) => worker()));
+    while (done < tasks.length && isCancelled?.call() != true) {
+      await Future.delayed(const Duration(milliseconds: 180));
+      yield (progress: done / tasks.length, hits: List.of(hits), done: false);
+    }
+    await all;
+    hits.sort((a, b) {
+      final ai = SubnetMath.parseIpv4(a.ip) ?? 0;
+      final bi = SubnetMath.parseIpv4(b.ip) ?? 0;
+      return ai != bi ? ai.compareTo(bi) : a.port.compareTo(b.port);
+    });
+    yield (progress: 1, hits: List.of(hits), done: true);
   }
 
   /// Sends a standard 102-byte Wake-on-LAN Magic Packet via UDP broadcast.

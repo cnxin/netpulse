@@ -6,11 +6,15 @@ import '../../core/state/app_controller.dart';
 import '../../core/theme/app_tokens.dart';
 import '../../core/widgets/np_components.dart';
 import 'tools/address_convert_page.dart';
+import 'tools/bandwidth_calc_page.dart';
 import 'tools/dns_page.dart';
 import 'tools/http_diag_page.dart';
 import 'tools/icp_page.dart';
 import 'tools/ip_geo_page.dart';
+import 'tools/port_scan_page.dart';
+import 'tools/proxy_test_page.dart';
 import 'tools/reference_page.dart';
+import 'tools/service_discovery_page.dart';
 import 'tools/ssl_page.dart';
 import 'tools/subnet_calc_page.dart';
 import 'tools/whois_page.dart';
@@ -45,6 +49,10 @@ class _ToolboxPageState extends State<ToolboxPage> {
       ToolIds.whois => const WhoisPage(),
       ToolIds.httpDiag => const HttpDiagPage(),
       ToolIds.ipGeo => const IpGeoPage(),
+      ToolIds.portScan => const PortScanPage(),
+      ToolIds.proxyTest => const ProxyTestPage(),
+      ToolIds.serviceDiscovery => const ServiceDiscoveryPage(),
+      ToolIds.bandwidthCalc => const BandwidthCalcPage(),
       _ => const SubnetCalcPage(),
     };
   }

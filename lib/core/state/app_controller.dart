@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../models/batch2_models.dart';
 import '../models/network_models.dart';
 
 @immutable
@@ -30,6 +31,7 @@ class AppController extends ChangeNotifier {
   static const _kAliases = 'np_aliases';
   static const _kKnownIps = 'np_known_ips';
   static const _kWol = 'np_wol';
+  static const _kBatchGroups = 'np_batch_groups';
   static const _kIcpHistory = 'np_icp_history';
   static const _kIcpApiUrl = 'np_icp_api_url';
   static const _kIcpApiKey = 'np_icp_api_key';
@@ -55,6 +57,20 @@ class AppController extends ChangeNotifier {
   Map<String, String> _deviceAliases = {};
   Set<String> _knownDeviceKeys = {};
   List<WolDevice> _wolDevices = [];
+  List<BatchTargetGroup> _batchGroups = const [
+    BatchTargetGroup(
+      id: 'default_dns',
+      name: '常用 DNS',
+      mode: ProbeMode.ping,
+      targets: ['223.5.5.5', '119.29.29.29', '114.114.114.114', '1.1.1.1', '8.8.8.8'],
+    ),
+    BatchTargetGroup(
+      id: 'default_web',
+      name: '常见站点 443',
+      mode: ProbeMode.tcping,
+      targets: ['www.baidu.com:443', 'www.aliyun.com:443', 'github.com:443', 'cloudflare.com:443'],
+    ),
+  ];
   List<IcpRecord> _icpHistory = [];
 
   String _icpApiUrl = '';
@@ -84,6 +100,7 @@ class AppController extends ChangeNotifier {
   Map<String, String> get deviceAliases => Map.unmodifiable(_deviceAliases);
   Set<String> get knownDeviceKeys => Set.unmodifiable(_knownDeviceKeys);
   List<WolDevice> get wolDevices => List.unmodifiable(_wolDevices);
+  List<BatchTargetGroup> get batchGroups => List.unmodifiable(_batchGroups);
   List<IcpRecord> get icpHistory => List.unmodifiable(_icpHistory);
   String get icpApiUrl => _icpApiUrl;
   String get icpApiKey => _icpApiKey;
@@ -132,6 +149,17 @@ class AppController extends ChangeNotifier {
         _wolDevices = list
             .whereType<Map<String, dynamic>>()
             .map(WolDevice.fromJson)
+            .toList();
+      } catch (_) {}
+    }
+
+    final bgRaw = _prefs!.getString(_kBatchGroups);
+    if (bgRaw != null) {
+      try {
+        final list = jsonDecode(bgRaw) as List<dynamic>;
+        _batchGroups = list
+            .whereType<Map<String, dynamic>>()
+            .map(BatchTargetGroup.fromJson)
             .toList();
       } catch (_) {}
     }
@@ -279,6 +307,25 @@ class AppController extends ChangeNotifier {
     notifyListeners();
   }
 
+  void saveBatchGroup(BatchTargetGroup group) {
+    final copy = List<BatchTargetGroup>.from(_batchGroups);
+    final idx = copy.indexWhere((g) => g.id == group.id);
+    if (idx >= 0) {
+      copy[idx] = group;
+    } else {
+      copy.insert(0, group);
+    }
+    _batchGroups = copy;
+    _prefs?.setString(_kBatchGroups, jsonEncode(_batchGroups.map((g) => g.toJson()).toList()));
+    notifyListeners();
+  }
+
+  void deleteBatchGroup(String id) {
+    _batchGroups = _batchGroups.where((g) => g.id != id).toList();
+    _prefs?.setString(_kBatchGroups, jsonEncode(_batchGroups.map((g) => g.toJson()).toList()));
+    notifyListeners();
+  }
+
   void addIcpRecords(List<IcpRecord> records) {
     for (final r in records.reversed) {
       _icpHistory.removeWhere((e) => e.domain.toLowerCase() == r.domain.toLowerCase());
@@ -370,6 +417,7 @@ class AppController extends ChangeNotifier {
       'favoriteTools': _favoriteTools,
       'deviceAliases': _deviceAliases,
       'wolDevices': _wolDevices.map((e) => e.toJson()).toList(),
+      'batchGroups': _batchGroups.map((e) => e.toJson()).toList(),
       'v6ProbeUrl': _v6ProbeUrl,
       'scanConcurrency': _scanConcurrency,
       'icpApiUrl': _icpApiUrl,
@@ -406,6 +454,13 @@ class AppController extends ChangeNotifier {
             .map(WolDevice.fromJson)
             .toList();
         _prefs?.setString(_kWol, jsonEncode(_wolDevices.map((d) => d.toJson()).toList()));
+      }
+      if (map['batchGroups'] is List) {
+        _batchGroups = (map['batchGroups'] as List)
+            .whereType<Map<String, dynamic>>()
+            .map(BatchTargetGroup.fromJson)
+            .toList();
+        _prefs?.setString(_kBatchGroups, jsonEncode(_batchGroups.map((g) => g.toJson()).toList()));
       }
       if (map['v6ProbeUrl'] is String) {
         _v6ProbeUrl = map['v6ProbeUrl'] as String;

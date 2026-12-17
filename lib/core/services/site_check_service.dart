@@ -172,7 +172,7 @@ class SiteCheckService {
         final sw = Stopwatch()..start();
         final req = await client.getUrl(uri).timeout(timeout);
         req.followRedirects = false;
-        req.headers.set(HttpHeaders.userAgentHeader, 'NetPulse/1.0');
+        req.headers.set(HttpHeaders.userAgentHeader, 'NetPulse/2.0');
         req.headers.set(HttpHeaders.acceptHeader, 'text/html,application/json,*/*;q=0.8');
         final res = await req.close().timeout(timeout);
         sw.stop();

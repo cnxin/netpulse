@@ -4,9 +4,12 @@ import '../../core/data/tool_registry.dart';
 import '../../core/models/network_models.dart';
 import '../../core/state/app_controller.dart';
 import '../../core/theme/app_tokens.dart';
+import '../../core/utils/formatters.dart';
 import '../../core/widgets/np_components.dart';
 import 'tools/address_convert_page.dart';
+import 'tools/api_debug_page.dart';
 import 'tools/bandwidth_calc_page.dart';
+import 'tools/capture_page.dart';
 import 'tools/codec_page.dart';
 import 'tools/dns_page.dart';
 import 'tools/http_diag_page.dart';
@@ -16,6 +19,7 @@ import 'tools/monitor_page.dart';
 import 'tools/port_scan_page.dart';
 import 'tools/proxy_test_page.dart';
 import 'tools/reference_page.dart';
+import 'tools/regex_page.dart';
 import 'tools/service_discovery_page.dart';
 import 'tools/site_check_page.dart';
 import 'tools/socket_debug_page.dart';
@@ -64,6 +68,9 @@ class _ToolboxPageState extends State<ToolboxPage> {
       ToolIds.codec => const CodecPage(),
       ToolIds.wifiInfo => const WifiInfoPage(),
       ToolIds.siteCheck => const SiteCheckPage(),
+      ToolIds.apiDebug => const ApiDebugPage(),
+      ToolIds.capture => const CapturePage(),
+      ToolIds.regex => const RegexPage(),
       _ => const SubnetCalcPage(),
     };
   }
@@ -73,6 +80,7 @@ class _ToolboxPageState extends State<ToolboxPage> {
       return NpGhostButton(
         label: '前往连通性诊断',
         icon: Icons.show_chart_rounded,
+        height: 30,
         pill: true,
         onPressed: () => ctrl.selectTab(MainTab.probe),
       );
@@ -81,6 +89,7 @@ class _ToolboxPageState extends State<ToolboxPage> {
       return NpGhostButton(
         label: '前往局域网扫描',
         icon: Icons.radar_rounded,
+        height: 30,
         pill: true,
         onPressed: () => ctrl.selectTab(MainTab.lan),
       );
@@ -97,7 +106,7 @@ class _ToolboxPageState extends State<ToolboxPage> {
       return Align(
         alignment: Alignment.topCenter,
         child: ConstrainedBox(
-          constraints: const BoxConstraints(maxWidth: 1080),
+          constraints: const BoxConstraints(maxWidth: 1180),
           child: _buildActiveTool(ctrl.activeToolId!),
         ),
       );
@@ -111,15 +120,41 @@ class _ToolboxPageState extends State<ToolboxPage> {
     final searchMatches = q.isEmpty
         ? const <ToolMeta>[]
         : kAllTools.where((tool) {
-            final hay = '${tool.title} ${tool.subtitle} ${tool.categoryLabel} ${tool.keywords.join(" ")}'.toLowerCase();
+            final hay =
+                '${tool.title} ${tool.shortTitle} ${tool.subtitle} ${tool.categoryLabel} ${tool.keywords.join(" ")}'
+                    .toLowerCase();
             return hay.contains(q);
           }).toList();
 
     return LayoutBuilder(
       builder: (context, c) {
-        final wide = c.maxWidth >= 900;
-        final medium = c.maxWidth >= 560;
-        final cols = wide ? 3 : (medium ? 2 : 1);
+        final isDesktop = c.maxWidth >= 700;
+        final isMobile = c.maxWidth < 560;
+        final mode = ctrl.toolboxViewFor(isDesktop: isDesktop);
+
+        final searchField = TextField(
+          controller: _searchCtrl,
+          onChanged: (_) => setState(() {}),
+          style: TextStyle(fontSize: 13, color: t.ink),
+          decoration: InputDecoration(
+            hintText: '搜索工具（如 编码 / 正则 / API / 抓包）',
+            prefixIcon: const Icon(Icons.search_rounded, size: 18),
+            suffixIcon: _searchCtrl.text.isEmpty
+                ? null
+                : IconButton(
+                    icon: const Icon(Icons.close_rounded, size: 16),
+                    onPressed: () {
+                      _searchCtrl.clear();
+                      setState(() {});
+                    },
+                  ),
+          ),
+        );
+
+        final viewToggle = _ViewModeToggle(
+          value: mode,
+          onChanged: (m) => ctrl.setToolboxView(isDesktop: isDesktop, mode: m),
+        );
 
         final header = switch (category) {
           'fav' => NpPageHeader(
@@ -132,46 +167,49 @@ class _ToolboxPageState extends State<ToolboxPage> {
               subtitle: activeModule.subtitle,
               trailing: _moduleCrossLink(ctrl, activeModule.id),
             ),
-          _ => NpPageHeader(
-              title: '工具箱',
-              subtitle: '按 ${kToolModules.length} 大功能模块分类整理，共 ${kAllTools.length} 个工具；点击星标可收藏置顶',
-            ),
+          _ => isMobile
+              ? null
+              : NpPageHeader(
+                  title: '工具箱',
+                  subtitle: '按 ${kToolModules.length} 大模块整理，共 ${kAllTools.length} 个工具；长按宫格或点星标可收藏',
+                ),
         };
 
         return ListView(
-          padding: npPagePadding(c.maxWidth),
+          padding: isMobile
+              ? const EdgeInsets.fromLTRB(14, 14, 14, 24)
+              : npPagePadding(c.maxWidth, maxContentWidth: 1120),
           children: [
-            header,
-            const SizedBox(height: 20),
+            if (header != null) ...[
+              header,
+              const SizedBox(height: 16),
+            ],
 
-            // Search bar
-            Align(
-              alignment: Alignment.centerLeft,
-              child: ConstrainedBox(
-                constraints: BoxConstraints(maxWidth: medium ? 420 : double.infinity),
-                child: TextField(
-                  controller: _searchCtrl,
-                  onChanged: (_) => setState(() {}),
-                  style: TextStyle(fontSize: 13, color: t.ink),
-                  decoration: InputDecoration(
-                    hintText: '搜索全部工具（如 测速、掩码、备案、DNS、JWT）...',
-                    prefixIcon: const Icon(Icons.search_rounded, size: 18),
-                    suffixIcon: _searchCtrl.text.isEmpty
-                        ? null
-                        : IconButton(
-                            icon: const Icon(Icons.close_rounded, size: 16),
-                            onPressed: () {
-                              _searchCtrl.clear();
-                              setState(() {});
-                            },
-                          ),
+            // Search bar + View mode switcher
+            if (!isMobile)
+              Row(
+                children: [
+                  Expanded(
+                    child: Align(
+                      alignment: Alignment.centerLeft,
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 380),
+                        child: searchField,
+                      ),
+                    ),
                   ),
-                ),
-              ),
-            ),
-            const SizedBox(height: 14),
+                  const SizedBox(width: 12),
+                  viewToggle,
+                ],
+              )
+            else ...[
+              searchField,
+              const SizedBox(height: 10),
+              Align(alignment: Alignment.centerLeft, child: viewToggle),
+            ],
+            const SizedBox(height: 12),
 
-            // Clean single-line scrollable category filter chips
+            // Single-line scrollable category chips
             SingleChildScrollView(
               scrollDirection: Axis.horizontal,
               child: Row(
@@ -188,7 +226,7 @@ class _ToolboxPageState extends State<ToolboxPage> {
                   ),
                   const SizedBox(width: 8),
                   NpFilterChip(
-                    label: '已收藏',
+                    label: '收藏',
                     count: favTools.length,
                     selected: category == 'fav' && q.isEmpty,
                     onTap: () {
@@ -200,8 +238,8 @@ class _ToolboxPageState extends State<ToolboxPage> {
                   for (final mod in kToolModules) ...[
                     const SizedBox(width: 8),
                     NpFilterChip(
-                      label: mod.title,
-                      count: toolsInModule(mod.id).length,
+                      label: isMobile ? mod.shortTitle : mod.title,
+                      count: isMobile ? null : toolsInModule(mod.id).length,
                       selected: category == mod.id && q.isEmpty,
                       onTap: () {
                         _searchCtrl.clear();
@@ -213,22 +251,24 @@ class _ToolboxPageState extends State<ToolboxPage> {
                 ],
               ),
             ),
-            const SizedBox(height: 28),
+            SizedBox(height: isMobile ? 16 : 22),
 
-            // Content area
+            // Content
             if (q.isNotEmpty) ...[
-              NpSectionHeader(title: '搜索结果', count: searchMatches.length),
-              const SizedBox(height: 14),
-              if (searchMatches.isEmpty)
-                const NpCard(child: NpEmptyState(message: '没有匹配的工具，试试其他关键词'))
-              else
-                _ToolGrid(tools: searchMatches, cols: cols, showModuleTag: true),
+              _ToolGroup(
+                title: '搜索结果',
+                tools: searchMatches,
+                mode: mode,
+                isMobile: isMobile,
+                maxWidth: c.maxWidth,
+                emptyMessage: '没有匹配「${_searchCtrl.text.trim()}」的工具',
+              ),
             ] else if (category == 'fav') ...[
               if (favTools.isEmpty)
                 NpCard(
                   child: NpEmptyState(
                     icon: Icons.star_outline_rounded,
-                    message: '还没有收藏工具，点击任意工具卡片右上角星标即可收藏',
+                    message: '还没有收藏工具，点击星标或长按宫格图标即可收藏',
                     action: NpGhostButton(
                       label: '浏览全部工具',
                       pill: true,
@@ -237,45 +277,51 @@ class _ToolboxPageState extends State<ToolboxPage> {
                   ),
                 )
               else
-                _ToolGrid(tools: favTools, cols: cols, showModuleTag: true),
-            ] else if (activeModule != null) ...[
-              _ToolGrid(tools: toolsInModule(activeModule.id), cols: cols, showModuleTag: false),
-            ] else ...[
-              if (favTools.isNotEmpty) ...[
-                NpSectionHeader(
+                _ToolGroup(
                   title: '常用收藏',
-                  subtitle: '前 4 个同步显示在概览页',
                   icon: Icons.star_rounded,
                   tone: NpTone.warn,
-                  count: favTools.length,
+                  tools: favTools,
+                  mode: mode,
+                  isMobile: isMobile,
+                  maxWidth: c.maxWidth,
                 ),
-                const SizedBox(height: 14),
-                _ToolGrid(tools: favTools, cols: cols, showModuleTag: true),
-                const SizedBox(height: 32),
+            ] else if (activeModule != null) ...[
+              _ToolGroup(
+                title: activeModule.title,
+                icon: activeModule.icon,
+                tone: activeModule.tone,
+                tools: toolsInModule(activeModule.id),
+                mode: mode,
+                isMobile: isMobile,
+                maxWidth: c.maxWidth,
+                showHeader: false,
+              ),
+            ] else ...[
+              if (favTools.isNotEmpty) ...[
+                _ToolGroup(
+                  title: '常用置顶',
+                  icon: Icons.star_rounded,
+                  tone: NpTone.warn,
+                  tools: favTools,
+                  mode: mode,
+                  isMobile: isMobile,
+                  maxWidth: c.maxWidth,
+                ),
+                SizedBox(height: isMobile ? 18 : 24),
               ],
               for (var i = 0; i < kToolModules.length; i++) ...[
-                Builder(
-                  builder: (context) {
-                    final mod = kToolModules[i];
-                    final modTools = toolsInModule(mod.id);
-                    return Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        NpSectionHeader(
-                          title: mod.title,
-                          subtitle: mod.subtitle,
-                          icon: mod.icon,
-                          tone: mod.tone,
-                          count: modTools.length,
-                          trailing: _moduleCrossLink(ctrl, mod.id),
-                        ),
-                        const SizedBox(height: 14),
-                        _ToolGrid(tools: modTools, cols: cols, showModuleTag: false),
-                      ],
-                    );
-                  },
+                _ToolGroup(
+                  title: kToolModules[i].title,
+                  icon: kToolModules[i].icon,
+                  tone: kToolModules[i].tone,
+                  tools: toolsInModule(kToolModules[i].id),
+                  mode: mode,
+                  isMobile: isMobile,
+                  maxWidth: c.maxWidth,
+                  trailing: isMobile ? null : _moduleCrossLink(ctrl, kToolModules[i].id),
                 ),
-                if (i < kToolModules.length - 1) const SizedBox(height: 32),
+                if (i < kToolModules.length - 1) SizedBox(height: isMobile ? 18 : 24),
               ],
             ],
           ],
@@ -285,112 +331,416 @@ class _ToolboxPageState extends State<ToolboxPage> {
   }
 }
 
-class _ToolGrid extends StatelessWidget {
-  const _ToolGrid({
-    required this.tools,
-    required this.cols,
-    required this.showModuleTag,
-  });
+class _ViewModeToggle extends StatelessWidget {
+  const _ViewModeToggle({required this.value, required this.onChanged});
 
-  final List<ToolMeta> tools;
-  final int cols;
-  final bool showModuleTag;
+  final ToolboxViewMode value;
+  final ValueChanged<ToolboxViewMode> onChanged;
 
   @override
   Widget build(BuildContext context) {
     final t = NetPulseTokens.of(context);
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    const items = <(ToolboxViewMode, IconData, String)>[
+      (ToolboxViewMode.grid, Icons.grid_view_rounded, '宫格'),
+      (ToolboxViewMode.list, Icons.view_list_rounded, '列表'),
+      (ToolboxViewMode.card, Icons.view_agenda_outlined, '卡片'),
+    ];
+    return Container(
+      padding: const EdgeInsets.all(3),
+      decoration: BoxDecoration(
+        color: isDark ? t.surface2 : t.surfaceHover,
+        borderRadius: BorderRadius.circular(999),
+        border: Border.all(color: t.border),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: items.map((it) {
+          final active = it.$1 == value;
+          return GestureDetector(
+            onTap: () => onChanged(it.$1),
+            behavior: HitTestBehavior.opaque,
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 140),
+              padding: const EdgeInsets.symmetric(horizontal: 11, vertical: 6),
+              decoration: BoxDecoration(
+                color: active ? t.surface : Colors.transparent,
+                borderRadius: BorderRadius.circular(999),
+                border: active && isDark ? Border.all(color: t.borderStrong) : null,
+                boxShadow: active && !isDark
+                    ? const [BoxShadow(color: Color(0x100F172A), blurRadius: 3, offset: Offset(0, 1))]
+                    : null,
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Icon(it.$2, size: 14, color: active ? t.ink : t.muted),
+                  const SizedBox(width: 4),
+                  Text(
+                    it.$3,
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight: active ? FontWeight.w600 : FontWeight.w500,
+                      color: active ? t.ink : t.muted,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          );
+        }).toList(),
+      ),
+    );
+  }
+}
+
+class _ToolGroup extends StatelessWidget {
+  const _ToolGroup({
+    required this.title,
+    required this.tools,
+    required this.mode,
+    required this.isMobile,
+    required this.maxWidth,
+    this.icon,
+    this.tone = NpTone.accent,
+    this.trailing,
+    this.showHeader = true,
+    this.emptyMessage,
+  });
+
+  final String title;
+  final List<ToolMeta> tools;
+  final ToolboxViewMode mode;
+  final bool isMobile;
+  final double maxWidth;
+  final IconData? icon;
+  final NpTone tone;
+  final Widget? trailing;
+  final bool showHeader;
+  final String? emptyMessage;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = NetPulseTokens.of(context);
+    final (_, fg, _) = toneColors(t, tone);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        if (showHeader) ...[
+          Row(
+            children: [
+              if (icon != null) ...[
+                Icon(icon, size: 15, color: fg),
+                const SizedBox(width: 6),
+              ],
+              Text(
+                title,
+                style: TextStyle(
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w700,
+                  color: t.ink,
+                ),
+              ),
+              const SizedBox(width: 6),
+              Text('${tools.length}', style: monoText(context, size: 12, color: t.muted)),
+              const Spacer(),
+              ?trailing,
+            ],
+          ),
+          const SizedBox(height: 10),
+        ],
+        if (tools.isEmpty)
+          NpCard(child: NpEmptyState(message: emptyMessage ?? '暂无工具'))
+        else
+          switch (mode) {
+            ToolboxViewMode.grid => _buildGrid(context),
+            ToolboxViewMode.list => _buildList(context),
+            ToolboxViewMode.card => _buildCards(context),
+          },
+      ],
+    );
+  }
+
+  Widget _buildGrid(BuildContext context) {
+    final t = NetPulseTokens.of(context);
     final ctrl = AppScope.of(context);
+    final cols = isMobile ? 4 : (maxWidth >= 980 ? 6 : (maxWidth >= 720 ? 5 : 4));
+    final iconSize = isMobile ? 40.0 : 42.0;
+
     return GridView.builder(
       shrinkWrap: true,
       physics: const NeverScrollableScrollPhysics(),
       gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
         crossAxisCount: cols,
-        crossAxisSpacing: 16,
-        mainAxisSpacing: 16,
-        mainAxisExtent: showModuleTag ? 124 : 108,
+        crossAxisSpacing: isMobile ? 8 : 10,
+        mainAxisSpacing: isMobile ? 8 : 10,
+        mainAxisExtent: isMobile ? 84 : 88,
+      ),
+      itemCount: tools.length,
+      itemBuilder: (_, i) {
+        final tool = tools[i];
+        final badgeText = (isMobile && tool.badge == '升级') ? '升' : tool.badge;
+        return Tooltip(
+          message: '${tool.title} · ${tool.subtitle}',
+          child: Material(
+            color: t.surface,
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(isMobile ? 12 : 13),
+              side: BorderSide(color: t.border),
+            ),
+            clipBehavior: Clip.antiAlias,
+            child: InkWell(
+              onTap: () => ctrl.openTool(tool.id),
+              onLongPress: () {
+                ctrl.toggleFavoriteTool(tool.id);
+                showNotice(
+                  context,
+                  ctrl.isFavoriteTool(tool.id) ? '已收藏「${tool.shortTitle}」' : '已取消收藏「${tool.shortTitle}」',
+                );
+              },
+              hoverColor: t.surfaceHover.withValues(alpha: 0.6),
+              child: Stack(
+                children: [
+                  Center(
+                    child: Padding(
+                      padding: EdgeInsets.symmetric(horizontal: isMobile ? 4 : 8),
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          NpSquircleIcon(icon: tool.icon, tone: tool.tone, size: iconSize),
+                          const SizedBox(height: 6),
+                          Text(
+                            tool.shortTitle,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            textAlign: TextAlign.center,
+                            style: TextStyle(
+                              fontSize: 12,
+                              fontWeight: FontWeight.w500,
+                              color: t.ink,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                  if (badgeText != null)
+                    Positioned(
+                      top: 3,
+                      right: 3,
+                      child: _TagBadge(text: badgeText, outlined: true),
+                    ),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildList(BuildContext context) {
+    final t = NetPulseTokens.of(context);
+    final ctrl = AppScope.of(context);
+    return NpCard(
+      padding: EdgeInsets.zero,
+      radius: 14,
+      child: Column(
+        children: [
+          for (var i = 0; i < tools.length; i++) ...[
+            Builder(
+              builder: (_) {
+                final tool = tools[i];
+                final fav = ctrl.isFavoriteTool(tool.id);
+                return InkWell(
+                  onTap: () => ctrl.openTool(tool.id),
+                  hoverColor: t.surfaceHover.withValues(alpha: 0.6),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+                    decoration: i < tools.length - 1
+                        ? BoxDecoration(border: Border(bottom: BorderSide(color: t.border)))
+                        : null,
+                    child: Row(
+                      children: [
+                        NpSquircleIcon(icon: tool.icon, tone: tool.tone, size: 32),
+                        const SizedBox(width: 12),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                children: [
+                                  Flexible(
+                                    child: Text(
+                                      tool.title,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        fontSize: 13,
+                                        fontWeight: FontWeight.w600,
+                                        color: t.ink,
+                                      ),
+                                    ),
+                                  ),
+                                  if (tool.badge != null) ...[
+                                    const SizedBox(width: 6),
+                                    _TagBadge(text: tool.badge!),
+                                  ],
+                                ],
+                              ),
+                              const SizedBox(height: 1),
+                              Text(
+                                tool.subtitle,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis,
+                                style: TextStyle(fontSize: 12, color: t.muted),
+                              ),
+                            ],
+                          ),
+                        ),
+                        if (!isMobile) ...[
+                          const SizedBox(width: 8),
+                          Text(
+                            tool.offline ? '离线' : '联网',
+                            style: TextStyle(
+                              fontSize: 12,
+                              color: tool.offline ? t.ok : t.muted,
+                            ),
+                          ),
+                          const SizedBox(width: 6),
+                        ],
+                        InkWell(
+                          onTap: () => ctrl.toggleFavoriteTool(tool.id),
+                          borderRadius: BorderRadius.circular(8),
+                          child: Padding(
+                            padding: const EdgeInsets.all(4),
+                            child: Icon(
+                              fav ? Icons.star_rounded : Icons.star_outline_rounded,
+                              size: 16,
+                              color: fav ? t.warn : t.muted.withValues(alpha: 0.45),
+                            ),
+                          ),
+                        ),
+                        Icon(Icons.chevron_right_rounded, size: 18, color: t.muted),
+                      ],
+                    ),
+                  ),
+                );
+              },
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildCards(BuildContext context) {
+    final t = NetPulseTokens.of(context);
+    final ctrl = AppScope.of(context);
+    final cols = isMobile ? 2 : (maxWidth >= 960 ? 4 : (maxWidth >= 680 ? 3 : 2));
+    return GridView.builder(
+      shrinkWrap: true,
+      physics: const NeverScrollableScrollPhysics(),
+      gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+        crossAxisCount: cols,
+        crossAxisSpacing: isMobile ? 10 : 12,
+        mainAxisSpacing: isMobile ? 10 : 12,
+        mainAxisExtent: 68,
       ),
       itemCount: tools.length,
       itemBuilder: (_, i) {
         final tool = tools[i];
         final fav = ctrl.isFavoriteTool(tool.id);
         return NpCard(
-          radius: 16,
-          padding: const EdgeInsets.all(18),
+          radius: 13,
+          padding: EdgeInsets.symmetric(horizontal: isMobile ? 10 : 12, vertical: 10),
           onTap: () => ctrl.openTool(tool.id),
           child: Row(
-            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              NpSquircleIcon(icon: tool.icon, tone: tool.tone, size: 44),
-              const SizedBox(width: 14),
+              NpSquircleIcon(icon: tool.icon, tone: tool.tone, size: 36),
+              const SizedBox(width: 10),
               Expanded(
                 child: Column(
+                  mainAxisAlignment: MainAxisAlignment.center,
                   crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Row(
-                      crossAxisAlignment: CrossAxisAlignment.center,
                       children: [
-                        Expanded(
+                        Flexible(
                           child: Text(
-                            tool.title,
+                            isMobile ? tool.shortTitle : tool.title,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: TextStyle(
-                              fontSize: 14.5,
+                              fontSize: 12.5,
                               fontWeight: FontWeight.w700,
                               color: t.ink,
-                              letterSpacing: -0.1,
                             ),
                           ),
                         ),
-                        if (tool.offline) ...[
-                          const SizedBox(width: 6),
-                          Text(
-                            '离线',
-                            style: TextStyle(
-                              fontSize: 11,
-                              fontWeight: FontWeight.w500,
-                              color: t.ok,
-                            ),
-                          ),
+                        if (tool.badge != null) ...[
+                          const SizedBox(width: 5),
+                          _TagBadge(text: tool.badge!),
                         ],
-                        const SizedBox(width: 2),
-                        InkWell(
-                          onTap: () => ctrl.toggleFavoriteTool(tool.id),
-                          borderRadius: BorderRadius.circular(8),
-                          child: Padding(
-                            padding: const EdgeInsets.all(3),
-                            child: Icon(
-                              fav ? Icons.star_rounded : Icons.star_outline_rounded,
-                              size: 18,
-                              color: fav ? t.warn : t.muted.withValues(alpha: 0.55),
-                            ),
-                          ),
-                        ),
                       ],
                     ),
-                    const SizedBox(height: 5),
+                    const SizedBox(height: 2),
                     Text(
                       tool.subtitle,
-                      maxLines: 2,
+                      maxLines: 1,
                       overflow: TextOverflow.ellipsis,
-                      style: TextStyle(fontSize: 12.5, color: t.muted, height: 1.4),
+                      style: TextStyle(fontSize: 12, color: t.muted),
                     ),
-                    if (showModuleTag) ...[
-                      const Spacer(),
-                      Text(
-                        tool.categoryLabel,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w500, color: t.muted),
-                      ),
-                    ],
                   ],
                 ),
               ),
+              if (!isMobile)
+                InkWell(
+                  onTap: () => ctrl.toggleFavoriteTool(tool.id),
+                  borderRadius: BorderRadius.circular(8),
+                  child: Padding(
+                    padding: const EdgeInsets.all(2),
+                    child: Icon(
+                      fav ? Icons.star_rounded : Icons.star_outline_rounded,
+                      size: 16,
+                      color: fav ? t.warn : t.muted.withValues(alpha: 0.4),
+                    ),
+                  ),
+                ),
             ],
           ),
         );
       },
+    );
+  }
+}
+
+class _TagBadge extends StatelessWidget {
+  const _TagBadge({required this.text, this.outlined = false});
+
+  final String text;
+  final bool outlined;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = NetPulseTokens.of(context);
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
+      decoration: BoxDecoration(
+        color: t.accent,
+        borderRadius: BorderRadius.circular(999),
+        border: outlined ? Border.all(color: t.surface, width: 1.5) : null,
+      ),
+      child: Text(
+        text,
+        style: TextStyle(
+          fontSize: 10.5,
+          fontWeight: FontWeight.w700,
+          height: 1.15,
+          color: isDark ? const Color(0xFF041A2B) : Colors.white,
+        ),
+      ),
     );
   }
 }

@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../data/tool_registry.dart';
 import '../models/network_models.dart';
+import '../models/v2_models.dart';
 import '../state/app_controller.dart';
 import '../theme/app_tokens.dart';
 import '../utils/address_converter.dart';
@@ -143,6 +144,18 @@ class _CommandPaletteDialogState extends State<_CommandPaletteDialog> {
           onRun: () => closeAnd(() => c.openTool(ToolIds.ssl, initialInput: host)),
         ));
         smart.add(_CommandItem(
+          title: '在 API 调试台打开：$host',
+          subtitle: q,
+          icon: Icons.rocket_launch_outlined,
+          onRun: () => closeAnd(() => c.openApiDraft(ApiRequestItem(
+                id: 'draft_${DateTime.now().microsecondsSinceEpoch}',
+                name: host,
+                method: 'GET',
+                url: q.startsWith('http') ? q : 'https://$q',
+                bodyType: 'none',
+              ))),
+        ));
+        smart.add(_CommandItem(
           title: 'HTTP 耗时与重定向诊断',
           icon: Icons.speed_rounded,
           onRun: () => closeAnd(() => c.openTool(ToolIds.httpDiag, initialInput: q)),
@@ -159,7 +172,15 @@ class _CommandPaletteDialogState extends State<_CommandPaletteDialog> {
         ));
       case InputIntent.empty:
       case InputIntent.keyword:
-        break;
+        if (RegExp(r'^\d{10}$').hasMatch(q) || RegExp(r'^\d{13}$').hasMatch(q)) {
+          smart.add(_CommandItem(
+            title: '转换时间戳：$q',
+            subtitle: '在编码与加密工作台解析为本地时间与 UTC',
+            icon: Icons.schedule_rounded,
+            badge: '智能推荐',
+            onRun: () => closeAnd(() => c.openCodecTab('time', initialInput: q)),
+          ));
+        }
     }
 
     final navs = <_CommandItem>[
@@ -177,6 +198,15 @@ class _CommandPaletteDialogState extends State<_CommandPaletteDialog> {
           badge: tool.categoryLabel,
           keywords: tool.keywords.join(' '),
           onRun: () => closeAnd(() => c.openTool(tool.id)),
+        ),
+      for (final sub in kCodecSubItems)
+        _CommandItem(
+          title: '编码与加密 · ${sub.label}',
+          subtitle: sub.subtitle,
+          icon: sub.icon,
+          badge: '子功能',
+          keywords: sub.keywords.join(' '),
+          onRun: () => closeAnd(() => c.openCodecTab(sub.id)),
         ),
       _CommandItem(
         title: '切换浅色 / 深色主题',
@@ -231,7 +261,7 @@ class _CommandPaletteDialogState extends State<_CommandPaletteDialog> {
                       },
                       style: TextStyle(fontSize: 13, color: t.ink),
                       decoration: InputDecoration(
-                        hintText: '输入域名、IP/CIDR、MAC、端口或工具名...',
+                        hintText: '输入域名、IP、工具名或 md5 / uuid / aes / 正则...',
                         filled: false,
                         border: InputBorder.none,
                         enabledBorder: InputBorder.none,

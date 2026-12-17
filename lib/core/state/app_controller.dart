@@ -7,6 +7,8 @@ import '../models/batch2_models.dart';
 import '../models/batch3_models.dart';
 import '../models/network_models.dart';
 import '../models/site_check_models.dart';
+import '../models/v2_models.dart';
+import '../services/capture_proxy_service.dart';
 
 @immutable
 class PendingNavigation {
@@ -16,6 +18,9 @@ class PendingNavigation {
     this.probePort,
     this.routeQuery,
     this.toolInput,
+    this.codecTab,
+    this.apiDraft,
+    this.apiPreviewResponse,
   });
 
   final ProbeMode? probeMode;
@@ -23,6 +28,9 @@ class PendingNavigation {
   final int? probePort;
   final String? routeQuery;
   final String? toolInput;
+  final String? codecTab;
+  final ApiRequestItem? apiDraft;
+  final ApiResponseResult? apiPreviewResponse;
 }
 
 class AppController extends ChangeNotifier {
@@ -42,6 +50,11 @@ class AppController extends ChangeNotifier {
   static const _kIcpAuthHeader = 'np_icp_auth_header';
   static const _kV6ProbeUrl = 'np_v6_probe_url';
   static const _kScanConcurrency = 'np_scan_concurrency';
+  static const _kToolboxViewDesktop = 'np_tb_view_desktop';
+  static const _kToolboxViewMobile = 'np_tb_view_mobile';
+  static const _kApiCollection = 'np_api_collection';
+  static const _kApiHistory = 'np_api_history';
+  static const _kApiEnvVars = 'np_api_env_vars';
 
   SharedPreferences? _prefs;
 
@@ -52,12 +65,21 @@ class AppController extends ChangeNotifier {
   String? _activeToolId;
   String _selectedToolCategory = 'all';
   PendingNavigation? _pending;
+  ToolboxViewMode _toolboxViewDesktop = ToolboxViewMode.card;
+  ToolboxViewMode _toolboxViewMobile = ToolboxViewMode.grid;
+  List<ApiRequestItem> _apiCollection = List<ApiRequestItem>.from(kDefaultApiCollection);
+  List<ApiRequestItem> _apiHistory = [];
+  Map<String, String> _apiEnvVars = const {'baseUrl': 'https://api.example.com'};
+
+  final CaptureProxyService captureProxy = CaptureProxyService();
+  final List<CaptureEntry> _capturedEntries = [];
+  HarAnalysis? _harAnalysis;
 
   List<String> _favoriteTools = [
     ToolIds.siteCheck,
-    ToolIds.subnet,
     ToolIds.icp,
     ToolIds.dns,
+    ToolIds.apiDebug,
   ];
   Map<String, String> _deviceAliases = {};
   Set<String> _knownDeviceKeys = {};
@@ -102,6 +124,16 @@ class AppController extends ChangeNotifier {
   String? get activeToolId => _activeToolId;
   String get selectedToolCategory => _selectedToolCategory;
   PendingNavigation? get pending => _pending;
+  ToolboxViewMode get toolboxViewDesktop => _toolboxViewDesktop;
+  ToolboxViewMode get toolboxViewMobile => _toolboxViewMobile;
+  ToolboxViewMode toolboxViewFor({required bool isDesktop}) =>
+      isDesktop ? _toolboxViewDesktop : _toolboxViewMobile;
+  List<ApiRequestItem> get apiCollection => List.unmodifiable(_apiCollection);
+  List<ApiRequestItem> get apiHistory => List.unmodifiable(_apiHistory);
+  Map<String, String> get apiEnvVars => Map.unmodifiable(_apiEnvVars);
+  bool get captureRunning => captureProxy.isRunning;
+  List<CaptureEntry> get capturedEntries => List.unmodifiable(_capturedEntries);
+  HarAnalysis? get harAnalysis => _harAnalysis;
   List<String> get favoriteTools => List.unmodifiable(_favoriteTools);
   Map<String, String> get deviceAliases => Map.unmodifiable(_deviceAliases);
   Set<String> get knownDeviceKeys => Set.unmodifiable(_knownDeviceKeys);
@@ -217,6 +249,44 @@ class AppController extends ChangeNotifier {
     _icpAuthHeader = _prefs!.getString(_kIcpAuthHeader) ?? '';
     _v6ProbeUrl = _prefs!.getString(_kV6ProbeUrl) ?? 'https://6.ipw.cn';
     _scanConcurrency = (_prefs!.getInt(_kScanConcurrency) ?? 64).clamp(16, 256);
+
+    ToolboxViewMode parseView(String? raw, ToolboxViewMode fallback) {
+      return ToolboxViewMode.values.firstWhere((e) => e.name == raw, orElse: () => fallback);
+    }
+
+    _toolboxViewDesktop = parseView(_prefs!.getString(_kToolboxViewDesktop), ToolboxViewMode.card);
+    _toolboxViewMobile = parseView(_prefs!.getString(_kToolboxViewMobile), ToolboxViewMode.grid);
+
+    final apiColRaw = _prefs!.getString(_kApiCollection);
+    if (apiColRaw != null) {
+      try {
+        final list = jsonDecode(apiColRaw) as List<dynamic>;
+        _apiCollection = list
+            .whereType<Map<String, dynamic>>()
+            .map(ApiRequestItem.fromJson)
+            .toList();
+      } catch (_) {}
+    }
+
+    final apiHistRaw = _prefs!.getString(_kApiHistory);
+    if (apiHistRaw != null) {
+      try {
+        final list = jsonDecode(apiHistRaw) as List<dynamic>;
+        _apiHistory = list
+            .whereType<Map<String, dynamic>>()
+            .map(ApiRequestItem.fromJson)
+            .toList();
+      } catch (_) {}
+    }
+
+    final apiEnvRaw = _prefs!.getString(_kApiEnvVars);
+    if (apiEnvRaw != null) {
+      try {
+        final map = jsonDecode(apiEnvRaw) as Map<String, dynamic>;
+        _apiEnvVars = map.map((k, v) => MapEntry(k, v.toString()));
+      } catch (_) {}
+    }
+
     notifyListeners();
   }
 
@@ -267,6 +337,127 @@ class AppController extends ChangeNotifier {
       _pending = PendingNavigation(toolInput: initialInput.trim());
     }
     notifyListeners();
+  }
+
+  void openCodecTab(String tab, {String? initialInput}) {
+    _activeTab = MainTab.toolbox;
+    _activeToolId = ToolIds.codec;
+    _pending = PendingNavigation(
+      codecTab: tab,
+      toolInput: (initialInput != null && initialInput.trim().isNotEmpty)
+          ? initialInput.trim()
+          : null,
+    );
+    notifyListeners();
+  }
+
+  void openApiDraft(ApiRequestItem draft, {ApiResponseResult? previewResponse}) {
+    _activeTab = MainTab.toolbox;
+    _activeToolId = ToolIds.apiDebug;
+    _pending = PendingNavigation(apiDraft: draft, apiPreviewResponse: previewResponse);
+    notifyListeners();
+  }
+
+  void setToolboxView({required bool isDesktop, required ToolboxViewMode mode}) {
+    if (isDesktop) {
+      if (_toolboxViewDesktop == mode) return;
+      _toolboxViewDesktop = mode;
+      _prefs?.setString(_kToolboxViewDesktop, mode.name);
+    } else {
+      if (_toolboxViewMobile == mode) return;
+      _toolboxViewMobile = mode;
+      _prefs?.setString(_kToolboxViewMobile, mode.name);
+    }
+    notifyListeners();
+  }
+
+  void saveApiRequest(ApiRequestItem item) {
+    final copy = List<ApiRequestItem>.from(_apiCollection);
+    final idx = copy.indexWhere((e) => e.id == item.id);
+    if (idx >= 0) {
+      copy[idx] = item.copyWith(updatedAt: DateTime.now());
+    } else {
+      copy.insert(0, item.copyWith(updatedAt: DateTime.now()));
+    }
+    _apiCollection = copy;
+    _prefs?.setString(_kApiCollection, jsonEncode(_apiCollection.map((e) => e.toJson()).toList()));
+    notifyListeners();
+  }
+
+  void deleteApiRequest(String id) {
+    _apiCollection = _apiCollection.where((e) => e.id != id).toList();
+    _prefs?.setString(_kApiCollection, jsonEncode(_apiCollection.map((e) => e.toJson()).toList()));
+    notifyListeners();
+  }
+
+  void addApiHistory(ApiRequestItem item) {
+    final entry = item.copyWith(
+      id: 'hist_${DateTime.now().microsecondsSinceEpoch}',
+      updatedAt: DateTime.now(),
+    );
+    _apiHistory = [entry, ..._apiHistory].take(30).toList();
+    _prefs?.setString(_kApiHistory, jsonEncode(_apiHistory.map((e) => e.toJson()).toList()));
+    notifyListeners();
+  }
+
+  void saveApiEnvVars(Map<String, String> vars) {
+    _apiEnvVars = Map<String, String>.from(vars);
+    _prefs?.setString(_kApiEnvVars, jsonEncode(_apiEnvVars));
+    notifyListeners();
+  }
+
+  Future<String?> startCaptureProxy({int port = 8888, bool allowLan = false}) async {
+    final err = await captureProxy.start(
+      port: port,
+      allowLan: allowLan,
+      onEntry: (entry, {bool update = false}) {
+        if (update) {
+          final idx = _capturedEntries.indexWhere((e) => e.id == entry.id);
+          if (idx >= 0) {
+            _capturedEntries[idx] = entry;
+          } else {
+            _capturedEntries.insert(0, entry);
+          }
+        } else {
+          _capturedEntries.insert(0, entry);
+          if (_capturedEntries.length > 300) {
+            _capturedEntries.removeRange(300, _capturedEntries.length);
+          }
+        }
+        notifyListeners();
+      },
+    );
+    notifyListeners();
+    return err;
+  }
+
+  Future<void> stopCaptureProxy() async {
+    await captureProxy.stop();
+    notifyListeners();
+  }
+
+  void clearCapturedEntries() {
+    _capturedEntries.clear();
+    notifyListeners();
+  }
+
+  void setHarAnalysis(HarAnalysis? analysis) {
+    _harAnalysis = analysis;
+    notifyListeners();
+  }
+
+  /// Inserts sample entries for UI preview / tests only.
+  void seedCapturedEntriesForPreview(List<CaptureEntry> entries) {
+    _capturedEntries
+      ..clear()
+      ..addAll(entries);
+    notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    captureProxy.stop();
+    super.dispose();
   }
 
   void setToolCategory(String category) {
@@ -504,21 +695,27 @@ class AppController extends ChangeNotifier {
 
   String exportConfigJson({bool includeSecrets = false}) {
     final map = <String, dynamic>{
-      'version': 1,
+      'version': 2,
       'theme': _themeMode.name,
       'offlineMode': _offlineMode,
       'privacyMode': _privacyMode,
+      'toolboxViewDesktop': _toolboxViewDesktop.name,
+      'toolboxViewMobile': _toolboxViewMobile.name,
       'favoriteTools': _favoriteTools,
       'deviceAliases': _deviceAliases,
       'wolDevices': _wolDevices.map((e) => e.toJson()).toList(),
       'batchGroups': _batchGroups.map((e) => e.toJson()).toList(),
       'monitorTargets': _monitorTargets.map((e) => e.toJson()).toList(),
       'siteCheckTargets': _siteCheckTargets.map((e) => e.toJson()).toList(),
+      'apiCollection': _apiCollection
+          .map((e) => (includeSecrets ? e : e.redacted()).toJson())
+          .toList(),
       'v6ProbeUrl': _v6ProbeUrl,
       'scanConcurrency': _scanConcurrency,
       'icpApiUrl': _icpApiUrl,
       if (includeSecrets) 'icpApiKey': _icpApiKey,
       if (includeSecrets) 'icpAuthHeader': _icpAuthHeader,
+      if (includeSecrets) 'apiEnvVars': _apiEnvVars,
     };
     return const JsonEncoder.withIndent('  ').convert(map);
   }
@@ -595,6 +792,32 @@ class AppController extends ChangeNotifier {
       if (map['icpAuthHeader'] is String) {
         _icpAuthHeader = map['icpAuthHeader'] as String;
         _prefs?.setString(_kIcpAuthHeader, _icpAuthHeader);
+      }
+      if (map['toolboxViewDesktop'] is String) {
+        _toolboxViewDesktop = ToolboxViewMode.values.firstWhere(
+          (e) => e.name == map['toolboxViewDesktop'],
+          orElse: () => _toolboxViewDesktop,
+        );
+        _prefs?.setString(_kToolboxViewDesktop, _toolboxViewDesktop.name);
+      }
+      if (map['toolboxViewMobile'] is String) {
+        _toolboxViewMobile = ToolboxViewMode.values.firstWhere(
+          (e) => e.name == map['toolboxViewMobile'],
+          orElse: () => _toolboxViewMobile,
+        );
+        _prefs?.setString(_kToolboxViewMobile, _toolboxViewMobile.name);
+      }
+      if (map['apiCollection'] is List) {
+        _apiCollection = (map['apiCollection'] as List)
+            .whereType<Map<String, dynamic>>()
+            .map(ApiRequestItem.fromJson)
+            .toList();
+        _prefs?.setString(_kApiCollection, jsonEncode(_apiCollection.map((e) => e.toJson()).toList()));
+      }
+      if (map['apiEnvVars'] is Map) {
+        _apiEnvVars = (map['apiEnvVars'] as Map)
+            .map((k, v) => MapEntry(k.toString(), v.toString()));
+        _prefs?.setString(_kApiEnvVars, jsonEncode(_apiEnvVars));
       }
       notifyListeners();
       return null;

@@ -4,6 +4,7 @@ import '../../core/data/tool_registry.dart';
 import '../../core/models/network_models.dart';
 import '../../core/state/app_controller.dart';
 import '../../core/theme/app_tokens.dart';
+import '../../core/utils/app_info.dart';
 import '../../core/utils/formatters.dart';
 import '../../core/utils/platform_info.dart';
 import '../../core/widgets/command_palette.dart';
@@ -203,7 +204,7 @@ class _DesktopSidebar extends StatelessWidget {
                         letterSpacing: -0.3,
                       ),
                     ),
-                    Text('网络诊断与工具', style: TextStyle(fontSize: 11.5, color: t.muted)),
+                    Text('网络诊断与开发工具', style: TextStyle(fontSize: 11.5, color: t.muted)),
                   ],
                 ),
               ],
@@ -268,7 +269,7 @@ class _DesktopSidebar extends StatelessWidget {
                 mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
                   Text(PlatformInfo.label, style: TextStyle(fontSize: 11.5, color: t.muted)),
-                  Text('v1.0', style: monoText(context, size: 11.5, color: t.muted)),
+                  Text(kAppShortVersion, style: monoText(context, size: 11.5, color: t.muted)),
                 ],
               ),
             ),

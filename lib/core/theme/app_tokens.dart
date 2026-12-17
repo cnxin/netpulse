@@ -215,7 +215,15 @@ class NetPulseTokens extends ThemeExtension<NetPulseTokens> {
 
 const TextStyle kMonoStyle = TextStyle(
   fontFamily: 'monospace',
-  fontFamilyFallback: ['SF Mono', 'Menlo', 'Consolas', 'Courier New'],
+  fontFamilyFallback: [
+    'SF Mono',
+    'Menlo',
+    'Consolas',
+    'Courier New',
+    'PingFang SC',
+    'Microsoft YaHei UI',
+    'Noto Sans CJK SC',
+  ],
   fontFeatures: [FontFeature.tabularFigures()],
 );
 

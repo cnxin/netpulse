@@ -81,7 +81,7 @@ class IcpService {
       final uri = Uri.parse(resolvedUrl);
       final headers = <String, String>{
         'Accept': 'application/json',
-        'User-Agent': 'NetPulse/1.0',
+        'User-Agent': 'NetPulse/2.0',
         if (!usingDefault && authHeader.trim().isNotEmpty) 'Authorization': authHeader.trim(),
       };
       final res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 10));

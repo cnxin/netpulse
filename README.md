@@ -1,6 +1,13 @@
-# NetPulse
+<p align="center">
+  <img src="assets/icon/netpulse_icon.png" width="84" height="84" alt="NetPulse Logo" />
+</p>
 
-跨平台现代网络诊断与运维工具箱，基于 **Flutter** 构建，面向 **Android、Windows、iOS、macOS**，同步支持 **浅色极简** 与 **深色监控** 双主题，内置 **20 个实用工具**（按 5 大功能模块组织）。
+<h1 align="center">NetPulse v2.0.0</h1>
+
+<p align="center">
+  跨平台现代网络诊断与开发工具箱，基于 <strong>Flutter</strong> 构建。<br />
+  面向 <strong>Android · Windows · iOS · macOS</strong>，同步支持 <strong>浅色极简</strong> 与 <strong>深色监控</strong> 双主题，内置 <strong>5 大模块 · 23 个实用工具</strong>。
+</p>
 
 ## 下载与安装（免登录）
 
@@ -15,43 +22,75 @@
 
 > 完整产品设计、四端平台权限矩阵与分批路线图见 [docs/design-plan.md](docs/design-plan.md)。
 
-## 核心定位与设计风格
+## 界面预览
 
-- **极简浅色 + 专业深色**：融合清爽留白、柔和氛围渐变与高对比胶囊操作，同时提供适合长时间挂机监控的深海青绿深色主题。
-- **跨平台优雅降级**：默认免 root / 免管理员运行；在 Windows / macOS 上提供完整底层网络能力，在 Android 11+ 与 iOS 上基于系统合法 API 最大化实现并对受限字段给出清晰降级提示。
-- **5 主入口 + 快捷命令**：`概览` · `局域网` · `诊断` · `本机与路由` · `工具箱`（支持分类筛选与收藏置顶），配合 `Ctrl/⌘ + K` 智能意图命令面板与一键隐私脱敏。
+> 以下截图均由 NetPulse Flutter 实际界面渲染（IP、抓包与响应内容为演示样例数据）。
 
-## 分批路线图
+### 桌面端
 
-### Batch 1 — 核心全能闭环（已完成 ✅）
-- **概览与本机**：网卡与 IPv4/IPv6（区分 GUA / ULA / Link-Local）、公网出口（支持纯离线模式）、IPv6 四步分级诊断、一键综合网络体检
-- **局域网**：网段设备扫描（ARP/NDP + 并发探测 + 离线 OUI 厂商识别 + Android/iOS 降级）、设备备注、设备详情与并发 TCP 端口扫描、WOL 远程唤醒
-- **连通诊断**：Ping (ICMP) 与 TCPing (TCP) 实时探测（KPI 卡、延迟曲线、阈值线、丢包标记、智能粘贴、原始日志）
-- **本机与路由**：IPv4/IPv6 路由表（噪声折叠、Flags 中文释义、「去哪儿走」命中查询）、桌面端本机监听端口与进程查看
-- **工具箱（离线）**：IPv4/IPv6 子网掩码计算器（反掩码、32 位二进制条、VLSM 拆分、CIDR 聚合、IPv6 展开压缩）、IP/MAC 格式换算、端口/HTTP 状态码/私网段速查
-- **工具箱（联网）**：ICP 备案查询（默认免 Key 公开接口一键查询 + 网页直达 + 可选自定义 API，批量与导出）、DNS 多源并发对比（含 DoH）、SSL/TLS 证书检测（支持指定 IP + SNI）、WHOIS/RDAP 查询、HTTP/HTTPS 耗时瀑布与重定向链、IP 归属地与 ASN 查询
+| 工具箱 · 紧凑卡片视图（浅色） | 编码与加密 · 10 合一工作台（深色） |
+| :---: | :---: |
+| <img src="docs/screenshots/desktop_toolbox_light.png" alt="桌面端工具箱浅色模式" width="100%" /> | <img src="docs/screenshots/desktop_codec_dark.png" alt="编码与加密工作台深色模式" width="100%" /> |
 
-### Batch 2 — 专业进阶（已完成 ✅）
-- **诊断增强**：Traceroute / MTR 实时路由追踪（逐跳 IP / 归属地 / ASN / 丢包 / 延迟条）、Ping / TCPing 多目标同图对比、批量 Ping / TCPing 拨测（分组保存 + 排序 + CSV 导出）
-- **本机与路由增强**：路由快照 Diff 对比、ARP / NDP 缓存查看与 DNS 刷新命令提示、Hosts 与系统代理只读查看、实时网速与流量曲线
-- **工具箱新增 4 项**：独立端口扫描（单机多端口 + 整网段端口发现）、代理连通性测试（HTTP / SOCKS5 含认证与出口 IP）、mDNS / SSDP 局域网服务发现、带宽 / 传输时间 / MTU 计算
+| API 调试台 · 双栏请求/响应（深色） | 抓包与流量分析 · HTTP 代理与隧道（深色） |
+| :---: | :---: |
+| <img src="docs/screenshots/desktop_api_dark.png" alt="API 调试台深色模式" width="100%" /> | <img src="docs/screenshots/desktop_capture_dark.png" alt="抓包与流量分析深色模式" width="100%" /> |
 
-### Batch 3 — 进阶扩展（已完成 ✅）
-- **工具箱新增 6 项（现共 20 个工具，按 5 大模块分类）**：
-  - **站点 / AI 连通性测试**：内置 ChatGPT、Gemini、Grok、Claude、OpenAI API、Google、YouTube、GitHub、X、Cloudflare、百度、哔哩哔哩等 12 个预设，支持自定义增删改与当前网络 / HTTP / SOCKS5 代理模式，并发检测并如实区分可达、受限/需验证与不可达
-  - **网络测速 / 局域网双端互测**：无广告公网 HTTP 测速（默认 Cloudflare，支持自定义 / LibreSpeed 兼容节点）+ 两台 NetPulse 设备的局域网 TCP 吞吐服务端/客户端互测
-  - **Socket 调试助手**：TCP / UDP / WebSocket 收发客户端，支持 UTF-8 与 Hex 报文模式及 `\r\n` 追加
-  - **定时掉线监控**：周期性 Ping / TCPing 巡检、可用率统计、24 格状态条与状态变更告警日志（会话打开期间运行）
-  - **网络编解码工具**：URL 编解码与 Query 拆解、RFC 3492 Punycode 中文域名互转、Base64 / Base64URL、纯本地 JWT 解析（含过期提示，不校验签名）
-  - **Wi-Fi 信号与链路**：桌面端（Windows / macOS / Linux）查看 SSID、信道、协议模式、协商速率与定时信号趋势；移动端优雅降级
-- **安全与迁移增强**：ARP 缓存页内置 **ARP 冲突 / 多 IP 共用 MAC / 网关 MAC 基线变更** 检测；设置页 JSON 导出支持勾选是否包含 ICP API 密钥，覆盖设备备注、收藏、WOL、批量分组与监控目标。
+| 正则表达式测试器 · 实时高亮与替换（浅色） |
+| :---: |
+| <img src="docs/screenshots/desktop_regex_light.png" alt="正则测试器浅色模式" width="88%" /> |
 
-> **暂缓的可选原生扩展**：为保持纯 Dart、零提权及四端 CI 稳定，桌面端系统托盘常驻、授权写入 Hosts / 静态路由、以及完整 iPerf3 协议/Android 原生周边 Wi-Fi 信道扫描暂保留为后续可选增强项。
+### 移动端（支持宫格 / 列表 / 卡片一键切换）
+
+| 4 列紧凑宫格（默认） | 紧凑分组列表 |
+| :---: | :---: |
+| <img src="docs/screenshots/mobile_toolbox_grid.png" alt="移动端工具箱宫格视图" width="290" /> | <img src="docs/screenshots/mobile_toolbox_list.png" alt="移动端工具箱列表视图" width="290" /> |
+
+## 核心特性与设计风格
+
+- **极简浅色 + 专业深色**：融合清爽留白与高对比胶囊操作，同时提供适合长时间挂机监控的深海青绿深色主题。
+- **工具箱三视图切换**：手机端默认 **4 列紧凑宫格**、桌面端默认 **4 列紧凑卡片**，右上角可随时切换 **宫格 / 列表 / 卡片** 并分别记住偏好。
+- **5 主入口 + 智能命令面板**：`概览` · `局域网` · `诊断` · `本机与路由` · `工具箱`，配合 `Ctrl / ⌘ + K` 智能意图命令面板（输入域名、IP、CIDR、MAC、时间戳或 `md5` / `aes` / `uuid` / `正则` 等关键词直达）与一键隐私脱敏。
+- **跨平台优雅降级**：默认免 root / 免管理员运行；在 Windows / macOS 上提供完整底层网络能力，在 Android 11+ 与 iOS 上基于系统合法 API 最大化实现并对受限字段给出清晰提示。
+
+## 工具箱全览（5 大模块 · 23 个工具）
+
+| 模块 | 包含工具 |
+| :--- | :--- |
+| **连通与测速 (5)** | 站点 / AI 连通性测试（内置 Google/YouTube/Gemini/ChatGPT/Grok 等 12 预设，支持自定义与代理）、网络测速 / 局域网双端互测、定时掉线监控、代理连通测试（HTTP/SOCKS5）、HTTP 耗时诊断 |
+| **局域网与无线 (4)** | 独立端口扫描、mDNS / SSDP 服务发现、WOL 网络唤醒、Wi-Fi 信号与链路（桌面端） |
+| **域名与站长 (5)** | ICP 备案查询（免 Key 一键查）、DNS 多源并发对比（含 DoH）、SSL / TLS 证书检测、WHOIS / RDAP、IP 归属地与 ASN |
+| **开发与抓包 (5)** | **API 调试台（新）**、**抓包与流量分析（新）**、**正则测试器（新）**、Socket 调试助手（TCP/UDP/WS）、端口与协议速查 |
+| **计算与加密 (4)** | **编码与加密（升级 · 10 合一）**、子网掩码计算（IPv4/IPv6 CIDR/VLSM/聚合）、IP / MAC 换算（含离线 OUI）、带宽与 MTU 计算 |
+
+## 版本更新记录
+
+### v2.0.0 — 开发者工作台与抓包升级（当前版本 ✅）
+- **工具箱 UI 重构**：支持 **宫格 / 列表 / 卡片** 三种视图切换（移动端默认 4 列紧凑宫格，桌面端默认 4 列紧凑卡片），两端偏好独立持久化；重排为 5 大模块 23 个工具。
+- **编码与加密 10 合一工作台**（纯离线）：整合 **哈希 / HMAC**（MD5、SHA-1/224/256/384/512）、**AES 加解密**（AES-256-GCM / AES-128-GCM / AES-256-CBC，支持随机安全 IV）、**时间戳转换**（10 位秒 / 13 位毫秒 / 日期与相对时间）、**UUID v4 / 随机密码生成**、**Base64 / Base64URL**、**URL 编解码与 Query 拆解**、**Unicode 万国码**、**HTML 实体转义**、**进制转换**（2/8/10/16/36/62 任意大整数）与 **JWT / Punycode**；支持 `⌘K / Ctrl+K` 搜索关键词直达对应子页签。
+- **API 调试台**（参考 [Hoppscotch](https://github.com/hoppscotch/hoppscotch)）：支持左右/上下双栏布局切换、可折叠集合与历史记录（本地持久化）、`{{变量名}}` 环境变量、Params / Body（含 JSON 格式化）/ Headers / Auth（Bearer / API Key / Basic）、cURL 一键导出，以及从抓包记录一键「重放 ↗」。
+- **抓包与流量分析（零 root / 零证书一期）**：
+  - **本地 HTTP 代理抓包**：默认仅监听 `127.0.0.1:8888`（可选开启局域网接入 `0.0.0.0` 供同网手机 Wi-Fi 代理调试），完整记录明文 HTTP 请求/响应并支持导出 HAR 1.2；HTTPS 透传 `CONNECT` 隧道并统计域名、耗时与上下行字节。
+  - **HAR 流量分析**：支持导入 Chrome DevTools / Charles / Reqable 导出的 `.har` 文件或粘贴 JSON（也可直接分析当前代理记录），统计总请求数、总流量、平均耗时、状态码分布与按域名流量占比。
+  - **活跃连接**：桌面端（macOS / Windows / Linux）通过 `lsof` / `netstat` 查看当前活跃 TCP/UDP 连接与进程；移动端优雅降级。
+- **正则表达式测试器**：实时三色高亮匹配、`g / i / m / s` 标志切换、捕获组明细、替换预览（支持 `$1` / `$2` / `$&`）与 8 个常用网络/开发模板。
+- **安全与体验**：配置导出升级为 `version: 2`，默认脱敏 API 集合中的鉴权字段与环境变量（仅勾选包含密钥时导出）；修复按钮与等宽输入框的中文字体回退。
+
+<details>
+<summary>查看 v1.0 历史批次（Batch 1 – Batch 3）</summary>
+
+- **Batch 1 — 核心全能闭环**：概览与 IPv6 四步分级诊断、一键体检、局域网扫描（ARP/NDP + 离线 OUI）、Ping / TCPing 实时探测、路由表与命中查询、监听端口、掩码计算、ICP/DNS/SSL/WHOIS/HTTP/IP 归属地。
+- **Batch 2 — 专业进阶**：Traceroute / MTR 实时路由追踪、多目标对比、批量拨测分组与 CSV 导出、路由 Diff、ARP / NDP 缓存、Hosts 与系统代理只读查看、实时流量曲线、端口扫描、代理测试、mDNS / SSDP、带宽与 MTU。
+- **Batch 3 — 进阶扩展**：站点 / AI 连通性测试、无广告公网测速与局域网 TCP 双端互测、Socket 调试、定时掉线监控、初版编解码、桌面端 Wi-Fi 信号、ARP 异常检测、配置导入导出、CI 自动发布与全平台新图标。
+
+</details>
+
+> **后续可选增强**：可选本地自签 CA 解密 HTTPS 明文（需用户手动安装信任）、移动端 VPN 扩展全局抓包、桌面端系统托盘常驻、授权写入 Hosts / 静态路由等暂保留为后续可选方向，以维持当前版本纯 Dart、免 root 与四端 CI 稳定。
 
 ## 快速开始
 
 ### 1. 环境要求
-- Flutter `stable`（本仓库基于 Flutter 3.50+ / Dart 3.14+ 初始化）
+- Flutter `stable`（本仓库基于 Flutter 3.50+ / Dart 3.14+ 构建）
 - 如在国内网络环境，建议配置官方镜像：
 
 ```bash
@@ -83,7 +122,8 @@ flutter build macos --release
 flutter build ios --release --no-codesign
 ```
 
-> **macOS 沙盒说明**：由于直接调用系统 `/sbin/ping`、`/usr/sbin/arp`、`/sbin/route`、`/usr/sbin/netstat`、`/usr/sbin/lsof`，`macos/Runner/*.entitlements` 默认关闭了 `com.apple.security.app-sandbox`（适用于直接分发）。若后续计划上架 Mac App Store，需开启沙盒并将子进程调用替换为对应的原生 API。
+## 平台与合规说明
 
-> **ICP 备案查询说明**：本应用不内置任何绕过工信部官网验证码的逻辑。默认使用 [UApiPro (uapis.cn)](https://uapis.cn/) 正式 OpenAPI 文档提供的免 Key 公开接口实现一键按域名查询，并在页面内提供工信部官网、站长之家、BeianX、爱站备案一键直达链接；如需更高稳定性或按主体/备案号查询，也可在「设置 → ICP 备案查询 API（可选）」中覆盖为自己的合法第三方或自建接口（凭证仅存本机）。
-
+- **macOS 沙盒说明**：由于直接调用系统 `/sbin/ping`、`/usr/sbin/arp`、`/sbin/route`、`/usr/sbin/netstat`、`/usr/sbin/lsof`，`macos/Runner/*.entitlements` 默认关闭了 `com.apple.security.app-sandbox`（适用于直接分发）。
+- **抓包代理边界**：一期为纯 Dart 零证书模式，不解密 TLS/HTTPS 明文流量；开启「允许局域网接入」时请仅在可信 Wi-Fi 网络下使用，使用完毕后及时停止代理。
+- **ICP 备案查询说明**：本应用不内置任何绕过工信部官网验证码的逻辑。默认使用 [UApiPro (uapis.cn)](https://uapis.cn/) 正式 OpenAPI 文档提供的免 Key 公开接口实现一键按域名查询，并在页面内提供工信部官网、站长之家、BeianX、爱站备案一键直达链接；也可在「设置 → ICP 备案查询 API（可选）」中覆盖为自己的合法第三方或自建接口（凭证仅存本机）。

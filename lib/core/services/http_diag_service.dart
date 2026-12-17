@@ -106,7 +106,7 @@ class HttpDiagService {
           : (uri.hasPort ? '${uri.host}:$port' : uri.host);
       final req = '$method $path HTTP/1.1\r\n'
           'Host: $hostHeader\r\n'
-          'User-Agent: NetPulse/1.0\r\n'
+          'User-Agent: NetPulse/2.0\r\n'
           'Accept: */*\r\n'
           'Accept-Encoding: identity\r\n'
           'Connection: close\r\n\r\n';

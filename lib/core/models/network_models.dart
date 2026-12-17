@@ -617,6 +617,8 @@ class IpGeoResult {
   }
 }
 
+enum ToolboxViewMode { grid, list, card }
+
 /// Top-level route tabs and toolbox sub-tool IDs.
 enum MainTab { overview, lan, probe, routes, toolbox, settings }
 
@@ -641,4 +643,7 @@ class ToolIds {
   static const codec = 'codec';
   static const wifiInfo = 'wifi_info';
   static const siteCheck = 'site_check';
+  static const apiDebug = 'api_debug';
+  static const capture = 'capture';
+  static const regex = 'regex';
 }

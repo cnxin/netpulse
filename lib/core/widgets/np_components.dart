@@ -228,6 +228,10 @@ class NpCtaButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final t = NetPulseTokens.of(context);
+    final labelStyle = (Theme.of(context).textTheme.labelLarge ?? const TextStyle()).copyWith(
+      fontSize: 13,
+      fontWeight: FontWeight.w600,
+    );
     return SizedBox(
       height: height,
       child: FilledButton(
@@ -240,7 +244,7 @@ class NpCtaButton extends StatelessWidget {
           shape: const StadiumBorder(),
           padding: const EdgeInsets.symmetric(horizontal: 18),
           elevation: 0,
-          textStyle: const TextStyle(fontSize: 13, fontWeight: FontWeight.w600),
+          textStyle: labelStyle,
         ),
         child: Row(
           mainAxisSize: MainAxisSize.min,
@@ -285,6 +289,10 @@ class NpGhostButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final t = NetPulseTokens.of(context);
+    final labelStyle = (Theme.of(context).textTheme.labelLarge ?? const TextStyle()).copyWith(
+      fontSize: 12,
+      fontWeight: FontWeight.w500,
+    );
     return SizedBox(
       height: height,
       child: OutlinedButton(
@@ -297,7 +305,7 @@ class NpGhostButton extends StatelessWidget {
               ? const StadiumBorder()
               : RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
           padding: const EdgeInsets.symmetric(horizontal: 12),
-          textStyle: const TextStyle(fontSize: 12, fontWeight: FontWeight.w500),
+          textStyle: labelStyle,
         ),
         child: Row(
           mainAxisSize: MainAxisSize.min,

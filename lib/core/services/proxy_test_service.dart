@@ -177,7 +177,7 @@ class ProxyTestService {
     final sw = Stopwatch()..start();
     try {
       final req = await client.getUrl(uri).timeout(timeout);
-      req.headers.set(HttpHeaders.userAgentHeader, 'NetPulse/1.0');
+      req.headers.set(HttpHeaders.userAgentHeader, 'NetPulse/2.0');
       final res = await req.close().timeout(timeout);
       final body = await res.transform(utf8.decoder).join().timeout(timeout);
       sw.stop();
@@ -282,7 +282,7 @@ class ProxyTestService {
       final sw = Stopwatch()..start();
       final path = (uri.path.isEmpty ? '/' : uri.path) + (uri.hasQuery ? '?${uri.query}' : '');
       final reqBytes = Uint8List.fromList(utf8.encode(
-        'GET $path HTTP/1.1\r\nHost: ${uri.host}\r\nUser-Agent: NetPulse/1.0\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n',
+        'GET $path HTTP/1.1\r\nHost: ${uri.host}\r\nUser-Agent: NetPulse/2.0\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n',
       ));
 
       final resp = <int>[...buf];

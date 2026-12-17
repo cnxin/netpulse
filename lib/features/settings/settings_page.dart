@@ -2,6 +2,7 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../core/state/app_controller.dart';
 import '../../core/theme/app_tokens.dart';
+import '../../core/utils/app_info.dart';
 import '../../core/utils/formatters.dart';
 import '../../core/widgets/np_components.dart';
 
@@ -98,6 +99,7 @@ class _SettingsPageState extends State<SettingsPage> {
             const NpPageHeader(
               title: '设置',
               subtitle: '管理外观主题、隐私脱敏、探测参数、ICP 备案 API 与配置备份',
+              trailing: NpPill('v$kAppVersion', mono: true),
             ),
             const SizedBox(height: 24),
 
@@ -297,7 +299,7 @@ class _SettingsPageState extends State<SettingsPage> {
                         onChanged: (v) => setState(() => _includeSecretsExport = v ?? false),
                       ),
                       Expanded(
-                        child: Text('导出时包含 ICP API 密钥与 Authorization 请求头（请妥善保管）', style: TextStyle(fontSize: 12, color: t.ink2)),
+                        child: Text('导出时包含 ICP API 密钥、Authorization 与 API 环境变量（请妥善保管）', style: TextStyle(fontSize: 12, color: t.ink2)),
                       ),
                     ],
                   ),

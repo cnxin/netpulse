@@ -8,6 +8,7 @@ class ToolModule {
   const ToolModule({
     required this.id,
     required this.title,
+    required this.shortTitle,
     required this.subtitle,
     required this.icon,
     required this.tone,
@@ -15,6 +16,7 @@ class ToolModule {
 
   final String id;
   final String title;
+  final String shortTitle;
   final String subtitle;
   final IconData icon;
   final NpTone tone;
@@ -24,14 +26,15 @@ class ToolModuleIds {
   static const perf = 'perf';
   static const lan = 'lan';
   static const domain = 'domain';
-  static const calc = 'calc';
   static const dev = 'dev';
+  static const calc = 'calc';
 }
 
 const List<ToolModule> kToolModules = [
   ToolModule(
     id: ToolModuleIds.perf,
     title: '连通与测速',
+    shortTitle: '连通测速',
     subtitle: 'AI/常用站点连通测试、公网与局域网测速、代理验证与持续巡检',
     icon: Icons.speed_rounded,
     tone: NpTone.ok,
@@ -39,6 +42,7 @@ const List<ToolModule> kToolModules = [
   ToolModule(
     id: ToolModuleIds.lan,
     title: '局域网与无线',
+    shortTitle: '局域网',
     subtitle: '端口扫描、局域网服务发现、远程唤醒与 Wi-Fi 链路信号',
     icon: Icons.hub_outlined,
     tone: NpTone.accent,
@@ -46,23 +50,26 @@ const List<ToolModule> kToolModules = [
   ToolModule(
     id: ToolModuleIds.domain,
     title: '域名与站长',
+    shortTitle: '域名站长',
     subtitle: '备案查询、DNS 对比、SSL 证书、WHOIS 与 IP 归属地',
     icon: Icons.public_rounded,
     tone: NpTone.violet,
   ),
   ToolModule(
-    id: ToolModuleIds.calc,
-    title: '地址与计算',
-    subtitle: '纯离线子网掩码、IP/MAC 格式换算与带宽 MTU 计算',
-    icon: Icons.calculate_outlined,
-    tone: NpTone.warn,
-  ),
-  ToolModule(
     id: ToolModuleIds.dev,
-    title: '开发与调试',
-    subtitle: 'Socket 报文收发、常用网络编解码与端口协议速查字典',
+    title: '开发与抓包',
+    shortTitle: '开发抓包',
+    subtitle: 'API 调试台、HTTP 代理抓包与 HAR 分析、正则测试与 Socket 调试',
     icon: Icons.terminal_rounded,
     tone: NpTone.accent,
+  ),
+  ToolModule(
+    id: ToolModuleIds.calc,
+    title: '计算与加密',
+    shortTitle: '计算加密',
+    subtitle: '纯离线编码与加解密、子网掩码、IP/MAC 换算与带宽 MTU 计算',
+    icon: Icons.calculate_outlined,
+    tone: NpTone.warn,
   ),
 ];
 
@@ -71,16 +78,19 @@ class ToolMeta {
   const ToolMeta({
     required this.id,
     required this.title,
+    required this.shortTitle,
     required this.subtitle,
     required this.category,
     required this.icon,
     required this.tone,
     required this.offline,
+    this.badge,
     this.keywords = const [],
   });
 
   final String id;
   final String title;
+  final String shortTitle;
   final String subtitle;
 
   /// One of [ToolModuleIds].
@@ -88,18 +98,110 @@ class ToolMeta {
   final IconData icon;
   final NpTone tone;
   final bool offline;
+  final String? badge;
   final List<String> keywords;
 
   String get categoryLabel => findToolModule(category)?.title ?? '工具';
 }
 
-/// Ordered by functional module ([kToolModules]).
+@immutable
+class CodecSubItem {
+  const CodecSubItem({
+    required this.id,
+    required this.label,
+    required this.subtitle,
+    required this.icon,
+    required this.keywords,
+  });
+
+  final String id;
+  final String label;
+  final String subtitle;
+  final IconData icon;
+  final List<String> keywords;
+}
+
+const List<CodecSubItem> kCodecSubItems = [
+  CodecSubItem(
+    id: 'hash',
+    label: '哈希 / HMAC',
+    subtitle: 'MD5、SHA-1/224/256/384/512 与 HMAC 签名',
+    icon: Icons.fingerprint_rounded,
+    keywords: ['hash', 'md5', 'sha1', 'sha224', 'sha256', 'sha384', 'sha512', 'hmac', '哈希', '摘要'],
+  ),
+  CodecSubItem(
+    id: 'aes',
+    label: 'AES 加解密',
+    subtitle: 'AES-256-GCM / AES-128-GCM / AES-256-CBC',
+    icon: Icons.enhanced_encryption_outlined,
+    keywords: ['aes', 'gcm', 'cbc', 'encrypt', 'decrypt', '加密', '解密', '对称'],
+  ),
+  CodecSubItem(
+    id: 'time',
+    label: '时间戳转换',
+    subtitle: 'Unix 10 位秒 / 13 位毫秒与日期互转',
+    icon: Icons.schedule_rounded,
+    keywords: ['time', 'timestamp', 'unixtime', 'date', 'epoch', '时间', '时间戳', '日期'],
+  ),
+  CodecSubItem(
+    id: 'uuid',
+    label: 'UUID / 随机',
+    subtitle: '批量生成 UUID v4 / GUID 与随机安全密钥',
+    icon: Icons.casino_outlined,
+    keywords: ['uuid', 'guid', 'random', 'password', 'token', '随机', '唯一值', '密码'],
+  ),
+  CodecSubItem(
+    id: 'base64',
+    label: 'Base64',
+    subtitle: '标准 Base64 / Base64URL 编解码',
+    icon: Icons.data_object_rounded,
+    keywords: ['base64', 'b64', 'base64url', '编码', '解码'],
+  ),
+  CodecSubItem(
+    id: 'url',
+    label: 'URL 编解码',
+    subtitle: 'encodeComponent / decodeComponent 与 Query 拆解',
+    icon: Icons.link_rounded,
+    keywords: ['url', 'uri', 'urlencode', 'urldecode', 'query', '链接', '编解码'],
+  ),
+  CodecSubItem(
+    id: 'unicode',
+    label: 'Unicode',
+    subtitle: r'中文与 \uXXXX 万国码序列互转',
+    icon: Icons.translate_rounded,
+    keywords: ['unicode', 'utf', '万国码', '中文', '转码'],
+  ),
+  CodecSubItem(
+    id: 'html',
+    label: 'HTML 转义',
+    subtitle: 'HTML 实体字符转义与反转义',
+    icon: Icons.code_rounded,
+    keywords: ['html', 'entity', 'escape', 'unescape', '转义', '实体'],
+  ),
+  CodecSubItem(
+    id: 'radix',
+    label: '进制转换',
+    subtitle: '2 / 8 / 10 / 16 / 36 / 62 任意大整数互转',
+    icon: Icons.pin_outlined,
+    keywords: ['radix', 'base', 'hex', 'binary', 'octal', 'base62', '进制', '十六进制', '二进制'],
+  ),
+  CodecSubItem(
+    id: 'jwt',
+    label: 'JWT / Punycode',
+    subtitle: '本地 JWT 令牌解析与 RFC 3492 中文域名互转',
+    icon: Icons.key_rounded,
+    keywords: ['jwt', 'punycode', 'idn', 'bearer', 'token', '令牌', '中文域名'],
+  ),
+];
+
+/// Ordered by functional module ([kToolModules]) — 23 tools total.
 const List<ToolMeta> kBatch1Tools = [
   // ==================== 连通与测速 (5) ====================
   ToolMeta(
     id: ToolIds.siteCheck,
     title: '站点 / AI 连通性测试',
-    subtitle: '一键测 Google、YouTube、Gemini、ChatGPT、Grok 等，支持自定义与代理',
+    shortTitle: '站点连通',
+    subtitle: 'Google / YouTube / Gemini / ChatGPT / Grok 等一键测，支持代理',
     category: ToolModuleIds.perf,
     icon: Icons.language_rounded,
     tone: NpTone.accent,
@@ -112,7 +214,8 @@ const List<ToolMeta> kBatch1Tools = [
   ToolMeta(
     id: ToolIds.speedtest,
     title: '网络测速 / 局域网互测',
-    subtitle: '无广告公网测速（支持自定义节点）与双端局域网 TCP 吞吐互测',
+    shortTitle: '网络测速',
+    subtitle: '无广告公网测速（支持自定义节点）与双端局域网 TCP 互测',
     category: ToolModuleIds.perf,
     icon: Icons.shutter_speed_rounded,
     tone: NpTone.ok,
@@ -122,6 +225,7 @@ const List<ToolMeta> kBatch1Tools = [
   ToolMeta(
     id: ToolIds.monitor,
     title: '定时掉线监控',
+    shortTitle: '掉线监控',
     subtitle: '周期性 Ping/TCPing 巡检、可用率统计、状态条与变更提醒',
     category: ToolModuleIds.perf,
     icon: Icons.notifications_active_outlined,
@@ -132,6 +236,7 @@ const List<ToolMeta> kBatch1Tools = [
   ToolMeta(
     id: ToolIds.proxyTest,
     title: '代理连通测试',
+    shortTitle: '代理测试',
     subtitle: '测试 HTTP / SOCKS5 代理存活、握手延迟与真实出口 IP',
     category: ToolModuleIds.perf,
     icon: Icons.vpn_key_outlined,
@@ -142,6 +247,7 @@ const List<ToolMeta> kBatch1Tools = [
   ToolMeta(
     id: ToolIds.httpDiag,
     title: 'HTTP 耗时诊断',
+    shortTitle: 'HTTP诊断',
     subtitle: 'DNS / TCP / TLS / TTFB / 下载瀑布条与重定向跳转链',
     category: ToolModuleIds.perf,
     icon: Icons.speed_rounded,
@@ -154,6 +260,7 @@ const List<ToolMeta> kBatch1Tools = [
   ToolMeta(
     id: ToolIds.portScan,
     title: '独立端口扫描',
+    shortTitle: '端口扫描',
     subtitle: '扫描任意单机开放端口，或整网段快速查找指定端口',
     category: ToolModuleIds.lan,
     icon: Icons.track_changes_rounded,
@@ -164,6 +271,7 @@ const List<ToolMeta> kBatch1Tools = [
   ToolMeta(
     id: ToolIds.serviceDiscovery,
     title: 'mDNS / SSDP 发现',
+    shortTitle: '服务发现',
     subtitle: '浏览局域网广播的 Bonjour / UPnP 服务（SSH/SMB/AirPlay）',
     category: ToolModuleIds.lan,
     icon: Icons.sensors_rounded,
@@ -174,6 +282,7 @@ const List<ToolMeta> kBatch1Tools = [
   ToolMeta(
     id: ToolIds.wol,
     title: 'WOL 网络唤醒',
+    shortTitle: '远程唤醒',
     subtitle: '发送 UDP Magic Packet 远程开机，支持保存常用主机',
     category: ToolModuleIds.lan,
     icon: Icons.power_settings_new_rounded,
@@ -184,6 +293,7 @@ const List<ToolMeta> kBatch1Tools = [
   ToolMeta(
     id: ToolIds.wifiInfo,
     title: 'Wi-Fi 信号与链路',
+    shortTitle: 'Wi-Fi信号',
     subtitle: '查看当前 Wi-Fi 信道、频段、速率与信号质量趋势（桌面端）',
     category: ToolModuleIds.lan,
     icon: Icons.wifi_find_rounded,
@@ -196,7 +306,8 @@ const List<ToolMeta> kBatch1Tools = [
   ToolMeta(
     id: ToolIds.icp,
     title: 'ICP 备案查询',
-    subtitle: '单个/批量查域名备案并导出 CSV，支持官网核验跳转',
+    shortTitle: '备案查询',
+    subtitle: '免 Key 一键查域名备案并支持批量与官网核验跳转',
     category: ToolModuleIds.domain,
     icon: Icons.verified_user_outlined,
     tone: NpTone.accent,
@@ -206,6 +317,7 @@ const List<ToolMeta> kBatch1Tools = [
   ToolMeta(
     id: ToolIds.dns,
     title: 'DNS 多源对比',
+    shortTitle: 'DNS对比',
     subtitle: '并发查询系统与多家 DoH 解析记录，快速发现分流与差异',
     category: ToolModuleIds.domain,
     icon: Icons.public_rounded,
@@ -216,6 +328,7 @@ const List<ToolMeta> kBatch1Tools = [
   ToolMeta(
     id: ToolIds.ssl,
     title: 'SSL / TLS 证书检测',
+    shortTitle: 'SSL证书',
     subtitle: '查看到期天数、颁发机构、指纹，支持指定 IP 与 SNI',
     category: ToolModuleIds.domain,
     icon: Icons.lock_outline_rounded,
@@ -226,6 +339,7 @@ const List<ToolMeta> kBatch1Tools = [
   ToolMeta(
     id: ToolIds.whois,
     title: 'WHOIS / RDAP',
+    shortTitle: 'WHOIS',
     subtitle: '查询域名注册商、到期日、NS 与状态码中文释义',
     category: ToolModuleIds.domain,
     icon: Icons.badge_outlined,
@@ -236,6 +350,7 @@ const List<ToolMeta> kBatch1Tools = [
   ToolMeta(
     id: ToolIds.ipGeo,
     title: 'IP 归属地与 ASN',
+    shortTitle: 'IP归属地',
     subtitle: '单个或批量查询 IPv4/IPv6 运营商、ASN 与归属地区',
     category: ToolModuleIds.domain,
     icon: Icons.location_on_outlined,
@@ -244,10 +359,87 @@ const List<ToolMeta> kBatch1Tools = [
     keywords: ['ip', 'geo', 'asn', 'isp', '归属地', '运营商'],
   ),
 
-  // ==================== 地址与计算 (3) ====================
+  // ==================== 开发与抓包 (5) ====================
+  ToolMeta(
+    id: ToolIds.apiDebug,
+    title: 'API 调试台',
+    shortTitle: 'API调试',
+    subtitle: '类 Hoppscotch REST 调试、环境变量、集合与 cURL 导出',
+    category: ToolModuleIds.dev,
+    icon: Icons.rocket_launch_outlined,
+    tone: NpTone.ok,
+    offline: false,
+    badge: '新',
+    keywords: ['api', 'rest', 'http', 'postman', 'hoppscotch', 'curl', 'json', 'post', 'get', '调试', '接口'],
+  ),
+  ToolMeta(
+    id: ToolIds.capture,
+    title: '抓包与流量分析',
+    shortTitle: '抓包分析',
+    subtitle: '零 root HTTP 代理抓包、HTTPS 隧道元数据、HAR 与活跃连接',
+    category: ToolModuleIds.dev,
+    icon: Icons.troubleshoot_rounded,
+    tone: NpTone.accent,
+    offline: true,
+    badge: '新',
+    keywords: ['capture', 'proxy', 'charles', 'wireshark', 'har', 'traffic', 'sniff', 'packet', '抓包', '流量', '代理'],
+  ),
+  ToolMeta(
+    id: ToolIds.regex,
+    title: '正则测试器',
+    shortTitle: '正则测试',
+    subtitle: '实时高亮匹配、捕获组拆解、替换预览与常用模板库',
+    category: ToolModuleIds.dev,
+    icon: Icons.manage_search_rounded,
+    tone: NpTone.violet,
+    offline: true,
+    badge: '新',
+    keywords: ['regex', 'regexp', 'pattern', 'match', 'replace', '正则', '表达式', '匹配', '替换'],
+  ),
+  ToolMeta(
+    id: ToolIds.socketDebug,
+    title: 'Socket 调试助手',
+    shortTitle: 'Socket',
+    subtitle: 'TCP / UDP / WebSocket 收发调试，支持 UTF-8 与 Hex 模式',
+    category: ToolModuleIds.dev,
+    icon: Icons.terminal_rounded,
+    tone: NpTone.accent,
+    offline: true,
+    keywords: ['tcp', 'udp', 'websocket', 'ws', 'socket', 'hex', '调试', '报文'],
+  ),
+  ToolMeta(
+    id: ToolIds.reference,
+    title: '端口与协议速查',
+    shortTitle: '协议速查',
+    subtitle: '离线秒搜常用端口、HTTP 状态码与保留/私有网段',
+    category: ToolModuleIds.dev,
+    icon: Icons.menu_book_rounded,
+    tone: NpTone.violet,
+    offline: true,
+    keywords: ['port', 'http', 'status', 'rfc1918', '端口', '状态码', '字典', '速查'],
+  ),
+
+  // ==================== 计算与加密 (4) ====================
+  ToolMeta(
+    id: ToolIds.codec,
+    title: '编码与加密',
+    shortTitle: '编码加密',
+    subtitle: '时间 / UUID / 哈希 / HMAC / AES / Base64 / URL / 进制 / JWT',
+    category: ToolModuleIds.calc,
+    icon: Icons.code_rounded,
+    tone: NpTone.warn,
+    offline: true,
+    badge: '升级',
+    keywords: [
+      'codec', 'crypto', 'md5', 'sha256', 'hmac', 'aes', 'gcm', 'cbc', 'timestamp',
+      'uuid', 'guid', 'base64', 'url', 'unicode', 'html', 'radix', 'jwt', 'punycode',
+      '编码', '解码', '加密', '解密', '哈希', '时间戳', '进制', '万国码',
+    ],
+  ),
   ToolMeta(
     id: ToolIds.subnet,
     title: '子网掩码计算',
+    shortTitle: '掩码计算',
     subtitle: 'IPv4/IPv6 CIDR、反掩码、二进制条、VLSM 拆分与聚合',
     category: ToolModuleIds.calc,
     icon: Icons.calculate_rounded,
@@ -258,6 +450,7 @@ const List<ToolMeta> kBatch1Tools = [
   ToolMeta(
     id: ToolIds.converter,
     title: 'IP / MAC 换算',
+    shortTitle: '地址换算',
     subtitle: 'IP 进制/整数互转，MAC 冒号/思科格式与离线厂商查询',
     category: ToolModuleIds.calc,
     icon: Icons.swap_horiz_rounded,
@@ -268,44 +461,13 @@ const List<ToolMeta> kBatch1Tools = [
   ToolMeta(
     id: ToolIds.bandwidthCalc,
     title: '带宽与 MTU 计算',
+    shortTitle: '带宽计算',
     subtitle: 'Mbps/MB/s 换算、文件传输耗时估算与隧道 MTU/MSS 对照',
     category: ToolModuleIds.calc,
     icon: Icons.network_check_rounded,
     tone: NpTone.warn,
     offline: true,
     keywords: ['bandwidth', 'mbps', 'mtu', 'mss', 'wireguard', 'pppoe', '带宽', '网速', '传输'],
-  ),
-
-  // ==================== 开发与调试 (3) ====================
-  ToolMeta(
-    id: ToolIds.socketDebug,
-    title: 'Socket 调试助手',
-    subtitle: 'TCP / UDP / WebSocket 收发调试，支持 UTF-8 与 Hex 模式',
-    category: ToolModuleIds.dev,
-    icon: Icons.terminal_rounded,
-    tone: NpTone.accent,
-    offline: true,
-    keywords: ['tcp', 'udp', 'websocket', 'ws', 'socket', 'hex', '调试', '报文'],
-  ),
-  ToolMeta(
-    id: ToolIds.codec,
-    title: '网络编解码工具',
-    subtitle: 'URL 拆解、Punycode 中文域名、Base64 与本地 JWT 解析',
-    category: ToolModuleIds.dev,
-    icon: Icons.code_rounded,
-    tone: NpTone.violet,
-    offline: true,
-    keywords: ['url', 'punycode', 'base64', 'jwt', 'decode', 'encode', '编解码', '令牌'],
-  ),
-  ToolMeta(
-    id: ToolIds.reference,
-    title: '端口与协议速查',
-    subtitle: '离线秒搜常用端口、HTTP 状态码与保留/私有网段',
-    category: ToolModuleIds.dev,
-    icon: Icons.menu_book_rounded,
-    tone: NpTone.violet,
-    offline: true,
-    keywords: ['port', 'http', 'status', 'rfc1918', '端口', '状态码', '字典', '速查'],
   ),
 ];
 

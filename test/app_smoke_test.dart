@@ -34,31 +34,22 @@ void main() {
       expect(tester.takeException(), isNull, reason: 'Exception on desktop toolbox module $cat');
     }
 
-    for (final toolId in [
-      ToolIds.subnet,
-      ToolIds.converter,
-      ToolIds.reference,
-      ToolIds.icp,
-      ToolIds.wol,
-      ToolIds.dns,
-      ToolIds.ssl,
-      ToolIds.whois,
-      ToolIds.httpDiag,
-      ToolIds.ipGeo,
-      ToolIds.portScan,
-      ToolIds.proxyTest,
-      ToolIds.serviceDiscovery,
-      ToolIds.bandwidthCalc,
-      ToolIds.speedtest,
-      ToolIds.socketDebug,
-      ToolIds.monitor,
-      ToolIds.codec,
-      ToolIds.wifiInfo,
-      ToolIds.siteCheck,
-    ]) {
+    for (final mode in ToolboxViewMode.values) {
+      controller.setToolboxView(isDesktop: true, mode: mode);
+      await tester.pump(const Duration(milliseconds: 60));
+      expect(tester.takeException(), isNull, reason: 'Exception on desktop toolbox view $mode');
+    }
+
+    for (final toolId in kAllTools.map((t) => t.id)) {
       controller.openTool(toolId);
       await tester.pump(const Duration(milliseconds: 80));
       expect(tester.takeException(), isNull, reason: 'Exception on desktop tool $toolId');
+    }
+
+    for (final sub in kCodecSubItems) {
+      controller.openCodecTab(sub.id);
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(tester.takeException(), isNull, reason: 'Exception on desktop codec tab ${sub.id}');
     }
 
     controller.openTool(ToolIds.subnet);
@@ -86,7 +77,7 @@ void main() {
     await tester.pump(const Duration(seconds: 5));
   });
 
-  testWidgets('Mobile 390x844 layout renders all tabs and all 20 tools cleanly without layout exception', (tester) async {
+  testWidgets('Mobile 390x844 layout renders all tabs and all 23 tools cleanly without layout exception', (tester) async {
     SharedPreferences.setMockInitialValues({'np_offline': true, 'np_theme': 'dark'});
     final controller = AppController();
     await controller.load();
@@ -111,28 +102,13 @@ void main() {
       expect(tester.takeException(), isNull, reason: 'Exception on mobile toolbox module $cat');
     }
 
-    for (final toolId in [
-      ToolIds.subnet,
-      ToolIds.converter,
-      ToolIds.reference,
-      ToolIds.icp,
-      ToolIds.wol,
-      ToolIds.dns,
-      ToolIds.ssl,
-      ToolIds.whois,
-      ToolIds.httpDiag,
-      ToolIds.ipGeo,
-      ToolIds.portScan,
-      ToolIds.proxyTest,
-      ToolIds.serviceDiscovery,
-      ToolIds.bandwidthCalc,
-      ToolIds.speedtest,
-      ToolIds.socketDebug,
-      ToolIds.monitor,
-      ToolIds.codec,
-      ToolIds.wifiInfo,
-      ToolIds.siteCheck,
-    ]) {
+    for (final mode in ToolboxViewMode.values) {
+      controller.setToolboxView(isDesktop: false, mode: mode);
+      await tester.pump(const Duration(milliseconds: 60));
+      expect(tester.takeException(), isNull, reason: 'Exception on mobile toolbox view $mode');
+    }
+
+    for (final toolId in kAllTools.map((t) => t.id)) {
       controller.openTool(toolId);
       await tester.pump(const Duration(milliseconds: 80));
       expect(tester.takeException(), isNull, reason: 'Exception on mobile tool $toolId');

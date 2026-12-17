@@ -1,6 +1,7 @@
 import '../models/batch2_models.dart';
 import '../models/batch3_models.dart';
 import '../models/network_models.dart';
+import '../models/v2_models.dart';
 import 'address_converter.dart';
 
 /// Pure-Dart parsers for standard OS networking command outputs
@@ -325,6 +326,88 @@ class SystemParsers {
       ));
     }
     out.sort((a, b) => a.port.compareTo(b.port));
+    return out;
+  }
+
+  /// Parses macOS/Linux `lsof -nP -iTCP -iUDP` output for active connections.
+  static List<ActiveConnection> parseLsofConnections(String output) {
+    final out = <ActiveConnection>[];
+    final seen = <String>{};
+    for (final line in output.split(RegExp(r'\r?\n'))) {
+      final t = line.trim();
+      if (t.isEmpty || t.startsWith('COMMAND')) continue;
+      final cols = t.split(RegExp(r'\s+'));
+      if (cols.length < 9) continue;
+      final proc = cols[0].replaceAll(r'\x20', ' ');
+      final pid = cols[1];
+      final proto = cols[7].toUpperCase();
+      if (proto != 'TCP' && proto != 'UDP') continue;
+      final nameField = cols[8];
+      final state = cols.length > 9
+          ? cols[9].replaceAll(RegExp(r'[()]'), '').toUpperCase()
+          : (proto == 'UDP' ? 'UDP' : '');
+      if (state == 'LISTEN') continue;
+      final arrow = nameField.indexOf('->');
+      if (arrow < 0 && proto == 'UDP' && nameField.startsWith('*:')) continue;
+      final local = arrow >= 0 ? nameField.substring(0, arrow) : nameField;
+      final remote = arrow >= 0 ? nameField.substring(arrow + 2) : '*:*';
+      final key = '$proto|$local|$remote|$pid|$state';
+      if (seen.add(key)) {
+        out.add(ActiveConnection(
+          protocol: proto,
+          localAddress: local,
+          remoteAddress: remote,
+          state: state.isEmpty ? 'OPEN' : state,
+          pid: pid,
+          processName: proc,
+        ));
+      }
+    }
+    int rank(String s) => switch (s) {
+          'ESTABLISHED' => 0,
+          'SYN_SENT' => 1,
+          'CLOSE_WAIT' => 2,
+          'TIME_WAIT' => 3,
+          _ => 4,
+        };
+    out.sort((a, b) {
+      final r = rank(a.state).compareTo(rank(b.state));
+      return r != 0 ? r : a.processName.toLowerCase().compareTo(b.processName.toLowerCase());
+    });
+    return out;
+  }
+
+  /// Parses Windows `netstat -ano` output for non-listening active connections.
+  static List<ActiveConnection> parseWindowsActiveNetstat(String output) {
+    final out = <ActiveConnection>[];
+    for (final line in output.split(RegExp(r'\r?\n'))) {
+      final cols = line.trim().split(RegExp(r'\s+'));
+      if (cols.length < 4) continue;
+      final proto = cols[0].toUpperCase();
+      if (proto != 'TCP' && proto != 'UDP') continue;
+      final local = cols[1];
+      final remote = cols[2];
+      final isTcp = proto == 'TCP';
+      final state = isTcp ? cols[3].toUpperCase() : 'UDP';
+      final pid = isTcp ? (cols.length >= 5 ? cols[4] : '?') : cols[3];
+      if (isTcp && state == 'LISTENING') continue;
+      out.add(ActiveConnection(
+        protocol: proto,
+        localAddress: local,
+        remoteAddress: remote,
+        state: state,
+        pid: pid,
+        processName: 'PID $pid',
+      ));
+    }
+    int rank(String s) => switch (s) {
+          'ESTABLISHED' => 0,
+          'SYN_SENT' => 1,
+          'CLOSE_WAIT' => 2,
+          'TIME_WAIT' => 3,
+          _ => 4,
+        };
+    out.sort((a, b) => rank(a.state).compareTo(rank(b.state)));
     return out;
   }
 

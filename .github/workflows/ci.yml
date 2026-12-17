@@ -3,8 +3,17 @@ name: CI
 on:
   push:
     branches: [main]
+    tags: ['v*']
   pull_request:
     branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
 jobs:
   analyze_and_test:
@@ -83,3 +92,113 @@ jobs:
           cache: true
       - run: flutter pub get
       - run: flutter build ios --release --no-codesign
+
+  release:
+    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
+    needs: [build_android, build_windows, build_macos]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - name: Package release assets
+        id: pkg
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            TAG="${GITHUB_REF#refs/tags/}"
+            IS_TAG="true"
+            TITLE="NetPulse ${TAG}"
+          else
+            TAG="latest"
+            IS_TAG="false"
+            TITLE="NetPulse 最新构建 (main)"
+          fi
+
+          # Android APK
+          cp artifacts/netpulse-android-apk/app-release.apk "dist/NetPulse-${TAG}-android.apk"
+
+          # Windows x64 zip (wrapped in NetPulse/ folder for clean extraction)
+          mkdir -p win_stage/NetPulse
+          cp -r artifacts/netpulse-windows/. win_stage/NetPulse/
+          (cd win_stage && zip -r -q "../dist/NetPulse-${TAG}-windows-x64.zip" NetPulse)
+
+          # macOS Apple Silicon zip (keep ditto .app bundle untouched)
+          cp artifacts/netpulse-macos/netpulse-macos.zip "dist/NetPulse-${TAG}-macos-arm64.zip"
+
+          # SHA256 checksums
+          (cd dist && sha256sum NetPulse-* > SHA256SUMS.txt)
+          ls -lh dist
+
+          {
+            echo "tag=${TAG}"
+            echo "is_tag=${IS_TAG}"
+            echo "title=${TITLE}"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ steps.pkg.outputs.tag }}
+          IS_TAG: ${{ steps.pkg.outputs.is_tag }}
+          TITLE: ${{ steps.pkg.outputs.title }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          SHORT_SHA="${GITHUB_SHA::7}"
+          BUILD_DATE="$(date -u '+%Y-%m-%d %H:%M UTC')"
+          VERSION="$(grep -m1 '^version:' pubspec.yaml | awk '{print $2}')"
+
+          cat > release_notes.md <<EOF
+          **NetPulse** 跨平台网络诊断与运维工具箱（版本 \`${VERSION}\` · 提交 \`${SHORT_SHA}\` · 构建于 ${BUILD_DATE}）
+
+          ### 下载与安装
+          - **Android**：下载 \`NetPulse-${TAG}-android.apk\` 直接安装（如提示未知来源，请允许安装）。
+          - **Windows (x64)**：下载 \`NetPulse-${TAG}-windows-x64.zip\` 解压后运行 \`NetPulse/netpulse.exe\`。
+          - **macOS (Apple Silicon)**：下载 \`NetPulse-${TAG}-macos-arm64.zip\` 解压得到 \`netpulse.app\`；由于暂未配置 Apple 开发者证书签名，首次打开如提示「已损坏」或「无法验证开发者」，可在终端执行 \`xattr -cr /path/to/netpulse.app\` 后打开，或在「系统设置 → 隐私与安全性」中点击仍要打开。
+          - **iOS**：暂未配置开发者签名证书，CI 仅做无签名编译验证，不提供直接安装的 IPA。
+          - **完整性校验**：\`SHA256SUMS.txt\` 包含各安装包 SHA-256 校验值。
+          EOF
+
+          if [[ "${IS_TAG}" == "true" ]]; then
+            if gh release view "${TAG}" >/dev/null 2>&1; then
+              gh release upload "${TAG}" dist/* --clobber
+              gh release edit "${TAG}" --title "${TITLE}" --notes-file release_notes.md --latest
+            else
+              gh release create "${TAG}" dist/* \
+                --title "${TITLE}" \
+                --notes-file release_notes.md \
+                --generate-notes \
+                --latest
+            fi
+          else
+            {
+              echo ""
+              echo "### 最近变更"
+              git log -n 10 --pretty=format:'- %s (`%h`)'
+              echo ""
+            } >> release_notes.md
+
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git tag -f latest "${GITHUB_SHA}"
+            git push -f origin latest
+
+            if gh release view latest >/dev/null 2>&1; then
+              gh release upload latest dist/* --clobber
+              gh release edit latest --title "${TITLE}" --notes-file release_notes.md --target main --latest
+            else
+              gh release create latest dist/* \
+                --title "${TITLE}" \
+                --notes-file release_notes.md \
+                --target main \
+                --latest
+            fi
+          fi

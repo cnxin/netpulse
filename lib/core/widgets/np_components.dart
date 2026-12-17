@@ -25,51 +25,34 @@ class NpBrandMark extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final t = NetPulseTokens.of(context);
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final radius = size * 0.25;
     return Container(
       width: size,
       height: size,
       decoration: BoxDecoration(
-        color: t.ctaBg,
-        borderRadius: BorderRadius.circular(size * 0.3),
+        borderRadius: BorderRadius.circular(radius),
+        border: Border.all(
+          color: isDark ? Colors.white.withValues(alpha: 0.14) : t.borderStrong.withValues(alpha: 0.8),
+        ),
+        boxShadow: isDark
+            ? null
+            : const [
+                BoxShadow(color: Color(0x100F172A), blurRadius: 4, offset: Offset(0, 1)),
+              ],
       ),
-      child: CustomPaint(
-        painter: _BrandPulsePainter(t.ctaFg),
+      child: ClipRRect(
+        borderRadius: BorderRadius.circular(math.max(0, radius - 0.8)),
+        child: Image.asset(
+          'assets/icon/netpulse_icon.png',
+          width: size,
+          height: size,
+          fit: BoxFit.cover,
+          filterQuality: FilterQuality.medium,
+        ),
       ),
     );
   }
-}
-
-class _BrandPulsePainter extends CustomPainter {
-  _BrandPulsePainter(this.color);
-  final Color color;
-
-  @override
-  void paint(Canvas canvas, Size size) {
-    final c = Offset(size.width / 2, size.height / 2);
-    final ring = Paint()
-      ..color = color.withValues(alpha: 0.32)
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = size.width * 0.065;
-    canvas.drawCircle(c, size.width * 0.36, ring);
-
-    final pulse = Paint()
-      ..color = color
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = size.width * 0.085
-      ..strokeCap = StrokeCap.round
-      ..strokeJoin = StrokeJoin.round;
-    final p = Path()
-      ..moveTo(size.width * 0.18, size.height * 0.54)
-      ..lineTo(size.width * 0.35, size.height * 0.54)
-      ..lineTo(size.width * 0.45, size.height * 0.31)
-      ..lineTo(size.width * 0.56, size.height * 0.69)
-      ..lineTo(size.width * 0.66, size.height * 0.50)
-      ..lineTo(size.width * 0.82, size.height * 0.50);
-    canvas.drawPath(p, pulse);
-  }
-
-  @override
-  bool shouldRepaint(covariant _BrandPulsePainter old) => old.color != color;
 }
 
 (Color bg, Color fg, Color border) toneColors(NetPulseTokens t, NpTone tone) {

@@ -11,7 +11,7 @@
 | **Android** | [NetPulse-latest-android.apk](https://github.com/cnxin/netpulse/releases/download/latest/NetPulse-latest-android.apk) | 下载 APK 直接安装 |
 | **Windows (x64)** | [NetPulse-latest-windows-x64.zip](https://github.com/cnxin/netpulse/releases/download/latest/NetPulse-latest-windows-x64.zip) | 解压后运行 `NetPulse/netpulse.exe` |
 | **macOS (Apple Silicon)** | [NetPulse-latest-macos-arm64.zip](https://github.com/cnxin/netpulse/releases/download/latest/NetPulse-latest-macos-arm64.zip) | 解压运行 `netpulse.app`；未签名首次打开若提示无法验证，可执行 `xattr -cr netpulse.app` |
-| **iOS** | 暂不提供 IPA | 无开发者签名证书，CI 仅做无签名编译验证，需自行用 Xcode 签名安装 |
+| **iOS (无签名)** | [NetPulse-latest-ios-unsigned.ipa](https://github.com/cnxin/netpulse/releases/download/latest/NetPulse-latest-ios-unsigned.ipa) | 需使用个人 Apple ID 通过 Sideloadly / AltStore / SideStore / Xcode 签名安装 |
 
 > 完整产品设计、四端平台权限矩阵与分批路线图见 [docs/design-plan.md](docs/design-plan.md)。
 

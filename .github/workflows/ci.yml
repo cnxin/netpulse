@@ -92,10 +92,22 @@ jobs:
           cache: true
       - run: flutter pub get
       - run: flutter build ios --release --no-codesign
+      - name: Package unsigned IPA
+        run: |
+          set -euo pipefail
+          rm -rf Payload netpulse-ios-unsigned.ipa
+          mkdir -p Payload
+          cp -R build/ios/iphoneos/Runner.app Payload/Runner.app
+          zip -r -y -q netpulse-ios-unsigned.ipa Payload
+          rm -rf Payload
+      - uses: actions/upload-artifact@v4
+        with:
+          name: netpulse-ios-unsigned
+          path: netpulse-ios-unsigned.ipa
 
   release:
     if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
-    needs: [build_android, build_windows, build_macos]
+    needs: [build_android, build_windows, build_macos, build_ios]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -133,6 +145,9 @@ jobs:
           # macOS Apple Silicon zip (keep ditto .app bundle untouched)
           cp artifacts/netpulse-macos/netpulse-macos.zip "dist/NetPulse-${TAG}-macos-arm64.zip"
 
+          # iOS unsigned IPA (for user self-signing via AltStore / SideStore / Sideloadly / Xcode)
+          cp artifacts/netpulse-ios-unsigned/netpulse-ios-unsigned.ipa "dist/NetPulse-${TAG}-ios-unsigned.ipa"
+
           # SHA256 checksums
           (cd dist && sha256sum NetPulse-* > SHA256SUMS.txt)
           ls -lh dist
@@ -163,7 +178,7 @@ jobs:
           - **Android**：下载 \`NetPulse-${TAG}-android.apk\` 直接安装（如提示未知来源，请允许安装）。
           - **Windows (x64)**：下载 \`NetPulse-${TAG}-windows-x64.zip\` 解压后运行 \`NetPulse/netpulse.exe\`。
           - **macOS (Apple Silicon)**：下载 \`NetPulse-${TAG}-macos-arm64.zip\` 解压得到 \`netpulse.app\`；由于暂未配置 Apple 开发者证书签名，首次打开如提示「已损坏」或「无法验证开发者」，可在终端执行 \`xattr -cr /path/to/netpulse.app\` 后打开，或在「系统设置 → 隐私与安全性」中点击仍要打开。
-          - **iOS**：暂未配置开发者签名证书，CI 仅做无签名编译验证，不提供直接安装的 IPA。
+          - **iOS（无签名 IPA）**：下载 \`NetPulse-${TAG}-ios-unsigned.ipa\`，使用你自己的 Apple ID 通过 Sideloadly / AltStore / SideStore / Xcode 等工具签名后安装（苹果要求所有 iOS 应用必须签名，不能直接在手机上点开安装）。
           - **完整性校验**：\`SHA256SUMS.txt\` 包含各安装包 SHA-256 校验值。
           EOF
 

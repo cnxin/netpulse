@@ -16,6 +16,7 @@ import 'tools/dns_page.dart';
 import 'tools/http_diag_page.dart';
 import 'tools/icp_page.dart';
 import 'tools/ip_geo_page.dart';
+import 'tools/ip_matrix_page.dart';
 import 'tools/monitor_page.dart';
 import 'tools/ops_calc_page.dart';
 import 'tools/optical_page.dart';
@@ -26,10 +27,13 @@ import 'tools/reference_page.dart';
 import 'tools/regex_page.dart';
 import 'tools/service_discovery_page.dart';
 import 'tools/site_check_page.dart';
+import 'tools/snmp_page.dart';
 import 'tools/socket_debug_page.dart';
 import 'tools/speedtest_page.dart';
 import 'tools/ssl_page.dart';
 import 'tools/subnet_calc_page.dart';
+import 'tools/syslog_page.dart';
+import 'tools/twamp_page.dart';
 import 'tools/vendor_cli_page.dart';
 import 'tools/whois_page.dart';
 import 'tools/wifi_info_page.dart';
@@ -81,6 +85,10 @@ class _ToolboxPageState extends State<ToolboxPage> {
       ToolIds.vendorCli => const VendorCliPage(),
       ToolIds.opsCalc => const OpsCalcPage(),
       ToolIds.optical => const OpticalPage(),
+      ToolIds.snmp => const SnmpPage(),
+      ToolIds.syslog => const SyslogPage(),
+      ToolIds.ipMatrix => const IpMatrixPage(),
+      ToolIds.twamp => const TwampPage(),
       _ => const SubnetCalcPage(),
     };
   }

@@ -2,11 +2,11 @@
   <img src="assets/icon/netpulse_icon.png" width="84" height="84" alt="NetPulse Logo" />
 </p>
 
-<h1 align="center">NetPulse v2.1.0</h1>
+<h1 align="center">NetPulse v2.2.0</h1>
 
 <p align="center">
   跨平台现代网络诊断与开发工具箱，基于 <strong>Flutter</strong> 构建。<br />
-  面向 <strong>Android · Windows · iOS · macOS</strong>，同步支持 <strong>浅色极简</strong> 与 <strong>深色监控</strong> 双主题，内置 <strong>6 大模块 · 28 个实用工具</strong>。<br />
+  面向 <strong>Android · Windows · iOS · macOS</strong>，同步支持 <strong>浅色极简</strong> 与 <strong>深色监控</strong> 双主题，内置 <strong>6 大模块 · 32 个实用工具</strong>。<br />
   轻量在线 Web 版（纯静态零后端）：<a href="https://cnxin.github.io/netpulse-web/">cnxin.github.io/netpulse-web</a>
 </p>
 
@@ -54,22 +54,29 @@
 - **5 主入口 + 智能命令面板**：`概览` · `局域网` · `诊断` · `本机与路由` · `工具箱`，配合 `Ctrl / ⌘ + K` 智能意图命令面板（输入域名、IP、CIDR、MAC、时间戳或 `md5` / `aes` / `uuid` / `正则` 等关键词直达）与一键隐私脱敏。
 - **跨平台优雅降级**：默认免 root / 免管理员运行；在 Windows / macOS 上提供完整底层网络能力，在 Android 11+ 与 iOS 上基于系统合法 API 最大化实现并对受限字段给出清晰提示。
 
-## 工具箱全览（6 大模块 · 28 个工具）
+## 工具箱全览（6 大模块 · 32 个工具）
 
 | 模块 | 包含工具 |
 | :--- | :--- |
-| **连通与测速 (5)** | 站点 / AI 连通性测试（内置 Google/YouTube/Gemini/ChatGPT/Grok 等 12 预设，支持自定义与代理）、**专业打流与测速（升级）**（双端 TCP 多流/UDP/双向/阶梯 NDR、iperf3 图形封装、公网测速与历史对比）、定时掉线监控、代理连通测试（HTTP/SOCKS5）、HTTP 耗时诊断 |
-| **局域网与无线 (4)** | 独立端口扫描、mDNS / SSDP 服务发现、WOL 网络唤醒、**Wi-Fi 扫描与分析**（当前链路 / 周边扫描 / 2.4·5·6G 信道频谱图与推荐信道） |
-| **域名与站长 (5)** | ICP 备案查询（免 Key 一键查）、DNS 多源并发对比（含 DoH）、SSL / TLS 证书检测、WHOIS / RDAP、IP 归属地与 ASN |
+| **连通与测速 (5)** | 站点 / AI 连通性测试（内置 Google/YouTube/Gemini/ChatGPT/Grok 等 12 预设，支持自定义与代理）、专业打流与测速（双端 TCP 多流/UDP/双向/阶梯 NDR、iperf3 图形封装、公网测速与历史对比）、定时掉线监控、代理连通测试（HTTP/SOCKS5）、HTTP 耗时诊断 |
+| **局域网与无线 (4)** | 独立端口扫描、mDNS / SSDP 服务发现、WOL 网络唤醒、Wi-Fi 扫描与分析（当前链路 / 周边扫描 / 2.4·5·6G 信道频谱图与推荐信道） |
+| **域名与站长 (5)** | ICP 备案查询（免 Key 一键查）、DNS 多源并发对比（含 DoH）、**SSL / TLS 证书检测（升级 · 支持批量巡检）**、WHOIS / RDAP、IP 归属地与 ASN |
 | **开发与抓包 (5)** | API 调试台、抓包与流量分析、正则测试器、Socket 调试助手（TCP/UDP/WS）、端口与协议速查 |
 | **计算与加密 (4)** | 编码与加密（10 合一）、子网掩码计算（IPv4/IPv6 CIDR/VLSM/聚合）、IP / MAC 换算（含离线 OUI）、带宽与 MTU 计算 |
-| **网工运维 (5)** | **路径 MTU / 巨帧探测（新）**、**配置对比 Diff（新）**、**多厂商 CLI 速查（新）**、**Cron 与配置转换（新）**、**光功率与链路预算（新）** |
+| **网工运维 (9)** | **SNMP v1/v2c 监控（新）**、**Syslog 日志接收器（新）**、**IP 资产矩阵与 Diff（新）**、**TWAMP-Light 探测（新）**、路径 MTU / 巨帧探测、配置对比 Diff、多厂商 CLI 速查、Cron 与配置转换、光功率与链路预算 |
 
 ## 版本更新记录
 
 > 完整更新日志与 Release 自动提取说明见 [CHANGELOG.md](CHANGELOG.md)；各历史版本安装包与 `SHA256SUMS.txt` 请前往 [Releases 页面](https://github.com/cnxin/netpulse/releases)。
 
-### v2.1.0 — 专业双端打流、iperf3 封装与网工运维模块（当前版本 ✅）
+### v2.2.0 — 设备巡检与监控套件（当前版本 ✅）
+- **SNMP v1 / v2c 实时监控**：纯 Dart UDP ASN.1/BER 编解码（零依赖），采集 `system` 与 IF-MIB / 64 位 `ifXTable` 接口表，持续轮询计算实时 `Rx/Tx Mbps`（支持 64/32 位计数器回绕）与错包/丢包增量，支持自定义 OID `GET / WALK` 与 15 条常见厂商预设（团体字仅限当前会话、不落盘）。
+- **Syslog 轻量接收器**：UDP / TCP（含 RFC 6587 长度帧）本地监听（默认 `5140`），RFC 5424 / 3164 与 Cisco/Huawei 解析，分级/Facility/来源/正则过滤、环形缓冲与 CSV/TXT 导出。
+- **IP 资产矩阵与快照 Diff**：支持 CIDR / IP 段 / CSV 导入并发探测 ICMP 与 TCP 管理端口，**16×16 热力矩阵** 分色展示，支持保存最多 15 份快照并对比新增/掉线/端口变动。
+- **SSL / TLS 证书批量巡检（升级）**：新增多站点批量巡检页签（支持 `@回源IP` 与清单持久化），`<7 天` / 不可信标红、`<30 天` 标黄，支持 CSV 与 Markdown 报告导出。
+- **TWAMP-Light 双向探测**：RFC 5357 简化无认证 UDP 双向 RTT / 抖动 / 丢包探测（扣除反射处理耗时），内置可选反射端。
+
+### v2.1.0 — 专业双端打流、iperf3 封装与网工运维模块
 - **专业打流与测速（升级）**：新增 **双端打流 / iperf3 / 公网测速 / 历史对比** 四页签；内置零依赖 NetPulse Protocol v2（TCP 1–16 并发流、UDP 限速与丢包/乱序/RFC 3550 抖动、双向同时、DSCP/TOS、双栈、可选 6 位配对码、类 RFC 2544 阶梯 NDR 扫描），配套 [tools/netpulse-bench.py](tools/netpulse-bench.py) 与 [tools/netpulse-bench.mjs](tools/netpulse-bench.mjs) 零依赖服务器伴侣脚本；桌面端支持标准 `iperf3` 客户端/服务端图形封装与等价命令预览；支持历史 20 条记录对比与 CSV / Markdown 报告导出。
 - **新增「网工运维」模块（5 个工具）**：路径 MTU / 巨帧探测（PMTUD）、配置对比 Diff（LCS）、六厂商 CLI 速查（Cisco / 华为 / 华三 / 锐捷 / Juniper / Linux）、Cron 解析与 JSON/YAML/TOML 互转、光功率 dBm/mW 与链路预算（含 12 款光模块参考表）。其中 4 个纯离线工具已同步至独立轻量 Web 版 [NetPulse Web](https://cnxin.github.io/netpulse-web/)。
 

@@ -76,7 +76,7 @@ const List<ToolModule> kToolModules = [
     id: ToolModuleIds.ops,
     title: '网工运维',
     shortTitle: '网工运维',
-    subtitle: '路径 MTU / 巨帧探测、配置对比 Diff、多厂商 CLI 速查、Cron/配置换算与光功率预算',
+    subtitle: 'SNMP 巡检、Syslog 接收、IP 资产矩阵、TWAMP-Light、PMTUD、配置 Diff 与多厂商 CLI',
     icon: Icons.engineering_rounded,
     tone: NpTone.violet,
   ),
@@ -203,7 +203,7 @@ const List<CodecSubItem> kCodecSubItems = [
   ),
 ];
 
-/// Ordered by functional module ([kToolModules]) — 28 tools total.
+/// Ordered by functional module ([kToolModules]) — 32 tools total.
 const List<ToolMeta> kBatch1Tools = [
   // ==================== 连通与测速 (5) ====================
   ToolMeta(
@@ -342,12 +342,13 @@ const List<ToolMeta> kBatch1Tools = [
     id: ToolIds.ssl,
     title: 'SSL / TLS 证书检测',
     shortTitle: 'SSL证书',
-    subtitle: '查看到期天数、颁发机构、指纹，支持指定 IP 与 SNI',
+    subtitle: '单站与批量到期巡检（<30天黄/<7天红）、SNI 指定回源 IP 与 CSV/MD 导出',
     category: ToolModuleIds.domain,
     icon: Icons.lock_outline_rounded,
     tone: NpTone.warn,
     offline: false,
-    keywords: ['ssl', 'tls', 'https', 'cert', '证书', '过期', 'sni'],
+    badge: '升级',
+    keywords: ['ssl', 'tls', 'https', 'cert', 'batch', '证书', '过期', 'sni', '批量', '巡检'],
   ),
   ToolMeta(
     id: ToolIds.whois,
@@ -546,6 +547,54 @@ const List<ToolMeta> kBatch1Tools = [
     offline: true,
     badge: '新',
     keywords: ['optical', 'sfp', 'qsfp', 'dbm', 'mw', 'fiber', 'tx', 'rx', '光模块', '光功率', '光纤', '衰耗'],
+  ),
+  ToolMeta(
+    id: ToolIds.snmp,
+    title: 'SNMP v1 / v2c 监控',
+    shortTitle: 'SNMP巡检',
+    subtitle: '纯 Dart ASN.1/BER 采集系统信息、64 位接口实时速率/错包与 OID GET/WALK',
+    category: ToolModuleIds.ops,
+    icon: Icons.router_outlined,
+    tone: NpTone.ok,
+    offline: true,
+    badge: '新',
+    keywords: ['snmp', 'snmpwalk', 'snmpget', 'mib', 'oid', 'ifxtable', 'switch', '交换机', '接口', '流量', '巡检'],
+  ),
+  ToolMeta(
+    id: ToolIds.syslog,
+    title: 'Syslog 日志接收器',
+    shortTitle: 'Syslog',
+    subtitle: '本地 UDP/TCP 监听（默认 5140），RFC 3164/5424 解析、分级正则过滤与导出',
+    category: ToolModuleIds.ops,
+    icon: Icons.article_outlined,
+    tone: NpTone.warn,
+    offline: true,
+    badge: '新',
+    keywords: ['syslog', 'log', 'rfc3164', 'rfc5424', '514', '5140', '日志', '接收', '告警'],
+  ),
+  ToolMeta(
+    id: ToolIds.ipMatrix,
+    title: 'IP 资产矩阵与 Diff',
+    shortTitle: 'IP矩阵',
+    subtitle: 'CIDR / IP 段 / CSV 并发扫描管理口，16×16 热力格与历史快照变更对比',
+    category: ToolModuleIds.ops,
+    icon: Icons.grid_on_rounded,
+    tone: NpTone.accent,
+    offline: true,
+    badge: '新',
+    keywords: ['ip', 'matrix', 'ipam', 'cidr', 'snapshot', 'diff', 'asset', 'heatmap', '矩阵', '资产', '热力图', '快照'],
+  ),
+  ToolMeta(
+    id: ToolIds.twamp,
+    title: 'TWAMP-Light 探测',
+    shortTitle: 'TWAMP',
+    subtitle: 'RFC 5357 UDP 双向延迟与抖动探测（扣除反射耗时），内置可选反射端',
+    category: ToolModuleIds.ops,
+    icon: Icons.compare_arrows_rounded,
+    tone: NpTone.violet,
+    offline: true,
+    badge: '新',
+    keywords: ['twamp', 'twamp-light', 'rfc5357', '862', 'sla', 'jitter', 'rtt', '反射', '抖动', '双向'],
   ),
 ];
 

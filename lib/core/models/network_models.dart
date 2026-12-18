@@ -653,4 +653,8 @@ class ToolIds {
   static const vendorCli = 'vendor_cli';
   static const opsCalc = 'ops_calc';
   static const optical = 'optical';
+  static const snmp = 'snmp';
+  static const syslog = 'syslog';
+  static const ipMatrix = 'ip_matrix';
+  static const twamp = 'twamp';
 }

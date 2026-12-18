@@ -1,0 +1,155 @@
+name: Publish Release From Run
+
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: 'Source CI workflow run ID containing built artifacts'
+        required: true
+        type: string
+      tag:
+        description: 'Release tag (e.g. v2.4.1)'
+        required: true
+        type: string
+      target_sha:
+        description: 'Commit SHA to tag (defaults to current HEAD)'
+        required: false
+        default: ''
+        type: string
+      note_extra:
+        description: 'Optional banner note appended to release notes'
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Download available artifacts from source run
+        uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          run-id: ${{ inputs.run_id }}
+          path: artifacts
+      - name: Package and publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.tag }}
+          RUN_ID: ${{ inputs.run_id }}
+          TARGET_SHA: ${{ inputs.target_sha }}
+          NOTE_EXTRA: ${{ inputs.note_extra }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          SEMVER="${TAG#v}"
+          SHA="${TARGET_SHA:-$GITHUB_SHA}"
+          SHORT_SHA="${SHA::7}"
+          BUILD_DATE="$(date -u '+%Y-%m-%d %H:%M UTC')"
+          TITLE="NetPulse ${TAG}"
+          mkdir -p dist
+
+          HAS_ANDROID="false"
+          HAS_WIN="false"
+          HAS_MAC="false"
+          HAS_IOS="false"
+
+          if [[ -f artifacts/netpulse-android-apk/app-release.apk ]]; then
+            cp artifacts/netpulse-android-apk/app-release.apk "dist/NetPulse-${TAG}-android.apk"
+            HAS_ANDROID="true"
+          fi
+          if [[ -d artifacts/netpulse-windows ]]; then
+            mkdir -p win_stage/NetPulse
+            cp -r artifacts/netpulse-windows/. win_stage/NetPulse/
+            (cd win_stage && zip -r -q "../dist/NetPulse-${TAG}-windows-x64.zip" NetPulse)
+            HAS_WIN="true"
+          fi
+          if [[ -f artifacts/netpulse-macos/netpulse-macos.zip ]]; then
+            cp artifacts/netpulse-macos/netpulse-macos.zip "dist/NetPulse-${TAG}-macos-arm64.zip"
+            HAS_MAC="true"
+          fi
+          if [[ -f artifacts/netpulse-ios-unsigned/netpulse-ios-unsigned.ipa ]]; then
+            cp artifacts/netpulse-ios-unsigned/netpulse-ios-unsigned.ipa "dist/NetPulse-${TAG}-ios-unsigned.ipa"
+            HAS_IOS="true"
+          fi
+
+          if ! ls dist/NetPulse-* >/dev/null 2>&1; then
+            echo "::error::No matching artifacts found in run ${RUN_ID}"
+            exit 1
+          fi
+
+          (cd dist && sha256sum NetPulse-* > SHA256SUMS.txt)
+          ls -lh dist
+
+          git fetch --tags origin --quiet
+          ALL_TAGS="$(printf '%s\n%s\n' "$(git tag -l 'v[0-9]*')" "${TAG}" | grep -v '^$' | sort -u -V -r || true)"
+          PREV_TAG="$(printf '%s\n' "${ALL_TAGS}" | awk -v t="${TAG}" 'seen {print; exit} $0 == t {seen=1}' || true)"
+
+          NOTES_BODY=""
+          if [[ -f CHANGELOG.md ]]; then
+            NOTES_BODY="$(awk -v ver="${SEMVER}" '
+              BEGIN { prefix = "## v" ver }
+              substr($0, 1, length(prefix)) == prefix && (length($0) == length(prefix) || substr($0, length(prefix) + 1, 1) ~ /[[:space:]-]/) {
+                found = 1; next
+              }
+              found && substr($0, 1, 3) == "## " { exit }
+              found { lines[++n] = $0 }
+              END {
+                s = 1; while (s <= n && lines[s] ~ /^[[:space:]]*$/) s++
+                e = n; while (e >= s && lines[e] ~ /^[[:space:]]*$/) e--
+                for (i = s; i <= e; i++) print lines[i]
+              }
+            ' CHANGELOG.md)"
+          fi
+
+          {
+            echo "**NetPulse ${TAG}** · 跨平台网络诊断与开发工具箱（提交 \`${SHORT_SHA}\` · 产物来源 CI Run \`${RUN_ID}\` · 发布于 ${BUILD_DATE}）"
+            echo ""
+            echo "${NOTES_BODY}"
+            if [[ -n "${NOTE_EXTRA}" ]]; then
+              echo ""
+              echo "> **说明**：${NOTE_EXTRA}"
+            fi
+            echo ""
+            echo "### 下载与安装"
+            echo ""
+            echo "| 平台 | 文件名 | 说明 |"
+            echo "| :--- | :--- | :--- |"
+            if [[ "${HAS_ANDROID}" == "true" ]]; then
+              echo "| **Android** | \`NetPulse-${TAG}-android.apk\` | 安装包，下载后直接安装（如提示未知来源请允许） |"
+            fi
+            if [[ "${HAS_WIN}" == "true" ]]; then
+              echo "| **Windows (x64)** | \`NetPulse-${TAG}-windows-x64.zip\` | 绿色免安装包，解压后运行 \`NetPulse/netpulse.exe\` |"
+            fi
+            if [[ "${HAS_MAC}" == "true" ]]; then
+              echo "| **macOS (Apple Silicon)** | \`NetPulse-${TAG}-macos-arm64.zip\` | 解压得到 \`netpulse.app\`；首次打开若提示无法验证，可执行 \`xattr -cr /path/to/netpulse.app\` |"
+            fi
+            if [[ "${HAS_IOS}" == "true" ]]; then
+              echo "| **iOS（无签名 IPA）** | \`NetPulse-${TAG}-ios-unsigned.ipa\` | 需使用个人 Apple ID 通过 Sideloadly / AltStore / SideStore / Xcode 签名安装 |"
+            else
+              echo "| **iOS（无签名 IPA）** | *待补传* | 因 GitHub macOS arm64 队列拥堵暂缺，恢复后将直接补传至此发行版 |"
+            fi
+            echo "| **校验文件** | \`SHA256SUMS.txt\` | 以上各安装包 SHA-256 完整性校验值 |"
+            if [[ -n "${PREV_TAG}" ]]; then
+              echo ""
+              echo "**完整提交对比**：https://github.com/${GITHUB_REPOSITORY}/compare/${PREV_TAG}...${TAG}"
+            fi
+          } > release_notes.md
+
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" dist/* --clobber
+            gh release edit "${TAG}" --draft=false --title "${TITLE}" --notes-file release_notes.md --latest
+          else
+            gh release create "${TAG}" dist/* \
+              --target "${SHA}" \
+              --title "${TITLE}" \
+              --notes-file release_notes.md \
+              --latest
+          fi

@@ -2,6 +2,21 @@
 
 本文件记录 **NetPulse** 每个正式版本的变更内容；GitHub Actions 在检测到 `pubspec.yaml` 版本号升级（对应 `vX.Y.Z` 标签尚未存在）时，会自动提取此处对应 `## vX.Y.Z` 小节作为 GitHub Release 更新说明，并永久保留该版本的各平台安装包与校验文件。
 
+## v2.3.0 — 2026-12-18
+
+### 新增功能（6 大模块 33 个工具）
+- **全协议终端工作台一期（`SSH + Telnet + Serial Console`）**：基于 `xterm 4.0.0` + `dartssh2 4.5.0` + 自研纯 Dart RFC 854 Telnet + 原生串口通道，支持多标签新建/克隆/关闭、桌面端可折叠三栏（会话/监控 | 终端 | 快捷按钮/SFTP）与移动端 5 页签（`终端 / 会话 / 文件 / 状态 / 按钮`）+ 单行虚拟快捷键条（`ESC / TAB / CTRL / ALT / ^C / 方向键 / | / / / ~ / BRK`）。
+  - **SSH2 与安全凭据库**：支持密码、keyboard-interactive 与 OpenSSH/PEM 私钥（含可选口令与文件导入）、`xterm-256color` PTY 动态 `resize` 与 Keep-Alive；首次连接执行 **TOFU SHA-256 主机指纹校验**，指纹变更弹出红色 MITM 警告并默认断开。凭据默认仅保留在当前会话内存，不落盘；用户可显式设置主密码启用本地 **PBKDF2-HMAC-SHA256 (100k) + AES-256-GCM** 加密凭据库（复用既有 `pointycastle`），支持一键锁定与重置；**导出会话 JSON 严格剔除所有密码与私钥**。
+  - **Telnet（纯 Dart RFC 854）**：完整 IAC 状态机，支持 `ECHO / SGA / TTYPE (xterm-256color) / NAWS / BINARY` 协商、`IAC IAC` 双向转义、`BRK`、`NOP` 反空闲心跳与动态窗口大小调整；所有 Telnet 标签顶部持续显示琥珀色 **明文协议 · 仅限内网/带外管理** 警示条。
+  - **Serial Console 串口**：
+    - **macOS**：内嵌于现有原生通道 `com.cnxin.netpulse/serial`（POSIX `termios` + `DispatchSource` 异步读 + `tcsendbreak` + `DTR/RTS` + `/dev/cu.*` 枚举，支持自定义波特率 `IOSSIOSPEED`，无 `.pbxproj` 改动）。
+    - **Windows**：内嵌于现有原生通道 `com.cnxin.netpulse/serial`（Win32 `FILE_FLAG_OVERLAPPED` 异步读写 + 注册表 `SERIALCOMM` 枚举 + `\\.\COM*` 兼容 `COM10+` + `SetCommBreak` + `DTR/RTS` + 窗口销毁安全清理）。
+    - **Android**：接入 `usb_serial 0.6.0` 支持 USB-OTG 串口线（CP210x / CH340 / FTDI / PL2303 / CDC-ACM，运行时权限弹窗；`AndroidManifest.xml` 声明 `android.hardware.usb.host` 为 `required="false"` 不影响无 OTG 设备安装）。
+    - **iOS**：受苹果系统沙盒限制，普通/无签名应用无法直接读写第三方 USB 串口芯片（仅限 MFi 认证配件），页面如实提示并引导改用 SSH / Telnet。
+    - 内置 `9600 / 115200` 一键预设，完整参数设置（常用/自定义波特率、数据位、校验位、停止位、无/RTS-CTS/XON-XOFF 流控、CR/LF/CRLF、本地回显、BS/DEL）、DTR/RTS 开关、Hex 显示模式与 BREAK 信号（桌面端）。
+  - **类 FinalShell Linux 实时监控 & SFTP**：SSH 连接后单次 POSIX `sh -c` 探测 CPU%、内存/Swap、磁盘占用、网卡实时 `Rx/Tx Mbps` 速率、Top 8 进程与 Docker 容器状态（若远端为交换机/路由器等非 Linux 设备则自动静默停用）；内置流式 SFTP 面板（32 KB 分块，支持浏览、隐藏文件切换、新建目录、重命名、`chmod`、删除、上传/下载进度与取消）。
+  - **类 SecureCRT 运维效率工具**：ANSI 安全且自动跳过全屏备选缓冲（如 `vim`/`top`）的 6 组网工关键字正则高亮（UP/DOWN/告警/接口名/IPv4/MAC）、`UTF-8 / GBK / Latin-1` 跨分片流式解码与编码、缓冲搜索与高亮跳转、19 个多厂商预设快捷命令按钮（`通用 / Huawei / H3C / Cisco / Linux`，支持自定义新增与 `\r`/`\p` 暂停 1 秒）、**安全慢粘贴**（行/字符间隔与随时中止，适配 9600 波特率 Console），以及 **会话日志录制**（支持 `%H/%Y/%M/%D/%h/%m/%s` 模板、去 ANSI 与行时间戳）。
+
 ## v2.2.0 — 2026-12-18
 
 ### 新增功能（零新增第三方依赖 · 6 大模块 32 个工具）

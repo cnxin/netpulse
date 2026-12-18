@@ -6,6 +6,7 @@
 #include <iphlpapi.h>
 #include <wlanapi.h>
 #include <icmpapi.h>
+#include <winreg.h>
 
 #include "flutter_window.h"
 
@@ -15,20 +16,30 @@
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <iterator>
 #include <map>
 #include <optional>
 #include <string>
 #include <thread>
+#include <vector>
 
 #include "flutter/generated_plugin_registrant.h"
 
 namespace {
 
 constexpr UINT kWmIcmpResult = WM_APP + 101;
+constexpr UINT kWmSerialEvent = WM_APP + 102;
 
 struct IcmpAsyncResult {
   uint64_t request_id;
   flutter::EncodableMap payload;
+};
+
+struct SerialEventMsg {
+  int id = 0;
+  bool closed = false;
+  std::vector<uint8_t> data;
+  std::string reason;
 };
 
 flutter::EncodableMap RunWinIcmpProbe(const std::string& ip, int ttl,
@@ -777,6 +788,76 @@ flutter::EncodableMap RunWinScanWifi() {
   return out;
 }
 
+std::wstring Utf8ToWide(const std::string& utf8) {
+  if (utf8.empty()) return L"";
+  const int needed = MultiByteToWideChar(
+      CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()), nullptr, 0);
+  if (needed <= 0) return L"";
+  std::wstring out(static_cast<size_t>(needed), L'\0');
+  MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()),
+                      out.data(), needed);
+  return out;
+}
+
+flutter::EncodableList RunWinListSerialPorts() {
+  struct PortRow {
+    std::string port;
+    std::string device_desc;
+    int com_num;
+  };
+  std::vector<PortRow> rows;
+  HKEY hkey = nullptr;
+  if (RegOpenKeyExW(HKEY_LOCAL_MACHINE, L"HARDWARE\\DEVICEMAP\\SERIALCOMM", 0,
+                    KEY_READ, &hkey) == ERROR_SUCCESS &&
+      hkey) {
+    DWORD index = 0;
+    wchar_t val_name[256];
+    BYTE data_buf[512];
+    while (true) {
+      DWORD name_len = static_cast<DWORD>(std::size(val_name));
+      DWORD data_len = static_cast<DWORD>(sizeof(data_buf));
+      DWORD type = 0;
+      const LONG rc = RegEnumValueW(hkey, index++, val_name, &name_len, nullptr,
+                                    &type, data_buf, &data_len);
+      if (rc == ERROR_NO_MORE_ITEMS) break;
+      if (rc != ERROR_SUCCESS || type != REG_SZ) continue;
+      val_name[std::min<DWORD>(name_len, static_cast<DWORD>(std::size(val_name) - 1))] = L'\0';
+      const auto* wstr = reinterpret_cast<const wchar_t*>(data_buf);
+      const size_t wchars = data_len / sizeof(wchar_t);
+      std::wstring wport(wstr, wchars);
+      while (!wport.empty() && wport.back() == L'\0') wport.pop_back();
+      const std::string port = WideToUtf8(wport.c_str());
+      if (port.empty()) continue;
+      int num = 9999;
+      if (port.size() > 3 && (port[0] == 'C' || port[0] == 'c') &&
+          (port[1] == 'O' || port[1] == 'o') &&
+          (port[2] == 'M' || port[2] == 'm')) {
+        try {
+          num = std::stoi(port.substr(3));
+        } catch (...) {
+          num = 9999;
+        }
+      }
+      rows.push_back(PortRow{port, WideToUtf8(val_name), num});
+    }
+    RegCloseKey(hkey);
+  }
+  std::sort(rows.begin(), rows.end(), [](const PortRow& a, const PortRow& b) {
+    if (a.com_num != b.com_num) return a.com_num < b.com_num;
+    return a.port < b.port;
+  });
+  flutter::EncodableList list;
+  for (const auto& r : rows) {
+    flutter::EncodableMap m;
+    m[flutter::EncodableValue("path")] = flutter::EncodableValue(r.port);
+    m[flutter::EncodableValue("displayName")] = flutter::EncodableValue(r.port);
+    m[flutter::EncodableValue("description")] =
+        flutter::EncodableValue(r.device_desc);
+    list.push_back(flutter::EncodableValue(std::move(m)));
+  }
+  return list;
+}
+
 }  // namespace
 
 FlutterWindow::FlutterWindow(const flutter::DartProject& project)
@@ -806,6 +887,7 @@ bool FlutterWindow::OnCreate() {
   RegisterPlugins(flutter_controller_->engine());
   RegisterIcmpChannel();
   RegisterWifiChannel();
+  RegisterSerialChannel();
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
@@ -943,21 +1025,436 @@ void FlutterWindow::RegisterWifiChannel() {
       });
 }
 
+void FlutterWindow::RegisterSerialChannel() {
+  serial_channel_ =
+      std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
+          flutter_controller_->engine()->messenger(),
+          "com.cnxin.netpulse/serial",
+          &flutter::StandardMethodCodec::GetInstance());
+
+  HWND hwnd = GetHandle();
+  auto lifetime = lifetime_;
+  serial_channel_->SetMethodCallHandler(
+      [this, hwnd, lifetime](
+          const flutter::MethodCall<flutter::EncodableValue>& call,
+          std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>>
+              result) {
+        const std::string& method = call.method_name();
+        if (method == "listPorts") {
+          result->Success(flutter::EncodableValue(RunWinListSerialPorts()));
+          return;
+        }
+        const auto* args =
+            std::get_if<flutter::EncodableMap>(call.arguments());
+        auto get_str = [&](const char* k, const std::string& def) {
+          if (!args) return def;
+          auto it = args->find(flutter::EncodableValue(k));
+          if (it != args->end()) {
+            if (const auto* s = std::get_if<std::string>(&it->second)) {
+              return *s;
+            }
+          }
+          return def;
+        };
+        auto get_int = [&](const char* k, int def) {
+          if (!args) return def;
+          auto it = args->find(flutter::EncodableValue(k));
+          if (it != args->end()) {
+            if (const auto* v = std::get_if<int32_t>(&it->second)) {
+              return static_cast<int>(*v);
+            }
+            if (const auto* v = std::get_if<int64_t>(&it->second)) {
+              return static_cast<int>(*v);
+            }
+          }
+          return def;
+        };
+        auto get_opt_bool = [&](const char* k) -> std::optional<bool> {
+          if (!args) return std::nullopt;
+          auto it = args->find(flutter::EncodableValue(k));
+          if (it != args->end()) {
+            if (const auto* v = std::get_if<bool>(&it->second)) {
+              return *v;
+            }
+          }
+          return std::nullopt;
+        };
+
+        if (method == "open") {
+          flutter::EncodableMap out;
+          const std::string path = get_str("path", "");
+          if (path.empty()) {
+            out[flutter::EncodableValue("ok")] = flutter::EncodableValue(false);
+            out[flutter::EncodableValue("message")] =
+                flutter::EncodableValue("empty serial port path");
+            result->Success(flutter::EncodableValue(std::move(out)));
+            return;
+          }
+          std::wstring dev_path = Utf8ToWide(path);
+          if (dev_path.rfind(L"\\\\.\\", 0) != 0) {
+            dev_path = L"\\\\.\\" + dev_path;
+          }
+          HANDLE h = CreateFileW(dev_path.c_str(), GENERIC_READ | GENERIC_WRITE,
+                                 0, nullptr, OPEN_EXISTING,
+                                 FILE_FLAG_OVERLAPPED, nullptr);
+          if (h == INVALID_HANDLE_VALUE) {
+            const DWORD err = GetLastError();
+            out[flutter::EncodableValue("ok")] = flutter::EncodableValue(false);
+            out[flutter::EncodableValue("message")] = flutter::EncodableValue(
+                "CreateFileW failed for " + path + " (error=" +
+                std::to_string(err) + ")");
+            result->Success(flutter::EncodableValue(std::move(out)));
+            return;
+          }
+
+          SetupComm(h, 4096, 4096);
+          DCB dcb = {};
+          dcb.DCBlength = sizeof(DCB);
+          if (!GetCommState(h, &dcb)) {
+            const DWORD err = GetLastError();
+            CloseHandle(h);
+            out[flutter::EncodableValue("ok")] = flutter::EncodableValue(false);
+            out[flutter::EncodableValue("message")] = flutter::EncodableValue(
+                "GetCommState failed (error=" + std::to_string(err) + ")");
+            result->Success(flutter::EncodableValue(std::move(out)));
+            return;
+          }
+          const int baud = std::max(50, get_int("baudRate", 9600));
+          const int data_bits = std::clamp(get_int("dataBits", 8), 5, 8);
+          const std::string parity = get_str("parity", "none");
+          const std::string stop_bits = get_str("stopBits", "1");
+          const std::string flow = get_str("flowControl", "none");
+
+          dcb.BaudRate = static_cast<DWORD>(baud);
+          dcb.ByteSize = static_cast<BYTE>(data_bits);
+          dcb.fBinary = TRUE;
+          dcb.fParity = (parity != "none") ? TRUE : FALSE;
+          if (parity == "odd") dcb.Parity = ODDPARITY;
+          else if (parity == "even") dcb.Parity = EVENPARITY;
+          else if (parity == "mark") dcb.Parity = MARKPARITY;
+          else if (parity == "space") dcb.Parity = SPACEPARITY;
+          else dcb.Parity = NOPARITY;
+
+          if (stop_bits == "1.5") dcb.StopBits = ONE5STOPBITS;
+          else if (stop_bits == "2") dcb.StopBits = TWOSTOPBITS;
+          else dcb.StopBits = ONESTOPBIT;
+
+          dcb.fOutxCtsFlow = (flow == "rtscts") ? TRUE : FALSE;
+          dcb.fRtsControl = (flow == "rtscts") ? RTS_CONTROL_HANDSHAKE
+                                               : RTS_CONTROL_ENABLE;
+          dcb.fOutxDsrFlow = FALSE;
+          dcb.fDtrControl = DTR_CONTROL_ENABLE;
+          dcb.fDsrSensitivity = FALSE;
+          dcb.fOutX = (flow == "xonxoff") ? TRUE : FALSE;
+          dcb.fInX = (flow == "xonxoff") ? TRUE : FALSE;
+          dcb.fAbortOnError = FALSE;
+
+          if (!SetCommState(h, &dcb)) {
+            const DWORD err = GetLastError();
+            CloseHandle(h);
+            out[flutter::EncodableValue("ok")] = flutter::EncodableValue(false);
+            out[flutter::EncodableValue("message")] = flutter::EncodableValue(
+                "SetCommState failed (error=" + std::to_string(err) + ")");
+            result->Success(flutter::EncodableValue(std::move(out)));
+            return;
+          }
+
+          COMMTIMEOUTS to = {};
+          to.ReadIntervalTimeout = 10;
+          to.ReadTotalTimeoutMultiplier = 0;
+          to.ReadTotalTimeoutConstant = 0;
+          to.WriteTotalTimeoutMultiplier = 0;
+          to.WriteTotalTimeoutConstant = 2000;
+          SetCommTimeouts(h, &to);
+          PurgeComm(h, PURGE_RXCLEAR | PURGE_TXCLEAR);
+
+          auto entry = std::make_shared<SerialPortEntry>();
+          entry->handle = h;
+          entry->stop_event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+          entry->write_event = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+          if (!entry->stop_event || !entry->write_event) {
+            if (entry->stop_event) CloseHandle(entry->stop_event);
+            if (entry->write_event) CloseHandle(entry->write_event);
+            CloseHandle(h);
+            out[flutter::EncodableValue("ok")] = flutter::EncodableValue(false);
+            out[flutter::EncodableValue("message")] =
+                flutter::EncodableValue("CreateEventW failed");
+            result->Success(flutter::EncodableValue(std::move(out)));
+            return;
+          }
+
+          int id = 0;
+          {
+            std::lock_guard<std::mutex> lock(serial_mutex_);
+            id = next_serial_id_++;
+            serial_ports_.emplace(id, entry);
+          }
+
+          entry->reader = std::thread([entry, id, hwnd, lifetime]() {
+            HANDLE read_ev = CreateEventW(nullptr, TRUE, FALSE, nullptr);
+            if (!read_ev) return;
+            uint8_t buf[4096];
+            std::string reason;
+            while (!entry->stop.load()) {
+              ResetEvent(read_ev);
+              OVERLAPPED ov = {};
+              ov.hEvent = read_ev;
+              DWORD got = 0;
+              BOOL ok = ReadFile(entry->handle, buf,
+                                 static_cast<DWORD>(sizeof(buf)), &got, &ov);
+              if (!ok) {
+                const DWORD err = GetLastError();
+                if (err == ERROR_IO_PENDING) {
+                  HANDLE waits[2] = {read_ev, entry->stop_event};
+                  const DWORD wr =
+                      WaitForMultipleObjects(2, waits, FALSE, INFINITE);
+                  if (wr == WAIT_OBJECT_0) {
+                    if (!GetOverlappedResult(entry->handle, &ov, &got, FALSE)) {
+                      const DWORD e2 = GetLastError();
+                      if (e2 == ERROR_OPERATION_ABORTED || entry->stop.load()) {
+                        break;
+                      }
+                      reason = "read error (" + std::to_string(e2) + ")";
+                      break;
+                    }
+                  } else {
+                    CancelIoEx(entry->handle, &ov);
+                    GetOverlappedResult(entry->handle, &ov, &got, TRUE);
+                    break;
+                  }
+                } else if (err == ERROR_OPERATION_ABORTED ||
+                           entry->stop.load()) {
+                  break;
+                } else {
+                  reason = "read error (" + std::to_string(err) + ")";
+                  break;
+                }
+              }
+              if (got > 0 && !entry->stop.load()) {
+                std::lock_guard<std::mutex> lock(lifetime->mutex);
+                if (!lifetime->alive) break;
+                auto* msg = new SerialEventMsg();
+                msg->id = id;
+                msg->closed = false;
+                msg->data.assign(buf, buf + got);
+                if (!PostMessage(hwnd, kWmSerialEvent, 0,
+                                 reinterpret_cast<LPARAM>(msg))) {
+                  delete msg;
+                }
+              }
+            }
+            CloseHandle(read_ev);
+            if (!entry->stop.load()) {
+              std::lock_guard<std::mutex> lock(lifetime->mutex);
+              if (lifetime->alive) {
+                auto* msg = new SerialEventMsg();
+                msg->id = id;
+                msg->closed = true;
+                msg->reason = reason;
+                if (!PostMessage(hwnd, kWmSerialEvent, 0,
+                                 reinterpret_cast<LPARAM>(msg))) {
+                  delete msg;
+                }
+              }
+            }
+          });
+
+          out[flutter::EncodableValue("ok")] = flutter::EncodableValue(true);
+          out[flutter::EncodableValue("id")] = flutter::EncodableValue(id);
+          result->Success(flutter::EncodableValue(std::move(out)));
+          return;
+        }
+
+        const int id = get_int("id", 0);
+        if (method == "write") {
+          std::shared_ptr<SerialPortEntry> entry;
+          {
+            std::lock_guard<std::mutex> lock(serial_mutex_);
+            auto it = serial_ports_.find(id);
+            if (it != serial_ports_.end()) entry = it->second;
+          }
+          if (entry && args) {
+            auto dit = args->find(flutter::EncodableValue("data"));
+            if (dit != args->end()) {
+              if (const auto* bytes =
+                      std::get_if<std::vector<uint8_t>>(&dit->second)) {
+                std::lock_guard<std::mutex> wlock(entry->write_mutex);
+                if (!entry->stop.load() &&
+                    entry->handle != INVALID_HANDLE_VALUE) {
+                  size_t offset = 0;
+                  while (offset < bytes->size() && !entry->stop.load()) {
+                    ResetEvent(entry->write_event);
+                    OVERLAPPED ov = {};
+                    ov.hEvent = entry->write_event;
+                    DWORD written = 0;
+                    const DWORD chunk = static_cast<DWORD>(
+                        std::min<size_t>(bytes->size() - offset, 4096));
+                    BOOL ok = WriteFile(entry->handle, bytes->data() + offset,
+                                        chunk, &written, &ov);
+                    if (!ok) {
+                      if (GetLastError() == ERROR_IO_PENDING) {
+                        if (!GetOverlappedResult(entry->handle, &ov, &written,
+                                                 TRUE)) {
+                          break;
+                        }
+                      } else {
+                        break;
+                      }
+                    }
+                    if (written == 0) break;
+                    offset += written;
+                  }
+                }
+              }
+            }
+          }
+          result->Success();
+          return;
+        }
+
+        if (method == "sendBreak") {
+          std::shared_ptr<SerialPortEntry> entry;
+          {
+            std::lock_guard<std::mutex> lock(serial_mutex_);
+            auto it = serial_ports_.find(id);
+            if (it != serial_ports_.end()) entry = it->second;
+          }
+          if (entry) {
+            std::thread([entry]() {
+              std::lock_guard<std::mutex> wlock(entry->write_mutex);
+              if (entry->stop.load() || entry->handle == INVALID_HANDLE_VALUE) {
+                return;
+              }
+              SetCommBreak(entry->handle);
+              std::this_thread::sleep_for(std::chrono::milliseconds(200));
+              if (entry->handle != INVALID_HANDLE_VALUE) {
+                ClearCommBreak(entry->handle);
+              }
+            }).detach();
+          }
+          result->Success();
+          return;
+        }
+
+        if (method == "setDtrRts") {
+          std::shared_ptr<SerialPortEntry> entry;
+          {
+            std::lock_guard<std::mutex> lock(serial_mutex_);
+            auto it = serial_ports_.find(id);
+            if (it != serial_ports_.end()) entry = it->second;
+          }
+          if (entry) {
+            std::lock_guard<std::mutex> wlock(entry->write_mutex);
+            if (!entry->stop.load() && entry->handle != INVALID_HANDLE_VALUE) {
+              if (auto dtr = get_opt_bool("dtr")) {
+                EscapeCommFunction(entry->handle, *dtr ? SETDTR : CLRDTR);
+              }
+              if (auto rts = get_opt_bool("rts")) {
+                EscapeCommFunction(entry->handle, *rts ? SETRTS : CLRRTS);
+              }
+            }
+          }
+          result->Success();
+          return;
+        }
+
+        if (method == "close") {
+          CloseSerialPort(id);
+          result->Success();
+          return;
+        }
+
+        result->NotImplemented();
+      });
+}
+
+void FlutterWindow::CloseSerialPort(int id) {
+  std::shared_ptr<SerialPortEntry> entry;
+  {
+    std::lock_guard<std::mutex> lock(serial_mutex_);
+    auto it = serial_ports_.find(id);
+    if (it == serial_ports_.end()) return;
+    entry = std::move(it->second);
+    serial_ports_.erase(it);
+  }
+  entry->stop.store(true);
+  if (entry->stop_event) SetEvent(entry->stop_event);
+  if (entry->handle != INVALID_HANDLE_VALUE) {
+    CancelIoEx(entry->handle, nullptr);
+  }
+  if (entry->reader.joinable()) {
+    entry->reader.join();
+  }
+  {
+    std::lock_guard<std::mutex> wlock(entry->write_mutex);
+    if (entry->handle != INVALID_HANDLE_VALUE) {
+      CloseHandle(entry->handle);
+      entry->handle = INVALID_HANDLE_VALUE;
+    }
+    if (entry->stop_event) {
+      CloseHandle(entry->stop_event);
+      entry->stop_event = nullptr;
+    }
+    if (entry->write_event) {
+      CloseHandle(entry->write_event);
+      entry->write_event = nullptr;
+    }
+  }
+}
+
+void FlutterWindow::CloseAllSerialPorts() {
+  std::vector<int> ids;
+  {
+    std::lock_guard<std::mutex> lock(serial_mutex_);
+    ids.reserve(serial_ports_.size());
+    for (const auto& kv : serial_ports_) ids.push_back(kv.first);
+  }
+  for (int id : ids) CloseSerialPort(id);
+}
+
 void FlutterWindow::OnDestroy() {
   {
     std::lock_guard<std::mutex> lock(lifetime_->mutex);
     lifetime_->alive = false;
   }
+  CloseAllSerialPorts();
   icmp_channel_ = nullptr;
   wifi_channel_ = nullptr;
+  serial_channel_ = nullptr;
   HWND hwnd = GetHandle();
   if (hwnd) {
     MSG msg;
     while (PeekMessage(&msg, hwnd, kWmIcmpResult, kWmIcmpResult, PM_REMOVE)) {
       delete reinterpret_cast<IcmpAsyncResult*>(msg.lParam);
     }
+    while (PeekMessage(&msg, hwnd, kWmSerialEvent, kWmSerialEvent, PM_REMOVE)) {
+      delete reinterpret_cast<SerialEventMsg*>(msg.lParam);
+    }
   }
   pending_icmp_results_.clear();
+  if (message == kWmSerialEvent) {
+    std::unique_ptr<SerialEventMsg> ev(
+        reinterpret_cast<SerialEventMsg*>(lparam));
+    if (ev && serial_channel_) {
+      flutter::EncodableMap payload;
+      payload[flutter::EncodableValue("id")] = flutter::EncodableValue(ev->id);
+      if (ev->closed) {
+        payload[flutter::EncodableValue("reason")] =
+            flutter::EncodableValue(ev->reason);
+        serial_channel_->InvokeMethod(
+            "onClosed",
+            std::make_unique<flutter::EncodableValue>(std::move(payload)));
+      } else {
+        payload[flutter::EncodableValue("data")] =
+            flutter::EncodableValue(std::move(ev->data));
+        serial_channel_->InvokeMethod(
+            "onData",
+            std::make_unique<flutter::EncodableValue>(std::move(payload)));
+      }
+    }
+    return 0;
+  }
+
   if (flutter_controller_) {
     flutter_controller_ = nullptr;
   }
@@ -990,6 +1487,29 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
     return 0;
   }
 
+  if (message == kWmSerialEvent) {
+    std::unique_ptr<SerialEventMsg> ev(
+        reinterpret_cast<SerialEventMsg*>(lparam));
+    if (ev && serial_channel_) {
+      flutter::EncodableMap payload;
+      payload[flutter::EncodableValue("id")] = flutter::EncodableValue(ev->id);
+      if (ev->closed) {
+        payload[flutter::EncodableValue("reason")] =
+            flutter::EncodableValue(ev->reason);
+        serial_channel_->InvokeMethod(
+            "onClosed",
+            std::make_unique<flutter::EncodableValue>(std::move(payload)));
+      } else {
+        payload[flutter::EncodableValue("data")] =
+            flutter::EncodableValue(std::move(ev->data));
+        serial_channel_->InvokeMethod(
+            "onData",
+            std::make_unique<flutter::EncodableValue>(std::move(payload)));
+      }
+    }
+    return 0;
+  }
+
   if (flutter_controller_) {
     std::optional<LRESULT> result =
         flutter_controller_->HandleTopLevelWindowProc(hwnd, message, wparam,
@@ -1001,7 +1521,30 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
 
   switch (message) {
     case WM_FONTCHANGE:
-      if (flutter_controller_) {
+      if (message == kWmSerialEvent) {
+    std::unique_ptr<SerialEventMsg> ev(
+        reinterpret_cast<SerialEventMsg*>(lparam));
+    if (ev && serial_channel_) {
+      flutter::EncodableMap payload;
+      payload[flutter::EncodableValue("id")] = flutter::EncodableValue(ev->id);
+      if (ev->closed) {
+        payload[flutter::EncodableValue("reason")] =
+            flutter::EncodableValue(ev->reason);
+        serial_channel_->InvokeMethod(
+            "onClosed",
+            std::make_unique<flutter::EncodableValue>(std::move(payload)));
+      } else {
+        payload[flutter::EncodableValue("data")] =
+            flutter::EncodableValue(std::move(ev->data));
+        serial_channel_->InvokeMethod(
+            "onData",
+            std::make_unique<flutter::EncodableValue>(std::move(payload)));
+      }
+    }
+    return 0;
+  }
+
+  if (flutter_controller_) {
         flutter_controller_->engine()->ReloadSystemFonts();
       }
       break;

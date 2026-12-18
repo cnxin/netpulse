@@ -6,9 +6,11 @@
 #include <flutter/flutter_view_controller.h>
 #include <flutter/method_channel.h>
 
+#include <atomic>
 #include <cstdint>
 #include <memory>
 #include <mutex>
+#include <thread>
 #include <unordered_map>
 
 #include "win32_window.h"
@@ -33,8 +35,20 @@ class FlutterWindow : public Win32Window {
     bool alive = false;
   };
 
+  struct SerialPortEntry {
+    HANDLE handle = INVALID_HANDLE_VALUE;
+    HANDLE stop_event = nullptr;
+    HANDLE write_event = nullptr;
+    std::atomic<bool> stop{false};
+    std::mutex write_mutex;
+    std::thread reader;
+  };
+
   void RegisterIcmpChannel();
   void RegisterWifiChannel();
+  void RegisterSerialChannel();
+  void CloseSerialPort(int id);
+  void CloseAllSerialPorts();
 
   // The project to run.
   flutter::DartProject project_;
@@ -47,6 +61,12 @@ class FlutterWindow : public Win32Window {
 
   // Native Win32 WLAN API channel for current Wi-Fi link & nearby scan.
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> wifi_channel_;
+
+  // Native Win32 overlapped serial port channel for Console / UART.
+  std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> serial_channel_;
+  std::mutex serial_mutex_;
+  int next_serial_id_ = 1;
+  std::unordered_map<int, std::shared_ptr<SerialPortEntry>> serial_ports_;
 
   // Lifetime guard shared with detached ICMP probe worker threads.
   std::shared_ptr<LifetimeState> lifetime_ = std::make_shared<LifetimeState>();

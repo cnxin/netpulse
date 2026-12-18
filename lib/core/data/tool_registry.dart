@@ -76,7 +76,7 @@ const List<ToolModule> kToolModules = [
     id: ToolModuleIds.ops,
     title: '网工运维',
     shortTitle: '网工运维',
-    subtitle: 'SNMP 巡检、Syslog 接收、IP 资产矩阵、TWAMP-Light、PMTUD、配置 Diff 与多厂商 CLI',
+    subtitle: '全协议终端（SSH/Telnet/串口）、SNMP、Syslog、IP 矩阵、TWAMP、PMTUD 与多厂商 CLI',
     icon: Icons.engineering_rounded,
     tone: NpTone.violet,
   ),
@@ -203,7 +203,7 @@ const List<CodecSubItem> kCodecSubItems = [
   ),
 ];
 
-/// Ordered by functional module ([kToolModules]) — 32 tools total.
+/// Ordered by functional module ([kToolModules]) — 33 tools total.
 const List<ToolMeta> kBatch1Tools = [
   // ==================== 连通与测速 (5) ====================
   ToolMeta(
@@ -484,7 +484,22 @@ const List<ToolMeta> kBatch1Tools = [
     keywords: ['bandwidth', 'mbps', 'mtu', 'mss', 'wireguard', 'pppoe', '带宽', '网速', '传输'],
   ),
 
-  // ==================== 网工运维 (5) ====================
+  // ==================== 网工运维 (10) ====================
+  ToolMeta(
+    id: ToolIds.terminal,
+    title: '全协议终端',
+    shortTitle: '终端工作台',
+    subtitle: 'SSH / Telnet / Serial 串口一体化终端，支持 SFTP、Linux 监控、高亮、按钮栏与慢粘贴',
+    category: ToolModuleIds.ops,
+    icon: Icons.terminal_rounded,
+    tone: NpTone.accent,
+    offline: true,
+    badge: '新',
+    keywords: [
+      'ssh', 'sftp', 'telnet', 'serial', 'console', 'com', 'uart', 'tty',
+      'finalshell', 'securecrt', 'xterm', 'putty', '终端', '串口', '文件传输', '跳板',
+    ],
+  ),
   ToolMeta(
     id: ToolIds.pmtud,
     title: '路径 MTU / 巨帧探测',

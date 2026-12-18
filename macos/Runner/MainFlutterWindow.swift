@@ -15,8 +15,10 @@ class MainFlutterWindow: NSWindow {
     qos: .userInitiated
   )
   private let locationManager = CLLocationManager()
+  private let serialManager = MacSerialManager()
   private var icmpChannel: FlutterMethodChannel?
   private var wifiChannel: FlutterMethodChannel?
+  private var serialChannel: FlutterMethodChannel?
 
   override func awakeFromNib() {
     let flutterViewController = FlutterViewController()
@@ -89,7 +91,81 @@ class MainFlutterWindow: NSWindow {
     }
     self.wifiChannel = wChannel
 
+    let sChannel = FlutterMethodChannel(
+      name: "com.cnxin.netpulse/serial",
+      binaryMessenger: flutterViewController.engine.binaryMessenger
+    )
+    let sMgr = serialManager
+    sMgr.onData = { [weak sChannel] id, bytes in
+      DispatchQueue.main.async {
+        sChannel?.invokeMethod(
+          "onData",
+          arguments: ["id": id, "data": FlutterStandardTypedData(bytes: bytes)]
+        )
+      }
+    }
+    sMgr.onClosed = { [weak sChannel] id, reason in
+      DispatchQueue.main.async {
+        sChannel?.invokeMethod("onClosed", arguments: ["id": id, "reason": reason])
+      }
+    }
+    sChannel.setMethodCallHandler { call, result in
+      let args = (call.arguments as? [String: Any]) ?? [:]
+      switch call.method {
+      case "listPorts":
+        result(MacSerialManager.listPorts())
+      case "open":
+        guard let path = args["path"] as? String, !path.isEmpty else {
+          result(["ok": false, "message": "串口路径不能为空"])
+          return
+        }
+        let baud = (args["baudRate"] as? Int) ?? 9600
+        let dataBits = (args["dataBits"] as? Int) ?? 8
+        let parity = (args["parity"] as? String) ?? "none"
+        let stopBits = (args["stopBits"] as? String) ?? "1"
+        let flow = (args["flowControl"] as? String) ?? "none"
+        sMgr.open(
+          path: path, baudRate: baud, dataBits: dataBits,
+          parity: parity, stopBits: stopBits, flowControl: flow
+        ) { payload in
+          DispatchQueue.main.async { result(payload) }
+        }
+      case "write":
+        guard let id = args["id"] as? Int,
+              let typed = args["data"] as? FlutterStandardTypedData
+        else {
+          result(nil)
+          return
+        }
+        sMgr.write(id: id, data: typed.data)
+        result(nil)
+      case "sendBreak":
+        if let id = args["id"] as? Int {
+          sMgr.sendBreak(id: id)
+        }
+        result(nil)
+      case "setDtrRts":
+        if let id = args["id"] as? Int {
+          sMgr.setDtrRts(id: id, dtr: args["dtr"] as? Bool, rts: args["rts"] as? Bool)
+        }
+        result(nil)
+      case "close":
+        if let id = args["id"] as? Int {
+          sMgr.close(id: id)
+        }
+        result(nil)
+      default:
+        result(FlutterMethodNotImplemented)
+      }
+    }
+    self.serialChannel = sChannel
+
     super.awakeFromNib()
+  }
+
+  override func close() {
+    serialManager.closeAll()
+    super.close()
   }
 }
 
@@ -625,6 +701,284 @@ private enum MacWifiBridge {
         errorCode: nil,
         note: "CoreWLAN 扫描失败：\(error.localizedDescription)"
       )
+    }
+  }
+}
+
+private final class MacSerialManager: @unchecked Sendable {
+  private final class PortEntry {
+    let fd: Int32
+    let source: DispatchSourceRead
+    init(fd: Int32, source: DispatchSourceRead) {
+      self.fd = fd
+      self.source = source
+    }
+  }
+
+  // Stable Darwin ioctl request codes (64-bit LP64):
+  // TIOCMBIS = _IOW('t', 108, int), TIOCMBIC = _IOW('t', 107, int), IOSSIOSPEED = _IOW('T', 2, speed_t)
+  private static let kTiocmbis: UInt = 0x8004_746C
+  private static let kTiocmbic: UInt = 0x8004_746B
+  private static let kIossiospeed: UInt = 0x8008_5402
+
+  private let lock = NSLock()
+  private let ioQueue = DispatchQueue(label: "com.cnxin.netpulse.serial", qos: .userInitiated)
+  private var nextId: Int = 1
+  private var ports: [Int: PortEntry] = [:]
+
+  var onData: ((Int, Data) -> Void)?
+  var onClosed: ((Int, String) -> Void)?
+
+  static func listPorts() -> [[String: String]] {
+    let fm = FileManager.default
+    guard let entries = try? fm.contentsOfDirectory(atPath: "/dev") else {
+      return []
+    }
+    var out: [[String: String]] = []
+    for name in entries.sorted() {
+      guard name.hasPrefix("cu.") else { continue }
+      if name == "cu.debug-console" || name == "cu.wlan-debug" { continue }
+      let path = "/dev/\(name)"
+      let lower = name.lowercased()
+      let desc: String
+      if lower.contains("usbserial") || lower.contains("ftdi") {
+        desc = "USB-to-Serial (FTDI / 串口线)"
+      } else if lower.contains("slab_usbtouart") || lower.contains("cp210") {
+        desc = "USB-to-UART (CP210x)"
+      } else if lower.contains("wchusbserial") || lower.contains("ch34") {
+        desc = "USB-to-Serial (CH340/CH341)"
+      } else if lower.contains("usbmodem") {
+        desc = "USB CDC-ACM Modem / Console"
+      } else if lower.contains("pl2303") {
+        desc = "USB-to-Serial (PL2303)"
+      } else if lower.contains("bluetooth") {
+        desc = "Bluetooth 虚拟串口"
+      } else {
+        desc = "macOS POSIX 串口"
+      }
+      out.append(["path": path, "displayName": name, "description": desc])
+    }
+    // Prefer USB serial adapters over Bluetooth entries.
+    return out.sorted { a, b in
+      let aBt = (a["displayName"] ?? "").lowercased().contains("bluetooth")
+      let bBt = (b["displayName"] ?? "").lowercased().contains("bluetooth")
+      if aBt != bBt { return !aBt }
+      return (a["displayName"] ?? "") < (b["displayName"] ?? "")
+    }
+  }
+
+  func open(
+    path: String,
+    baudRate: Int,
+    dataBits: Int,
+    parity: String,
+    stopBits: String,
+    flowControl: String,
+    completion: @escaping @Sendable ([String: Any]) -> Void
+  ) {
+    ioQueue.async { [weak self] in
+      guard let self = self else { return }
+      let fd = path.withCString { cPath in
+        Darwin.open(cPath, O_RDWR | O_NOCTTY | O_NONBLOCK)
+      }
+      if fd < 0 {
+        let err = errno
+        completion(["ok": false, "message": "打开 \(path) 失败：\(String(cString: strerror(err))) (errno=\(err))"])
+        return
+      }
+
+      var tio = termios()
+      if tcgetattr(fd, &tio) != 0 {
+        let err = errno
+        Darwin.close(fd)
+        completion(["ok": false, "message": "读取串口属性失败：\(String(cString: strerror(err)))"])
+        return
+      }
+
+      cfmakeraw(&tio)
+      tio.c_cflag |= tcflag_t(CLOCAL) | tcflag_t(CREAD)
+      tio.c_cflag &= ~tcflag_t(CSIZE)
+      switch dataBits {
+      case 5: tio.c_cflag |= tcflag_t(CS5)
+      case 6: tio.c_cflag |= tcflag_t(CS6)
+      case 7: tio.c_cflag |= tcflag_t(CS7)
+      default: tio.c_cflag |= tcflag_t(CS8)
+      }
+
+      tio.c_cflag &= ~(tcflag_t(PARENB) | tcflag_t(PARODD))
+      switch parity {
+      case "odd":
+        tio.c_cflag |= tcflag_t(PARENB) | tcflag_t(PARODD)
+      case "even":
+        tio.c_cflag |= tcflag_t(PARENB)
+      default:
+        break
+      }
+
+      if stopBits == "2" {
+        tio.c_cflag |= tcflag_t(CSTOPB)
+      } else {
+        tio.c_cflag &= ~tcflag_t(CSTOPB)
+      }
+
+      let rtsCtsMask = tcflag_t(CCTS_OFLOW) | tcflag_t(CRTS_IFLOW)
+      tio.c_cflag &= ~rtsCtsMask
+      tio.c_iflag &= ~(tcflag_t(IXON) | tcflag_t(IXOFF) | tcflag_t(IXANY))
+      if flowControl == "rtscts" {
+        tio.c_cflag |= rtsCtsMask
+      } else if flowControl == "xonxoff" {
+        tio.c_iflag |= tcflag_t(IXON) | tcflag_t(IXOFF)
+      }
+
+      withUnsafeMutableBytes(of: &tio.c_cc) { raw in
+        if Int(VMIN) < raw.count { raw[Int(VMIN)] = 1 }
+        if Int(VTIME) < raw.count { raw[Int(VTIME)] = 0 }
+      }
+
+      let safeBaud = max(50, baudRate)
+      let speedOk = cfsetspeed(&tio, speed_t(safeBaud)) == 0
+      if tcsetattr(fd, TCSANOW, &tio) != 0 {
+        let err = errno
+        Darwin.close(fd)
+        completion(["ok": false, "message": "应用串口参数失败：\(String(cString: strerror(err)))"])
+        return
+      }
+      if !speedOk {
+        var customSpeed = speed_t(safeBaud)
+        _ = withUnsafeMutablePointer(to: &customSpeed) { ptr in
+          ioctl(fd, Self.kIossiospeed, ptr)
+        }
+      }
+      tcflush(fd, TCIOFLUSH)
+
+      // Assert DTR & RTS on open (standard for console cables).
+      var modemBits = Int32(TIOCM_DTR | TIOCM_RTS)
+      _ = withUnsafeMutablePointer(to: &modemBits) { ptr in
+        ioctl(fd, Self.kTiocmbis, ptr)
+      }
+
+      self.lock.lock()
+      let id = self.nextId
+      self.nextId += 1
+      self.lock.unlock()
+
+      let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: self.ioQueue)
+      source.setEventHandler { [weak self] in
+        guard let self = self else { return }
+        var buf = [UInt8](repeating: 0, count: 4096)
+        while true {
+          let n = Darwin.read(fd, &buf, buf.count)
+          if n > 0 {
+            let chunk = Data(buf[0..<n])
+            self.onData?(id, chunk)
+          } else if n == 0 {
+            self.removeAndCancel(id: id, reason: "设备已断开")
+            break
+          } else {
+            let err = errno
+            if err == EAGAIN || err == EWOULDBLOCK || err == EINTR {
+              break
+            }
+            self.removeAndCancel(id: id, reason: String(cString: strerror(err)))
+            break
+          }
+        }
+      }
+      source.setCancelHandler {
+        Darwin.close(fd)
+      }
+
+      self.lock.lock()
+      self.ports[id] = PortEntry(fd: fd, source: source)
+      self.lock.unlock()
+      source.resume()
+
+      completion(["ok": true, "id": id])
+    }
+  }
+
+  func write(id: Int, data: Data) {
+    ioQueue.async { [weak self] in
+      guard let self = self else { return }
+      self.lock.lock()
+      let fd = self.ports[id]?.fd
+      self.lock.unlock()
+      guard let fd = fd, !data.isEmpty else { return }
+      data.withUnsafeBytes { raw in
+        guard let base = raw.baseAddress else { return }
+        var written = 0
+        while written < data.count {
+          let n = Darwin.write(fd, base.advanced(by: written), data.count - written)
+          if n > 0 {
+            written += n
+          } else if errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK {
+            usleep(1000)
+          } else {
+            break
+          }
+        }
+      }
+    }
+  }
+
+  func sendBreak(id: Int) {
+    ioQueue.async { [weak self] in
+      guard let self = self else { return }
+      self.lock.lock()
+      let fd = self.ports[id]?.fd
+      self.lock.unlock()
+      if let fd = fd {
+        _ = tcsendbreak(fd, 0)
+      }
+    }
+  }
+
+  func setDtrRts(id: Int, dtr: Bool?, rts: Bool?) {
+    ioQueue.async { [weak self] in
+      guard let self = self else { return }
+      self.lock.lock()
+      let fd = self.ports[id]?.fd
+      self.lock.unlock()
+      guard let fd = fd else { return }
+      if let dtr = dtr {
+        var bit = Int32(TIOCM_DTR)
+        _ = withUnsafeMutablePointer(to: &bit) { ptr in
+          ioctl(fd, dtr ? Self.kTiocmbis : Self.kTiocmbic, ptr)
+        }
+      }
+      if let rts = rts {
+        var bit = Int32(TIOCM_RTS)
+        _ = withUnsafeMutablePointer(to: &bit) { ptr in
+          ioctl(fd, rts ? Self.kTiocmbis : Self.kTiocmbic, ptr)
+        }
+      }
+    }
+  }
+
+  private func removeAndCancel(id: Int, reason: String) {
+    lock.lock()
+    let entry = ports.removeValue(forKey: id)
+    lock.unlock()
+    if let entry = entry {
+      entry.source.cancel()
+      onClosed?(id, reason)
+    }
+  }
+
+  func close(id: Int) {
+    lock.lock()
+    let entry = ports.removeValue(forKey: id)
+    lock.unlock()
+    entry?.source.cancel()
+  }
+
+  func closeAll() {
+    lock.lock()
+    let all = Array(ports.values)
+    ports.removeAll()
+    lock.unlock()
+    for entry in all {
+      entry.source.cancel()
     }
   }
 }

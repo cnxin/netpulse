@@ -657,4 +657,5 @@ class ToolIds {
   static const syslog = 'syslog';
   static const ipMatrix = 'ip_matrix';
   static const twamp = 'twamp';
+  static const terminal = 'terminal';
 }

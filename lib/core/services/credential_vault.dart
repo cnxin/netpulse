@@ -1,0 +1,247 @@
+import 'dart:convert';
+import 'dart:math' as math;
+import 'dart:typed_data';
+
+import 'package:pointycastle/export.dart' as pc;
+import 'package:shared_preferences/shared_preferences.dart';
+
+import '../models/terminal_models.dart';
+
+/// Local encrypted credential vault using PBKDF2-HMAC-SHA256 (100k iterations) + AES-256-GCM.
+///
+/// Reuses `pointycastle` (no extra native keychain entitlements needed on unsigned macOS/iOS).
+/// By default the vault is NEVER created until the user explicitly sets a master password.
+class CredentialVault {
+  CredentialVault._();
+  static final CredentialVault instance = CredentialVault._();
+
+  static const String _vaultKey = 'np_term_vault_v1';
+  static const int _iterations = 100000;
+  static const int _keyBytes = 32;
+  static const int _saltBytes = 16;
+  static const int _ivBytes = 12;
+
+  Uint8List? _derivedKey;
+  Uint8List? _salt;
+  int _activeIterations = _iterations;
+  Map<String, TerminalSecret> _secrets = {};
+
+  bool get isUnlocked => _derivedKey != null;
+
+  static Uint8List _randomBytes(int count) {
+    final rng = math.Random.secure();
+    return Uint8List.fromList(List<int>.generate(count, (_) => rng.nextInt(256)));
+  }
+
+  static Uint8List deriveKey(String masterPassword, Uint8List salt, {int iterations = _iterations}) {
+    final derivator = pc.PBKDF2KeyDerivator(pc.HMac(pc.SHA256Digest(), 64));
+    derivator.init(pc.Pbkdf2Parameters(salt, iterations, _keyBytes));
+    return derivator.process(Uint8List.fromList(utf8.encode(masterPassword)));
+  }
+
+  static Uint8List encryptAesGcm(Uint8List key, Uint8List iv, Uint8List plaintext) {
+    final cipher = pc.GCMBlockCipher(pc.AESEngine());
+    cipher.init(true, pc.AEADParameters<pc.KeyParameter>(pc.KeyParameter(key), 128, iv, Uint8List(0)));
+    return cipher.process(plaintext);
+  }
+
+  static Uint8List decryptAesGcm(Uint8List key, Uint8List iv, Uint8List ciphertext) {
+    final cipher = pc.GCMBlockCipher(pc.AESEngine());
+    cipher.init(false, pc.AEADParameters<pc.KeyParameter>(pc.KeyParameter(key), 128, iv, Uint8List(0)));
+    return cipher.process(ciphertext);
+  }
+
+  Future<bool> hasVault() async {
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_vaultKey);
+    return raw != null && raw.isNotEmpty;
+  }
+
+  /// Creates a new vault protected by [masterPassword] (or unlocks the existing one).
+  Future<bool> unlockOrCreate(String masterPassword, {int iterations = _iterations}) async {
+    if (masterPassword.isEmpty) return false;
+    final prefs = await SharedPreferences.getInstance();
+    final raw = prefs.getString(_vaultKey);
+    if (raw == null || raw.isEmpty) {
+      final salt = _randomBytes(_saltBytes);
+      final key = deriveKey(masterPassword, salt, iterations: iterations);
+      _salt = salt;
+      _derivedKey = key;
+      _activeIterations = iterations;
+      _secrets = {};
+      await _persist();
+      return true;
+    }
+    try {
+      final env = jsonDecode(raw) as Map<String, dynamic>;
+      final salt = base64Decode(env['s'] as String);
+      final iv = base64Decode(env['i'] as String);
+      final ct = base64Decode(env['c'] as String);
+      final iter = (env['n'] as num?)?.toInt() ?? _iterations;
+      final key = deriveKey(masterPassword, salt, iterations: iter);
+      final pt = decryptAesGcm(key, iv, ct);
+      final map = jsonDecode(utf8.decode(pt)) as Map<String, dynamic>;
+      final loaded = <String, TerminalSecret>{};
+      for (final e in map.entries) {
+        if (e.value is Map<String, dynamic>) {
+          loaded[e.key] = TerminalSecret.fromJson(e.value as Map<String, dynamic>);
+        }
+      }
+      _salt = salt;
+      _derivedKey = key;
+      _activeIterations = iter;
+      _secrets = loaded;
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  void lock() {
+    if (_derivedKey != null) {
+      _derivedKey!.fillRange(0, _derivedKey!.length, 0);
+      _derivedKey = null;
+    }
+    _salt = null;
+    _activeIterations = _iterations;
+    _secrets = {};
+  }
+
+  TerminalSecret? getSecret(String profileId) => isUnlocked ? _secrets[profileId] : null;
+
+  Future<void> putSecret(String profileId, TerminalSecret secret) async {
+    if (!isUnlocked) throw StateError('凭据库未解锁');
+    if (secret.isEmpty) {
+      _secrets.remove(profileId);
+    } else {
+      _secrets[profileId] = secret;
+    }
+    await _persist();
+  }
+
+  Future<void> removeSecret(String profileId) async {
+    if (!isUnlocked) return;
+    if (_secrets.remove(profileId) != null) {
+      await _persist();
+    }
+  }
+
+  Future<void> resetVault() async {
+    lock();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove(_vaultKey);
+  }
+
+  Future<void> _persist() async {
+    final key = _derivedKey;
+    final salt = _salt;
+    if (key == null || salt == null) return;
+    final iv = _randomBytes(_ivBytes);
+    final payload = <String, dynamic>{
+      for (final e in _secrets.entries) e.key: e.value.toJson(),
+    };
+    final ct = encryptAesGcm(key, iv, Uint8List.fromList(utf8.encode(jsonEncode(payload))));
+    final env = {
+      'v': 1,
+      'n': _activeIterations,
+      's': base64Encode(salt),
+      'i': base64Encode(iv),
+      'c': base64Encode(ct),
+    };
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_vaultKey, jsonEncode(env));
+  }
+}
+
+/// Persistence for session profiles (secret-free), TOFU known hosts, highlight rules, and quick buttons.
+class TerminalStore {
+  static const String _profilesKey = 'np_term_profiles_v1';
+  static const String _knownHostsKey = 'np_term_known_hosts_v1';
+  static const String _buttonsKey = 'np_term_buttons_v1';
+
+  static Future<List<TerminalSessionProfile>> loadProfiles() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_profilesKey);
+      if (raw == null || raw.isEmpty) return const [];
+      final list = jsonDecode(raw);
+      if (list is! List) return const [];
+      return list
+          .whereType<Map<String, dynamic>>()
+          .map(TerminalSessionProfile.fromJson)
+          .where((p) => p.id.isNotEmpty)
+          .toList();
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  static Future<void> saveProfiles(List<TerminalSessionProfile> profiles) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_profilesKey, jsonEncode(profiles.map((p) => p.toJson()).toList()));
+  }
+
+  /// Exports session profiles JSON strictly omitting all passwords / private keys.
+  static String exportProfilesJson(List<TerminalSessionProfile> profiles) {
+    return const JsonEncoder.withIndent('  ').convert({
+      'app': 'NetPulse',
+      'type': 'terminal-sessions',
+      'version': 1,
+      'note': 'Secrets (passwords & private keys) are intentionally omitted on export.',
+      'sessions': profiles.map((p) => p.toJson(forExport: true)).toList(),
+    });
+  }
+
+  static List<TerminalSessionProfile> importProfilesJson(String raw) {
+    final decoded = jsonDecode(raw);
+    final list = decoded is Map ? decoded['sessions'] : decoded;
+    if (list is! List) throw const FormatException('无效的会话导出格式');
+    return list
+        .whereType<Map<String, dynamic>>()
+        .map((m) => TerminalSessionProfile.fromJson({...m, 'hasSavedSecret': false}))
+        .toList();
+  }
+
+  static Future<Map<String, KnownHostEntry>> loadKnownHosts() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_knownHostsKey);
+      if (raw == null || raw.isEmpty) return {};
+      final list = jsonDecode(raw);
+      if (list is! List) return {};
+      final out = <String, KnownHostEntry>{};
+      for (final item in list.whereType<Map<String, dynamic>>()) {
+        final e = KnownHostEntry.fromJson(item);
+        if (e.hostKeyId.isNotEmpty) out[e.hostKeyId] = e;
+      }
+      return out;
+    } catch (_) {
+      return {};
+    }
+  }
+
+  static Future<void> saveKnownHost(KnownHostEntry entry) async {
+    final map = await loadKnownHosts();
+    map[entry.hostKeyId] = entry;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_knownHostsKey, jsonEncode(map.values.map((e) => e.toJson()).toList()));
+  }
+
+  static Future<List<QuickButton>> loadQuickButtons() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_buttonsKey);
+      if (raw == null || raw.isEmpty) return List<QuickButton>.from(kDefaultQuickButtons);
+      final list = jsonDecode(raw);
+      if (list is! List) return List<QuickButton>.from(kDefaultQuickButtons);
+      return list.whereType<Map<String, dynamic>>().map(QuickButton.fromJson).toList();
+    } catch (_) {
+      return List<QuickButton>.from(kDefaultQuickButtons);
+    }
+  }
+
+  static Future<void> saveQuickButtons(List<QuickButton> buttons) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_buttonsKey, jsonEncode(buttons.map((b) => b.toJson()).toList()));
+  }
+}

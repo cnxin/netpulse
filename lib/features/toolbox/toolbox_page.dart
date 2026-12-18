@@ -33,6 +33,7 @@ import 'tools/speedtest_page.dart';
 import 'tools/ssl_page.dart';
 import 'tools/subnet_calc_page.dart';
 import 'tools/syslog_page.dart';
+import 'tools/terminal_page.dart';
 import 'tools/twamp_page.dart';
 import 'tools/vendor_cli_page.dart';
 import 'tools/whois_page.dart';
@@ -89,6 +90,7 @@ class _ToolboxPageState extends State<ToolboxPage> {
       ToolIds.syslog => const SyslogPage(),
       ToolIds.ipMatrix => const IpMatrixPage(),
       ToolIds.twamp => const TwampPage(),
+      ToolIds.terminal => const TerminalPage(),
       _ => const SubnetCalcPage(),
     };
   }
@@ -121,6 +123,9 @@ class _ToolboxPageState extends State<ToolboxPage> {
     final ctrl = AppScope.of(context);
 
     if (ctrl.activeToolId != null) {
+      if (ctrl.activeToolId == ToolIds.terminal) {
+        return SizedBox.expand(child: _buildActiveTool(ctrl.activeToolId!));
+      }
       return Align(
         alignment: Alignment.topCenter,
         child: ConstrainedBox(

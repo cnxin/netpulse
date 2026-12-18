@@ -97,8 +97,10 @@ class _TracerouteViewState extends State<TracerouteView> {
 
   String _fmtMs(double? v) => v == null ? '—' : v.toStringAsFixed(1);
 
-  void _copyResults() {
-    final header = '#\tHost\tLoss%\tSnt\tLast\tAvg\tBest\tWrst\tStDev\tGeo';
+  void _copyResults(bool zh) {
+    final header = zh
+        ? '#\t节点\t丢包率\t发送\t最近\t平均\t最快\t最慢\t抖动\t归属地'
+        : '#\tHost\tLoss%\tSnt\tLast\tAvg\tBest\tWrst\tStDev\tGeo';
     final rows = _hops.map((h) {
       final geo = [h.geo, h.asn].where((e) => e != null && e.isNotEmpty).join(' ');
       return '${h.hop}\t${h.ip ?? "*"}\t${h.lossPercent.toStringAsFixed(0)}%\t${h.sent}\t'
@@ -112,6 +114,7 @@ class _TracerouteViewState extends State<TracerouteView> {
   Widget build(BuildContext context) {
     final t = NetPulseTokens.of(context);
     final ctrl = AppScope.of(context);
+    final zh = ctrl.traceLabelsZh;
     final maxAvg = _hops.map((h) => h.avgMs ?? 0.0).fold<double>(50.0, math.max);
 
     final subtitleParts = <String>[
@@ -222,17 +225,22 @@ class _TracerouteViewState extends State<TracerouteView> {
         NpSectionHeader(
           title: _mtr ? 'MTR 逐跳统计' : '路由追踪路径',
           subtitle: subtitleParts.join(' · '),
-          trailing: Row(
-            mainAxisSize: MainAxisSize.min,
+          trailing: Wrap(
+            spacing: 8,
+            runSpacing: 6,
+            crossAxisAlignment: WrapCrossAlignment.center,
             children: [
-              if (_engineLabel != null) ...[
+              _LangTogglePill(
+                key: const Key('trace_lang_toggle'),
+                isZh: zh,
+                onTap: ctrl.toggleTraceLabelsLang,
+              ),
+              if (_engineLabel != null)
                 NpPill(
                   _engineLabel!,
                   tone: _engineLabel!.startsWith('原生') ? NpTone.accent : NpTone.warn,
                   rounded: true,
                 ),
-                const SizedBox(width: 8),
-              ],
               if (_running)
                 SizedBox(
                   width: 14,
@@ -241,7 +249,7 @@ class _TracerouteViewState extends State<TracerouteView> {
                 )
               else if (_hops.isNotEmpty)
                 InkWell(
-                  onTap: _copyResults,
+                  onTap: () => _copyResults(zh),
                   borderRadius: BorderRadius.circular(6),
                   child: Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
@@ -278,30 +286,42 @@ class _TracerouteViewState extends State<TracerouteView> {
                                   width: 28,
                                   child: Text('#', style: _hdrStyle(t)),
                                 ),
-                                Expanded(child: Text('节点', style: _hdrStyle(t))),
-                                SizedBox(
-                                  width: 82,
-                                  child: Text('丢包 (发)', textAlign: TextAlign.right, style: _hdrStyle(t)),
+                                Expanded(child: Text(zh ? '节点' : 'Host', style: _hdrStyle(t))),
+                                _hdrCell(
+                                  zh ? '丢包 (发)' : 'Loss% (Snt)',
+                                  zh ? '丢包率与已发包数 (Loss% / Snt)' : '丢包 (发)',
+                                  82,
+                                  t,
                                 ),
-                                SizedBox(
-                                  width: 58,
-                                  child: Text('Last', textAlign: TextAlign.right, style: _hdrStyle(t)),
+                                _hdrCell(
+                                  zh ? '最近' : 'Last',
+                                  zh ? '最近一次延迟 (Last, ms)' : '最近 (ms)',
+                                  58,
+                                  t,
                                 ),
-                                SizedBox(
-                                  width: 58,
-                                  child: Text('Avg', textAlign: TextAlign.right, style: _hdrStyle(t)),
+                                _hdrCell(
+                                  zh ? '平均' : 'Avg',
+                                  zh ? '平均延迟 (Avg, ms)' : '平均 (ms)',
+                                  58,
+                                  t,
                                 ),
-                                SizedBox(
-                                  width: 58,
-                                  child: Text('Best', textAlign: TextAlign.right, style: _hdrStyle(t)),
+                                _hdrCell(
+                                  zh ? '最快' : 'Best',
+                                  zh ? '最小延迟 (Best, ms)' : '最快 (ms)',
+                                  58,
+                                  t,
                                 ),
-                                SizedBox(
-                                  width: 58,
-                                  child: Text('Wrst', textAlign: TextAlign.right, style: _hdrStyle(t)),
+                                _hdrCell(
+                                  zh ? '最慢' : 'Wrst',
+                                  zh ? '最大延迟 (Wrst, ms)' : '最慢 (ms)',
+                                  58,
+                                  t,
                                 ),
-                                SizedBox(
-                                  width: 56,
-                                  child: Text('StDev', textAlign: TextAlign.right, style: _hdrStyle(t)),
+                                _hdrCell(
+                                  zh ? '抖动' : 'StDev',
+                                  zh ? '延迟标准差 (StDev, ms)' : '抖动 / 标准差 (ms)',
+                                  56,
+                                  t,
                                 ),
                               ],
                             ),
@@ -311,7 +331,7 @@ class _TracerouteViewState extends State<TracerouteView> {
                           physics: const NeverScrollableScrollPhysics(),
                           itemCount: _hops.length,
                           separatorBuilder: (_, _) => Divider(height: 1, color: t.border),
-                          itemBuilder: (_, i) => _buildHopRow(context, t, _hops[i], maxAvg, wide),
+                          itemBuilder: (_, i) => _buildHopRow(context, t, _hops[i], maxAvg, wide, zh),
                         ),
                       ],
                     );
@@ -328,12 +348,21 @@ class _TracerouteViewState extends State<TracerouteView> {
         color: t.muted,
       );
 
+  Widget _hdrCell(String label, String tooltip, double width, NetPulseTokens t) => SizedBox(
+        width: width,
+        child: Tooltip(
+          message: tooltip,
+          child: Text(label, textAlign: TextAlign.right, style: _hdrStyle(t)),
+        ),
+      );
+
   Widget _buildHopRow(
     BuildContext context,
     NetPulseTokens t,
     TraceHop h,
     double maxAvg,
     bool wide,
+    bool zh,
   ) {
     final avg = h.avgMs;
     final ratio = avg == null ? 0.0 : (avg / maxAvg).clamp(0.04, 1.0);
@@ -462,10 +491,10 @@ class _TracerouteViewState extends State<TracerouteView> {
                 spacing: 10,
                 runSpacing: 2,
                 children: [
-                  _miniStat(context, 'Last', _fmtMs(h.lastMs), t),
-                  _miniStat(context, 'Best', _fmtMs(h.bestMs), t),
-                  _miniStat(context, 'Wrst', _fmtMs(h.worstMs), t),
-                  _miniStat(context, 'StDev', _fmtMs(h.stdevMs), t),
+                  _miniStat(context, zh ? '最近' : 'Last', _fmtMs(h.lastMs), t),
+                  _miniStat(context, zh ? '最快' : 'Best', _fmtMs(h.bestMs), t),
+                  _miniStat(context, zh ? '最慢' : 'Wrst', _fmtMs(h.worstMs), t),
+                  _miniStat(context, zh ? '抖动' : 'StDev', _fmtMs(h.stdevMs), t),
                 ],
               ),
             ),
@@ -503,6 +532,61 @@ class _TracerouteViewState extends State<TracerouteView> {
     return Text(
       '$label $value',
       style: monoText(context, size: 11, color: t.muted),
+    );
+  }
+}
+
+class _LangTogglePill extends StatelessWidget {
+  const _LangTogglePill({
+    super.key,
+    required this.isZh,
+    required this.onTap,
+  });
+
+  final bool isZh;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = NetPulseTokens.of(context);
+    return Tooltip(
+      message: isZh ? '切换延迟指标列为英文 (Last/Avg/Best/Wrst/StDev)' : '切换延迟指标列为中文 (最近/平均/最快/最慢/抖动)',
+      child: Material(
+        color: t.surface2,
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(999),
+          side: BorderSide(color: t.border),
+        ),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3.5),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  '中',
+                  style: TextStyle(
+                    fontSize: 11,
+                    fontWeight: isZh ? FontWeight.w700 : FontWeight.w400,
+                    color: isZh ? t.accent : t.muted,
+                  ),
+                ),
+                Text(' / ', style: TextStyle(fontSize: 10.5, color: t.borderStrong)),
+                Text(
+                  'EN',
+                  style: TextStyle(
+                    fontSize: 10.5,
+                    fontWeight: !isZh ? FontWeight.w700 : FontWeight.w400,
+                    color: !isZh ? t.accent : t.muted,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
     );
   }
 }

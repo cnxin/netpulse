@@ -1,4 +1,6 @@
 import Cocoa
+import CoreLocation
+import CoreWLAN
 import Darwin
 import FlutterMacOS
 
@@ -8,7 +10,13 @@ class MainFlutterWindow: NSWindow {
     qos: .userInitiated,
     attributes: .concurrent
   )
+  private let wifiQueue = DispatchQueue(
+    label: "com.cnxin.netpulse.wifi",
+    qos: .userInitiated
+  )
+  private let locationManager = CLLocationManager()
   private var icmpChannel: FlutterMethodChannel?
+  private var wifiChannel: FlutterMethodChannel?
 
   override func awakeFromNib() {
     let flutterViewController = FlutterViewController()
@@ -49,6 +57,37 @@ class MainFlutterWindow: NSWindow {
       }
     }
     self.icmpChannel = channel
+
+    let wChannel = FlutterMethodChannel(
+      name: "com.cnxin.netpulse/wifi",
+      binaryMessenger: flutterViewController.engine.binaryMessenger
+    )
+    let wQueue = wifiQueue
+    let locMgr = locationManager
+    wChannel.setMethodCallHandler { call, result in
+      switch call.method {
+      case "getCurrentWifi":
+        let authorized = MacWifiBridge.isLocationAuthorized(locMgr)
+        wQueue.async {
+          let payload = MacWifiBridge.getCurrentWifi(locationAuthorized: authorized)
+          DispatchQueue.main.async { result(payload.toDict()) }
+        }
+      case "scanWifi":
+        let authorized = MacWifiBridge.isLocationAuthorized(locMgr)
+        wQueue.async {
+          let payload = MacWifiBridge.scanWifi(locationAuthorized: authorized)
+          DispatchQueue.main.async { result(payload.toDict()) }
+        }
+      case "requestPermission":
+        DispatchQueue.main.async {
+          locMgr.requestWhenInUseAuthorization()
+          result(MacWifiBridge.isLocationAuthorized(locMgr))
+        }
+      default:
+        result(FlutterMethodNotImplemented)
+      }
+    }
+    self.wifiChannel = wChannel
 
     super.awakeFromNib()
   }
@@ -240,6 +279,326 @@ private enum MacIcmpProbe {
           return MacIcmpProbeOutput(status: type == 11 ? "ttl_exceeded" : "dest_unreach", ip: senderIp, rttMs: rttMs, code: Int(code), message: nil)
         }
       }
+    }
+  }
+}
+
+
+private struct MacWifiCurrentPayload: Sendable {
+  let supported: Bool
+  let connected: Bool
+  let ssid: String?
+  let bssid: String?
+  let isRedacted: Bool
+  let needsLocationPermission: Bool
+  let rssiDbm: Int?
+  let noiseDbm: Int?
+  let channelNumber: Int?
+  let channelWidthMhz: Int?
+  let band: String?
+  let txRateMbps: Double?
+  let phyMode: String?
+  let security: String?
+  let interfaceName: String?
+  let countryCode: String?
+  let errorCode: String?
+
+  func toDict() -> [String: Any] {
+    var d: [String: Any] = [
+      "supported": supported,
+      "connected": connected,
+      "isRedacted": isRedacted,
+      "needsLocationPermission": needsLocationPermission,
+      "source": "CoreWLAN",
+    ]
+    if let ssid = ssid, !ssid.isEmpty { d["ssid"] = ssid }
+    if let bssid = bssid, !bssid.isEmpty { d["bssid"] = bssid }
+    if let rssiDbm = rssiDbm { d["rssiDbm"] = rssiDbm }
+    if let noiseDbm = noiseDbm { d["noiseDbm"] = noiseDbm }
+    if let channelNumber = channelNumber { d["channelNumber"] = channelNumber }
+    if let channelWidthMhz = channelWidthMhz { d["channelWidthMhz"] = channelWidthMhz }
+    if let band = band, !band.isEmpty { d["band"] = band }
+    if let txRateMbps = txRateMbps, txRateMbps > 0 { d["txRateMbps"] = txRateMbps }
+    if let phyMode = phyMode, !phyMode.isEmpty { d["phyMode"] = phyMode }
+    if let security = security, !security.isEmpty { d["security"] = security }
+    if let interfaceName = interfaceName, !interfaceName.isEmpty { d["interfaceName"] = interfaceName }
+    if let countryCode = countryCode, !countryCode.isEmpty { d["countryCode"] = countryCode }
+    if let errorCode = errorCode, !errorCode.isEmpty { d["errorCode"] = errorCode }
+    return d
+  }
+}
+
+private struct MacWifiNetworkItem: Sendable {
+  let ssid: String?
+  let bssid: String?
+  let isRedacted: Bool
+  let isCurrent: Bool
+  let rssiDbm: Int
+  let noiseDbm: Int
+  let channelNumber: Int?
+  let channelWidthMhz: Int
+  let band: String?
+  let phyMode: String?
+  let security: String?
+
+  func toDict() -> [String: Any] {
+    var d: [String: Any] = [
+      "isRedacted": isRedacted,
+      "isCurrent": isCurrent,
+      "rssiDbm": rssiDbm,
+      "noiseDbm": noiseDbm,
+      "channelWidthMhz": channelWidthMhz,
+    ]
+    if let ssid = ssid, !ssid.isEmpty { d["ssid"] = ssid }
+    if let bssid = bssid, !bssid.isEmpty { d["bssid"] = bssid }
+    if let channelNumber = channelNumber { d["channelNumber"] = channelNumber }
+    if let band = band, !band.isEmpty { d["band"] = band }
+    if let phyMode = phyMode, !phyMode.isEmpty { d["phyMode"] = phyMode }
+    if let security = security, !security.isEmpty { d["security"] = security }
+    return d
+  }
+}
+
+private struct MacWifiScanPayload: Sendable {
+  let supported: Bool
+  let needsLocationPermission: Bool
+  let currentBssid: String?
+  let networks: [MacWifiNetworkItem]
+  let errorCode: String?
+  let note: String?
+
+  func toDict() -> [String: Any] {
+    var d: [String: Any] = [
+      "supported": supported,
+      "needsLocationPermission": needsLocationPermission,
+      "source": "CoreWLAN",
+      "networks": networks.map { $0.toDict() },
+    ]
+    if let currentBssid = currentBssid, !currentBssid.isEmpty { d["currentBssid"] = currentBssid }
+    if let errorCode = errorCode, !errorCode.isEmpty { d["errorCode"] = errorCode }
+    if let note = note, !note.isEmpty { d["note"] = note }
+    return d
+  }
+}
+
+private enum MacWifiBridge {
+  static func isLocationAuthorized(_ mgr: CLLocationManager) -> Bool {
+    if #available(macOS 11.0, *) {
+      let st = mgr.authorizationStatus
+      return st == .authorizedAlways || st == .authorized
+    }
+    return CLLocationManager.authorizationStatus() == .authorizedAlways
+  }
+
+  private static func primaryInterface() -> CWInterface? {
+    let client = CWWiFiClient.shared()
+    if let def = client.interface() {
+      return def
+    }
+    return client.interfaces()?.first
+  }
+
+  private static func bandString(_ raw: Int) -> String? {
+    switch raw {
+    case 1: return "2.4 GHz"
+    case 2: return "5 GHz"
+    case 3: return "6 GHz"
+    default: return nil
+    }
+  }
+
+  private static func widthMhz(_ raw: Int) -> Int? {
+    switch raw {
+    case 1: return 20
+    case 2: return 40
+    case 3: return 80
+    case 4: return 160
+    case 5: return 320
+    default: return nil
+    }
+  }
+
+  private static func phyString(_ raw: Int) -> String? {
+    switch raw {
+    case 1: return "802.11a"
+    case 2: return "802.11b"
+    case 3: return "802.11g"
+    case 4: return "Wi-Fi 4 (802.11n)"
+    case 5: return "Wi-Fi 5 (802.11ac)"
+    case 6: return "Wi-Fi 6 (802.11ax)"
+    case 7: return "Wi-Fi 7 (802.11be)"
+    default: return nil
+    }
+  }
+
+  private static func securityString(_ raw: Int) -> String? {
+    switch raw {
+    case 0: return "Open"
+    case 1: return "WEP"
+    case 2: return "WPA-PSK"
+    case 3: return "WPA/WPA2-PSK"
+    case 4: return "WPA2-PSK"
+    case 5: return "WPA/WPA2"
+    case 6: return "Dynamic WEP"
+    case 7: return "WPA-Enterprise"
+    case 8: return "WPA/WPA2-Enterprise"
+    case 9: return "WPA2-Enterprise"
+    case 10: return "Enterprise"
+    case 11: return "WPA3-SAE"
+    case 12: return "WPA3-Enterprise"
+    case 13: return "WPA2/WPA3-SAE"
+    case 14: return "OWE"
+    case 15: return "OWE-Transition"
+    default: return nil
+    }
+  }
+
+  private static func networkPhyString(_ net: CWNetwork) -> String? {
+    for raw in [7, 6, 5, 4, 3, 1, 2] {
+      if let mode = CWPHYMode(rawValue: raw), net.supportsPHYMode(mode) {
+        return phyString(raw)
+      }
+    }
+    return nil
+  }
+
+  private static func networkSecurityString(_ net: CWNetwork) -> String? {
+    for raw in [13, 11, 12, 4, 9, 3, 2, 8, 7, 15, 14, 1, 6, 0] {
+      if let sec = CWSecurity(rawValue: raw), net.supportsSecurity(sec) {
+        return securityString(raw)
+      }
+    }
+    return nil
+  }
+
+  static func getCurrentWifi(locationAuthorized: Bool) -> MacWifiCurrentPayload {
+    guard let iface = primaryInterface() else {
+      return MacWifiCurrentPayload(
+        supported: true, connected: false, ssid: nil, bssid: nil, isRedacted: false,
+        needsLocationPermission: false, rssiDbm: nil, noiseDbm: nil, channelNumber: nil,
+        channelWidthMhz: nil, band: nil, txRateMbps: nil, phyMode: nil, security: nil,
+        interfaceName: nil, countryCode: nil, errorCode: "no_interface"
+      )
+    }
+    if !iface.powerOn() {
+      return MacWifiCurrentPayload(
+        supported: true, connected: false, ssid: nil, bssid: nil, isRedacted: false,
+        needsLocationPermission: false, rssiDbm: nil, noiseDbm: nil, channelNumber: nil,
+        channelWidthMhz: nil, band: nil, txRateMbps: nil, phyMode: nil, security: nil,
+        interfaceName: iface.interfaceName, countryCode: nil, errorCode: "wifi_disabled"
+      )
+    }
+    let ch = iface.wlanChannel()
+    let rssi = iface.rssiValue()
+    let noise = iface.noiseMeasurement()
+    let connected = (ch != nil && ch!.channelNumber > 0) || rssi != 0
+    if !connected {
+      return MacWifiCurrentPayload(
+        supported: true, connected: false, ssid: nil, bssid: nil, isRedacted: false,
+        needsLocationPermission: false, rssiDbm: nil, noiseDbm: nil, channelNumber: nil,
+        channelWidthMhz: nil, band: nil, txRateMbps: nil, phyMode: nil, security: nil,
+        interfaceName: iface.interfaceName, countryCode: iface.countryCode(), errorCode: nil
+      )
+    }
+    let ssid = iface.ssid()
+    let bssid = iface.bssid()?.uppercased()
+    let redacted = (ssid == nil && !locationAuthorized)
+    return MacWifiCurrentPayload(
+      supported: true,
+      connected: true,
+      ssid: ssid,
+      bssid: bssid,
+      isRedacted: redacted,
+      needsLocationPermission: redacted,
+      rssiDbm: rssi != 0 ? rssi : nil,
+      noiseDbm: noise != 0 ? noise : nil,
+      channelNumber: ch?.channelNumber,
+      channelWidthMhz: ch != nil ? widthMhz(ch!.channelWidth.rawValue) : nil,
+      band: ch != nil ? bandString(ch!.channelBand.rawValue) : nil,
+      txRateMbps: iface.transmitRate(),
+      phyMode: phyString(iface.activePHYMode().rawValue),
+      security: securityString(iface.security().rawValue),
+      interfaceName: iface.interfaceName,
+      countryCode: iface.countryCode(),
+      errorCode: nil
+    )
+  }
+
+  static func scanWifi(locationAuthorized: Bool) -> MacWifiScanPayload {
+    guard let iface = primaryInterface() else {
+      return MacWifiScanPayload(
+        supported: true, needsLocationPermission: false, currentBssid: nil,
+        networks: [], errorCode: "no_interface", note: nil
+      )
+    }
+    if !iface.powerOn() {
+      return MacWifiScanPayload(
+        supported: true, needsLocationPermission: false, currentBssid: nil,
+        networks: [], errorCode: "wifi_disabled", note: nil
+      )
+    }
+    let currentBssid = iface.bssid()?.uppercased()
+    let currentCh = iface.wlanChannel()?.channelNumber
+    let currentBand = iface.wlanChannel() != nil ? bandString(iface.wlanChannel()!.channelBand.rawValue) : nil
+    do {
+      let found = try iface.scanForNetworks(withName: nil)
+      var items: [MacWifiNetworkItem] = []
+      var anyRedacted = false
+      for net in found {
+        let ch = net.wlanChannel
+        let bssid = net.bssid?.uppercased()
+        let ssid = net.ssid
+        let redacted = (ssid == nil && !locationAuthorized)
+        if redacted { anyRedacted = true }
+        let band = ch != nil ? bandString(ch!.channelBand.rawValue) : nil
+        let isCur = (currentBssid != nil && bssid != nil && bssid == currentBssid)
+        items.append(MacWifiNetworkItem(
+          ssid: ssid,
+          bssid: bssid,
+          isRedacted: redacted,
+          isCurrent: isCur,
+          rssiDbm: net.rssiValue,
+          noiseDbm: net.noiseMeasurement,
+          channelNumber: ch?.channelNumber,
+          channelWidthMhz: (ch != nil ? widthMhz(ch!.channelWidth.rawValue) : nil) ?? 20,
+          band: band,
+          phyMode: networkPhyString(net),
+          security: networkSecurityString(net)
+        ))
+      }
+      // If macOS redacted all BSSIDs, ensure the currently connected link isn't lost if scan returned empty.
+      if items.isEmpty, let cCh = currentCh, cCh > 0 {
+        items.append(MacWifiNetworkItem(
+          ssid: iface.ssid(),
+          bssid: currentBssid,
+          isRedacted: !locationAuthorized && iface.ssid() == nil,
+          isCurrent: true,
+          rssiDbm: iface.rssiValue(),
+          noiseDbm: iface.noiseMeasurement(),
+          channelNumber: cCh,
+          channelWidthMhz: (iface.wlanChannel() != nil ? widthMhz(iface.wlanChannel()!.channelWidth.rawValue) : nil) ?? 20,
+          band: currentBand,
+          phyMode: phyString(iface.activePHYMode().rawValue),
+          security: securityString(iface.security().rawValue)
+        ))
+      }
+      return MacWifiScanPayload(
+        supported: true,
+        needsLocationPermission: anyRedacted || (!locationAuthorized && currentBssid == nil),
+        currentBssid: currentBssid,
+        networks: items,
+        errorCode: nil,
+        note: nil
+      )
+    } catch {
+      return MacWifiScanPayload(
+        supported: true,
+        needsLocationPermission: !locationAuthorized,
+        currentBssid: currentBssid,
+        networks: [],
+        errorCode: nil,
+        note: "CoreWLAN 扫描失败：\(error.localizedDescription)"
+      )
     }
   }
 }

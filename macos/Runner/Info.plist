@@ -28,5 +28,9 @@
 	<string>MainMenu</string>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
+	<key>NSLocationUsageDescription</key>
+	<string>NetPulse 需要定位权限以读取当前及周边 Wi-Fi 的 SSID 与 BSSID（仅在本地展示，不会上传位置信息）。</string>
+	<key>NSLocationWhenInUseUsageDescription</key>
+	<string>NetPulse 需要定位权限以读取当前及周边 Wi-Fi 的 SSID 与 BSSID（仅在本地展示，不会上传位置信息）。</string>
 </dict>
 </plist>

@@ -34,6 +34,7 @@ class FlutterWindow : public Win32Window {
   };
 
   void RegisterIcmpChannel();
+  void RegisterWifiChannel();
 
   // The project to run.
   flutter::DartProject project_;
@@ -43,6 +44,9 @@ class FlutterWindow : public Win32Window {
 
   // Native unprivileged ICMP channel for traceroute / MTR.
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> icmp_channel_;
+
+  // Native Win32 WLAN API channel for current Wi-Fi link & nearby scan.
+  std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> wifi_channel_;
 
   // Lifetime guard shared with detached ICMP probe worker threads.
   std::shared_ptr<LifetimeState> lifetime_ = std::make_shared<LifetimeState>();

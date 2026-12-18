@@ -292,14 +292,14 @@ const List<ToolMeta> kBatch1Tools = [
   ),
   ToolMeta(
     id: ToolIds.wifiInfo,
-    title: 'Wi-Fi 信号与链路',
-    shortTitle: 'Wi-Fi信号',
-    subtitle: '查看当前 Wi-Fi 信道、频段、速率与信号质量趋势（桌面端）',
+    title: 'Wi-Fi 扫描与分析',
+    shortTitle: 'Wi-Fi扫描',
+    subtitle: '查看当前链路信号、扫描周边 Wi-Fi 信道与 2.4/5/6G 拥挤度分析',
     category: ToolModuleIds.lan,
     icon: Icons.wifi_find_rounded,
     tone: NpTone.accent,
     offline: true,
-    keywords: ['wifi', 'wlan', 'rssi', 'signal', 'channel', '信号', '信道'],
+    keywords: ['wifi', 'wlan', 'scan', 'rssi', 'signal', 'channel', 'ssid', 'bssid', '扫', '扫描', '信号', '信道', '频段'],
   ),
 
   // ==================== 域名与站长 (5) ====================

@@ -3,6 +3,7 @@ import '../models/batch3_models.dart';
 import '../models/network_models.dart';
 import '../models/v2_models.dart';
 import 'address_converter.dart';
+import 'wifi_math.dart';
 
 /// Pure-Dart parsers for standard OS networking command outputs
 /// (macOS, Windows, Linux/Android). Isolated for easy unit testing.
@@ -707,68 +708,335 @@ class SystemParsers {
     return anomalies;
   }
 
-  /// Parses Windows `netsh wlan show interfaces` output.
+  /// Parses Windows `netsh wlan show interfaces` output (English or Chinese UTF-8).
   static WifiInfo? parseWindowsWlan(String output) {
     String? pick(List<String> keys) {
       for (final k in keys) {
-        final m = RegExp('^\\s*${RegExp.escape(k)}\\s*:\\s*(.+)\$', multiLine: true, caseSensitive: false)
+        final m = RegExp('^\\s*${RegExp.escape(k)}\\s*[:：]\\s*(.+)\$', multiLine: true, caseSensitive: false)
             .firstMatch(output);
-        if (m != null) return m.group(1)!.trim();
+        if (m != null) {
+          final v = m.group(1)!.trim();
+          if (v.isNotEmpty) return v;
+        }
       }
       return null;
     }
+
     final ssid = pick(['SSID']);
-    if (ssid == null || ssid.isEmpty) return null;
     final sigStr = pick(['Signal', '信号'])?.replaceAll('%', '').trim();
     final sig = int.tryParse(sigStr ?? '');
+    final chRaw = pick(['Channel', '信道']);
+    final chNum = WifiMath.parseChannelNumber(chRaw);
+    if ((ssid == null || ssid.isEmpty) && sig == null && chNum == null) return null;
+    final bandRaw = pick(['Band', '频段']);
+    final band = WifiMath.normalizeBand(bandRaw, channel: chNum);
+    final freqMhz = (chNum != null && band != '未知') ? WifiMath.channelToFrequency(chNum, band) : null;
     return WifiInfo(
       ssid: ssid,
       bssid: pick(['BSSID', 'AP BSSID']),
       signalPercent: sig,
-      rssiDbm: sig != null ? ((sig / 2) - 100).round() : null,
-      channel: pick(['Channel', '信道']),
-      band: pick(['Band', '频段']),
+      rssiDbm: sig != null ? WifiMath.percentToRssi(sig) : null,
+      channel: chRaw,
+      channelNumber: chNum,
+      frequencyMhz: freqMhz,
+      band: band == '未知' ? null : band,
       phyMode: pick(['Radio type', '无线电类型']),
-      rxRateMbps: pick(['Receive rate (Mbps)', '接收速率 (Mbps)']),
-      txRateMbps: pick(['Transmit rate (Mbps)', '传输速率 (Mbps)']),
+      rxRateMbps: pick(['Receive rate (Mbps)', '接收速率 (Mbps)', '接收速率(Mbps)']),
+      txRateMbps: pick(['Transmit rate (Mbps)', '传输速率 (Mbps)', '传输速率(Mbps)']),
       security: pick(['Authentication', '身份验证']),
+      interfaceName: pick(['Name', '名称']),
+      source: 'netsh',
       sampledAt: DateTime.now(),
     );
   }
 
-  /// Parses macOS `system_profiler SPAirPortDataType` current network block.
-  static WifiInfo? parseMacAirport(String output) {
-    final idx = output.indexOf('Current Network Information:');
-    if (idx == -1) return null;
-    final block = output.substring(idx);
-    String? pick(String key) => RegExp('^\\s*${RegExp.escape(key)}:\\s*(.+)\$', multiLine: true)
-        .firstMatch(block)
-        ?.group(1)
-        ?.trim();
-    final lines = block.split('\n');
-    String? ssid;
-    if (lines.length > 1) {
-      ssid = lines[1].trim().replaceAll(RegExp(r':$'), '');
+  /// Parses Windows `netsh wlan show networks mode=bssid` output into per-BSSID entries.
+  static List<WifiNetwork> parseWindowsWlanScan(String output, {String? currentBssid}) {
+    final out = <WifiNetwork>[];
+    String? curSsid;
+    String? curAuth;
+    String? bssid;
+    int? signalPct;
+    String? phy;
+    int? channel;
+    String? bandRaw;
+
+    void flushBssid() {
+      if (bssid == null) return;
+      final norm = bssid!.trim().replaceAll('-', ':').toUpperCase();
+      final band = WifiMath.normalizeBand(bandRaw, channel: channel);
+      final freq = (channel != null && band != '未知') ? WifiMath.channelToFrequency(channel!, band) : null;
+      final isHidden = curSsid == null || curSsid.isEmpty;
+      out.add(WifiNetwork(
+        ssid: isHidden ? null : curSsid,
+        bssid: norm,
+        signalPercent: signalPct,
+        rssiDbm: signalPct != null ? WifiMath.percentToRssi(signalPct!) : null,
+        channel: channel,
+        frequencyMhz: freq,
+        band: band,
+        phyMode: phy,
+        security: curAuth,
+        isHidden: isHidden,
+        isCurrent: currentBssid != null && norm == currentBssid,
+      ));
+      bssid = null;
+      signalPct = null;
+      phy = null;
+      channel = null;
+      bandRaw = null;
     }
-    final sn = pick('Signal / Noise'); // e.g. -52 dBm / -91 dBm
+
+    final ssidRe = RegExp(r'^\s*SSID\s+\d+\s*[:：]\s*(.*)$', caseSensitive: false);
+    final bssidRe = RegExp(r'^\s*BSSID\s+\d+\s*[:：]\s*([0-9a-fA-F:.-]+)', caseSensitive: false);
+    final authRe = RegExp(r'^\s*(?:Authentication|身份验证)\s*[:：]\s*(.+)$', caseSensitive: false);
+    final sigRe = RegExp(r'^\s*(?:Signal|信号)\s*[:：]\s*(\d+)\s*%', caseSensitive: false);
+    final phyRe = RegExp(r'^\s*(?:Radio type|无线电类型)\s*[:：]\s*(.+)$', caseSensitive: false);
+    final chRe = RegExp(r'^\s*(?:Channel|信道)\s*[:：]\s*(\d+)', caseSensitive: false);
+    final bandRe = RegExp(r'^\s*(?:Band|频段)\s*[:：]\s*(.+)$', caseSensitive: false);
+
+    for (final line in output.split(RegExp(r'\r?\n'))) {
+      final sm = ssidRe.firstMatch(line);
+      if (sm != null) {
+        flushBssid();
+        curSsid = sm.group(1)!.trim();
+        curAuth = null;
+        continue;
+      }
+      final am = authRe.firstMatch(line);
+      if (am != null) {
+        curAuth = am.group(1)!.trim();
+        continue;
+      }
+      final bm = bssidRe.firstMatch(line);
+      if (bm != null) {
+        flushBssid();
+        bssid = bm.group(1)!.trim();
+        continue;
+      }
+      final sigm = sigRe.firstMatch(line);
+      if (sigm != null) {
+        signalPct = int.tryParse(sigm.group(1)!);
+        continue;
+      }
+      final pm = phyRe.firstMatch(line);
+      if (pm != null) {
+        phy = pm.group(1)!.trim();
+        continue;
+      }
+      final cm = chRe.firstMatch(line);
+      if (cm != null) {
+        channel = int.tryParse(cm.group(1)!);
+        continue;
+      }
+      final bndm = bandRe.firstMatch(line);
+      if (bndm != null) {
+        bandRaw = bndm.group(1)!.trim();
+      }
+    }
+    flushBssid();
+    return out;
+  }
+
+  /// Parses macOS `system_profiler SPAirPortDataType` current network block (strictly bounded by indentation).
+  static WifiInfo? parseMacAirport(String output) {
+    final lines = output.split(RegExp(r'\r?\n'));
+    var start = -1;
+    var headerIndent = 0;
+    for (var i = 0; i < lines.length; i++) {
+      if (lines[i].trim() == 'Current Network Information:') {
+        headerIndent = lines[i].length - lines[i].trimLeft().length;
+        // Skip empty/awdl0 blocks whose immediate next non-empty line is `Network Type:` without SSID header
+        if (i + 1 < lines.length && lines[i + 1].trim().endsWith(':')) {
+          start = i + 1;
+          break;
+        }
+      }
+    }
+    if (start == -1) return null;
+
+    final ssidLine = lines[start];
+    final ssidIndent = ssidLine.length - ssidLine.trimLeft().length;
+    if (ssidIndent <= headerIndent) return null;
+    final ssidRaw = ssidLine.trim().replaceAll(RegExp(r':$'), '');
+    final fields = <String, String>{};
+    for (var i = start + 1; i < lines.length; i++) {
+      final line = lines[i];
+      if (line.trim().isEmpty) continue;
+      final indent = line.length - line.trimLeft().length;
+      if (indent <= ssidIndent) break;
+      final colon = line.indexOf(':');
+      if (colon > 0) {
+        fields[line.substring(0, colon).trim()] = line.substring(colon + 1).trim();
+      }
+    }
+    if (fields.isEmpty && ssidRaw.isEmpty) return null;
+
     int? rssi;
     int? noise;
+    final sn = fields['Signal / Noise'];
     if (sn != null) {
       final nums = RegExp(r'(-?\d+)\s*dBm').allMatches(sn).map((m) => int.parse(m.group(1)!)).toList();
       if (nums.isNotEmpty) rssi = nums[0];
       if (nums.length > 1) noise = nums[1];
     }
-    final ch = pick('Channel');
+    final chRaw = fields['Channel'];
+    final chNum = WifiMath.parseChannelNumber(chRaw);
+    final widthMhz = WifiMath.parseChannelWidth(chRaw);
+    final band = WifiMath.normalizeBand(chRaw, channel: chNum);
+    final freqMhz = (chNum != null && band != '未知') ? WifiMath.channelToFrequency(chNum, band) : null;
+    final isRedacted = ssidRaw == '<redacted>';
     return WifiInfo(
-      ssid: ssid,
+      ssid: isRedacted ? null : ssidRaw,
       rssiDbm: rssi,
       noiseDbm: noise,
-      channel: ch,
-      phyMode: pick('PHY Mode'),
-      txRateMbps: pick('Transmit Rate'),
-      security: pick('Security'),
-      note: ssid == '<redacted>' ? 'macOS 14+ 未授予定位权限时系统会隐藏 SSID，其余链路指标不受影响。' : null,
+      channel: chRaw,
+      channelNumber: chNum,
+      channelWidthMhz: widthMhz,
+      frequencyMhz: freqMhz,
+      band: band == '未知' ? null : band,
+      phyMode: fields['PHY Mode'],
+      txRateMbps: fields['Transmit Rate'],
+      security: fields['Security'],
+      countryCode: fields['Country Code'],
+      source: 'system_profiler',
+      isRedacted: isRedacted,
+      needsLocationPermission: isRedacted,
+      note: isRedacted ? 'macOS 14+ 未授予定位权限时系统会隐藏 SSID，其余信道、频宽与信号指标不受影响。' : null,
       sampledAt: DateTime.now(),
     );
+  }
+
+  /// Parses macOS `system_profiler SPAirPortDataType` `Other Local Wi-Fi Networks:` entries.
+  static List<WifiNetwork> parseMacAirportScan(String output) {
+    final out = <WifiNetwork>[];
+    final current = parseMacAirport(output);
+    if (current != null && current.channelNumber != null) {
+      out.add(WifiNetwork(
+        ssid: current.ssid,
+        rssiDbm: current.rssiDbm,
+        noiseDbm: current.noiseDbm,
+        channel: current.channelNumber,
+        channelWidthMhz: current.channelWidthMhz ?? 20,
+        frequencyMhz: current.frequencyMhz,
+        band: current.band ?? '未知',
+        phyMode: current.phyMode,
+        security: current.security,
+        isCurrent: true,
+        isRedacted: current.isRedacted,
+      ));
+    }
+
+    final lines = output.split(RegExp(r'\r?\n'));
+    var secIdx = -1;
+    var secIndent = 0;
+    for (var i = 0; i < lines.length; i++) {
+      if (lines[i].trim() == 'Other Local Wi-Fi Networks:') {
+        secIdx = i;
+        secIndent = lines[i].length - lines[i].trimLeft().length;
+        break;
+      }
+    }
+    if (secIdx == -1) return out;
+
+    String? entrySsid;
+    var entryIndent = -1;
+    final fields = <String, String>{};
+    void flush() {
+      if (entrySsid == null) return;
+      final chRaw = fields['Channel'];
+      final chNum = WifiMath.parseChannelNumber(chRaw);
+      final widthMhz = WifiMath.parseChannelWidth(chRaw) ?? 20;
+      final band = WifiMath.normalizeBand(chRaw, channel: chNum);
+      final freqMhz = (chNum != null && band != '未知') ? WifiMath.channelToFrequency(chNum, band) : null;
+      int? rssi;
+      int? noise;
+      final sn = fields['Signal / Noise'];
+      if (sn != null) {
+        final nums = RegExp(r'(-?\d+)\s*dBm').allMatches(sn).map((m) => int.parse(m.group(1)!)).toList();
+        if (nums.isNotEmpty) rssi = nums[0];
+        if (nums.length > 1) noise = nums[1];
+      }
+      final isRedacted = entrySsid == '<redacted>';
+      out.add(WifiNetwork(
+        ssid: isRedacted ? null : entrySsid,
+        rssiDbm: rssi,
+        noiseDbm: noise,
+        channel: chNum,
+        channelWidthMhz: widthMhz,
+        frequencyMhz: freqMhz,
+        band: band,
+        phyMode: fields['PHY Mode'],
+        security: fields['Security'],
+        isRedacted: isRedacted,
+      ));
+      entrySsid = null;
+      fields.clear();
+    }
+
+    for (var i = secIdx + 1; i < lines.length; i++) {
+      final line = lines[i];
+      if (line.trim().isEmpty) continue;
+      final indent = line.length - line.trimLeft().length;
+      if (indent <= secIndent) break;
+      final trimmed = line.trim();
+      if (trimmed.endsWith(':') && (entryIndent == -1 || indent <= entryIndent)) {
+        flush();
+        entryIndent = indent;
+        entrySsid = trimmed.substring(0, trimmed.length - 1).trim();
+      } else if (entrySsid != null) {
+        final colon = trimmed.indexOf(':');
+        if (colon > 0) {
+          fields[trimmed.substring(0, colon).trim()] = trimmed.substring(colon + 1).trim();
+        }
+      }
+    }
+    flush();
+    return out;
+  }
+
+  /// Parses Linux `nmcli -t -f active,ssid,bssid,signal,chan,freq,security dev wifi list` (handles `\:` escapes).
+  static List<WifiNetwork> parseNmcliWifiScan(String output) {
+    final out = <WifiNetwork>[];
+    for (final line in output.split(RegExp(r'\r?\n'))) {
+      if (line.trim().isEmpty) continue;
+      final cols = <String>[];
+      final buf = StringBuffer();
+      for (var i = 0; i < line.length; i++) {
+        if (line[i] == r'\' && i + 1 < line.length) {
+          buf.write(line[i + 1]);
+          i++;
+        } else if (line[i] == ':') {
+          cols.add(buf.toString());
+          buf.clear();
+        } else {
+          buf.write(line[i]);
+        }
+      }
+      cols.add(buf.toString());
+      if (cols.length < 7) continue;
+      final active = cols[0] == 'yes';
+      final ssid = cols[1].trim();
+      final bssid = cols[2].trim().toUpperCase();
+      final sig = int.tryParse(cols[3].trim());
+      final ch = int.tryParse(cols[4].trim());
+      final freqMatch = RegExp(r'(\d+)').firstMatch(cols[5]);
+      final freq = freqMatch != null ? int.tryParse(freqMatch.group(1)!) : null;
+      final sec = cols[6].trim();
+      final band = WifiMath.normalizeBand(null, channel: ch, freqMhz: freq);
+      out.add(WifiNetwork(
+        ssid: ssid.isEmpty ? null : ssid,
+        bssid: bssid.isEmpty ? null : bssid,
+        signalPercent: sig,
+        rssiDbm: sig != null ? WifiMath.percentToRssi(sig) : null,
+        channel: ch,
+        frequencyMhz: freq,
+        band: band,
+        security: sec.isEmpty ? '开放' : sec,
+        isCurrent: active,
+        isHidden: ssid.isEmpty,
+      ));
+    }
+    return out;
   }
 }

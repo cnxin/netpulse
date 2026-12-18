@@ -454,6 +454,7 @@ class DnsResolverResult {
     required this.elapsedMs,
     this.error,
     this.statusCode,
+    this.routeLabel,
   });
 
   final String resolverName;
@@ -462,6 +463,7 @@ class DnsResolverResult {
   final int elapsedMs;
   final String? error;
   final int? statusCode;
+  final String? routeLabel;
 
   Set<String> get normalizedData =>
       answers.map((a) => a.data.trim().toLowerCase().replaceAll(RegExp(r'\.$'), '')).toSet();

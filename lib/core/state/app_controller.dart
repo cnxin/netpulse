@@ -78,12 +78,22 @@ class AppController extends ChangeNotifier {
   static const _kApiCollection = 'np_api_collection';
   static const _kApiHistory = 'np_api_history';
   static const _kApiEnvVars = 'np_api_env_vars';
+  static const _kTraceLabelsZh = 'np_trace_labels_zh';
+  static const _kDnsProxyMode = 'np_dns_proxy_mode';
+  static const _kDnsProxyHost = 'np_dns_proxy_host';
+  static const _kDnsProxyPort = 'np_dns_proxy_port';
+  static const _kDnsProxyOverseasOnly = 'np_dns_proxy_overseas_only';
 
   SharedPreferences? _prefs;
 
   ThemeMode _themeMode = ThemeMode.light;
   bool _offlineMode = false;
   bool _privacyMode = false;
+  bool _traceLabelsZh = true;
+  String _dnsProxyMode = 'system'; // system | direct | http | socks5
+  String _dnsProxyHost = '127.0.0.1';
+  int _dnsProxyPort = 7890;
+  bool _dnsProxyOverseasOnly = false;
   MainTab _activeTab = MainTab.overview;
   String? _activeToolId;
   String _selectedToolCategory = 'all';
@@ -145,6 +155,11 @@ class AppController extends ChangeNotifier {
   ThemeMode get themeMode => _themeMode;
   bool get offlineMode => _offlineMode;
   bool get privacyMode => _privacyMode;
+  bool get traceLabelsZh => _traceLabelsZh;
+  String get dnsProxyMode => _dnsProxyMode;
+  String get dnsProxyHost => _dnsProxyHost;
+  int get dnsProxyPort => _dnsProxyPort;
+  bool get dnsProxyOverseasOnly => _dnsProxyOverseasOnly;
   MainTab get activeTab => _activeTab;
   String? get activeToolId => _activeToolId;
   String get selectedToolCategory => _selectedToolCategory;
@@ -203,6 +218,14 @@ class AppController extends ChangeNotifier {
     };
     _offlineMode = _prefs!.getBool(_kOffline) ?? false;
     _privacyMode = _prefs!.getBool(_kPrivacy) ?? false;
+    _traceLabelsZh = _prefs!.getBool(_kTraceLabelsZh) ?? true;
+    final dnsMode = _prefs!.getString(_kDnsProxyMode);
+    if (dnsMode == 'system' || dnsMode == 'direct' || dnsMode == 'http' || dnsMode == 'socks5') {
+      _dnsProxyMode = dnsMode!;
+    }
+    _dnsProxyHost = _prefs!.getString(_kDnsProxyHost) ?? '127.0.0.1';
+    _dnsProxyPort = (_prefs!.getInt(_kDnsProxyPort) ?? 7890).clamp(1, 65535);
+    _dnsProxyOverseasOnly = _prefs!.getBool(_kDnsProxyOverseasOnly) ?? false;
 
     final favs = _prefs!.getStringList(_kFavorites);
     if (favs != null) _favoriteTools = favs;
@@ -344,6 +367,40 @@ class AppController extends ChangeNotifier {
   void setPrivacyMode(bool value) {
     _privacyMode = value;
     _prefs?.setBool(_kPrivacy, value);
+    notifyListeners();
+  }
+
+  void setTraceLabelsZh(bool value) {
+    if (_traceLabelsZh == value) return;
+    _traceLabelsZh = value;
+    _prefs?.setBool(_kTraceLabelsZh, value);
+    notifyListeners();
+  }
+
+  void toggleTraceLabelsLang() => setTraceLabelsZh(!_traceLabelsZh);
+
+  void saveDnsProxy({
+    String? mode,
+    String? host,
+    int? port,
+    bool? overseasOnly,
+  }) {
+    if (mode != null && (mode == 'system' || mode == 'direct' || mode == 'http' || mode == 'socks5')) {
+      _dnsProxyMode = mode;
+      _prefs?.setString(_kDnsProxyMode, mode);
+    }
+    if (host != null) {
+      _dnsProxyHost = host.trim();
+      _prefs?.setString(_kDnsProxyHost, _dnsProxyHost);
+    }
+    if (port != null && port >= 1 && port <= 65535) {
+      _dnsProxyPort = port;
+      _prefs?.setInt(_kDnsProxyPort, port);
+    }
+    if (overseasOnly != null) {
+      _dnsProxyOverseasOnly = overseasOnly;
+      _prefs?.setBool(_kDnsProxyOverseasOnly, overseasOnly);
+    }
     notifyListeners();
   }
 

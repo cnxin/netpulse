@@ -476,7 +476,13 @@ void main() {
       await tester.pump(const Duration(milliseconds: 100));
       await tester.pump(const Duration(milliseconds: 100));
       expect(tester.takeException(), isNull);
+      // Defaults to Chinese metric headers, toggles to English on tap
+      expect(find.text('抖动'), findsOneWidget);
+      expect(find.text('最近'), findsOneWidget);
+      await tester.tap(find.byKey(const Key('trace_lang_toggle')));
+      await tester.pump(const Duration(milliseconds: 60));
       expect(find.text('StDev'), findsOneWidget);
+      expect(find.text('Last'), findsOneWidget);
 
       await tester.pump(const Duration(seconds: 5));
       await tester.pump(const Duration(seconds: 5));

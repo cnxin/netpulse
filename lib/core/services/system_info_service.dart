@@ -5,6 +5,7 @@ import '../models/batch2_models.dart';
 import '../models/batch3_models.dart';
 import '../utils/platform_info.dart';
 import '../utils/system_parsers.dart';
+import 'wifi_service.dart';
 
 class SystemInfoService {
   static String get hostsFilePath =>
@@ -172,53 +173,7 @@ class SystemInfoService {
     }
   }
 
-  static Future<WifiInfo> readWifiInfo() async {
-    if (PlatformInfo.isIOS || PlatformInfo.isAndroid || PlatformInfo.isWeb) {
-      return const WifiInfo(
-        note: '当前版本未接入移动端原生 Wi-Fi 扫描插件；iOS 沙盒禁止扫描周边 Wi-Fi 信道。桌面端（Windows / macOS / Linux）支持读取当前 Wi-Fi 链路与信号强度。',
-      );
-    }
-    try {
-      if (PlatformInfo.isWindows) {
-        final res = await Process.run('netsh', ['wlan', 'show', 'interfaces'])
-            .timeout(const Duration(seconds: 3));
-        return SystemParsers.parseWindowsWlan(res.stdout.toString()) ??
-            const WifiInfo(note: '未检测到活跃的 Wi-Fi 连接');
-      }
-      if (PlatformInfo.isMacOS) {
-        final res = await Process.run(
-          '/usr/sbin/system_profiler',
-          ['SPAirPortDataType', '-detailLevel', 'basic'],
-        ).timeout(const Duration(seconds: 4));
-        return SystemParsers.parseMacAirport(res.stdout.toString()) ??
-            const WifiInfo(note: '未检测到活跃的 Wi-Fi 连接（可能正在使用有线网络）');
-      }
-      if (PlatformInfo.isLinux) {
-        final res = await Process.run('nmcli', [
-          '-t', '-f', 'active,ssid,signal,chan,rate,security', 'dev', 'wifi',
-        ]).timeout(const Duration(seconds: 3));
-        for (final line in res.stdout.toString().split('\n')) {
-          if (line.startsWith('yes:')) {
-            final cols = line.split(':');
-            final sig = cols.length > 2 ? int.tryParse(cols[2]) : null;
-            return WifiInfo(
-              ssid: cols.length > 1 ? cols[1] : null,
-              signalPercent: sig,
-              rssiDbm: sig != null ? ((sig / 2) - 100).round() : null,
-              channel: cols.length > 3 ? cols[3] : null,
-              txRateMbps: cols.length > 4 ? cols[4] : null,
-              security: cols.length > 5 ? cols[5] : null,
-              sampledAt: DateTime.now(),
-            );
-          }
-        }
-        return const WifiInfo(note: '未检测到活跃的 Wi-Fi 连接');
-      }
-    } catch (e) {
-      return WifiInfo(note: '读取 Wi-Fi 信息失败：$e');
-    }
-    return const WifiInfo(note: '未检测到活跃的 Wi-Fi 连接');
-  }
+  static Future<WifiInfo> readWifiInfo() => WifiService.getCurrentWifi();
 
   static Future<TrafficCounter?> readTrafficCounter() async {
     final now = DateTime.now();

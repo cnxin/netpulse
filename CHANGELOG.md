@@ -2,6 +2,18 @@
 
 本文件记录 **NetPulse** 每个正式版本的变更内容；GitHub Actions 在检测到 `pubspec.yaml` 版本号升级（对应 `vX.Y.Z` 标签尚未存在）时，会自动提取此处对应 `## vX.Y.Z` 小节作为 GitHub Release 更新说明，并永久保留该版本的各平台安装包与校验文件。
 
+## v2.0.2 — 2026-12-18
+
+### 新增功能
+- **Wi-Fi 扫描与信道分析（全面重构）**：将原「Wi-Fi 信号与链路」升级为 **当前链路 / 周边扫描 / 信道分析** 三页签工作台，新增统一原生通道 `com.cnxin.netpulse/wifi`（零新增第三方插件）：
+  - **Windows**：改用 Win32 原生 WLAN API（`wlanapi.lib`），彻底解决中文系统 `netsh` 编码乱码导致信道、信号、速率与频段缺失的问题；支持 UTF-8 / ANSI SSID 解码、`WlanScan` 主动扫描、每 BSSID 精确 RSSI 与 IE 解析（`20 / 40 / 80 / 160 / 320 MHz` 频宽），并在 Windows 11 24H2+ 缺少定位权限时提供一键跳转系统定位设置。
+  - **macOS**：接入原生 `CoreWLAN` + `CoreLocation`，毫秒级读取当前与周边热点的信道、频宽、频段、RSSI、底噪、PHY 与加密方式；未授予定位权限时如实提示并提供权限申请与系统设置入口（`Info.plist` 已补充定位用途说明）。
+  - **Android**：接入原生 `WifiManager`（含 API 31+ `ConnectivityManager` 与 API 33+ `WifiSsid` UTF-8 字节解码），支持运行时定位权限申请、`startScan()` 主动扫描（前台限流时自动回退系统缓存并提示）与定位开关跳转。
+  - **iOS**：受苹果系统沙盒限制，普通/无签名应用无周边 Wi-Fi 扫描与信道公开 API，页面给出清晰如实提示。
+  - **信道频谱图与推荐信道**：支持 2.4 / 5 / 6 GHz 频段过滤、按信号/信道/名称排序、OUI 厂商识别、TSV 复制导出，以及实时 `CustomPainter` 信道频谱分布图、主信道占用统计与最优非重叠信道推荐（2.4G 的 `1/6/11`、5G 非 DFS 信道、6G PSC 信道，自动排除当前连接热点自身）。
+- **DNS 多源解析代理支持**：默认改为 **跟随系统代理**（自动读取 Windows 注册表 / macOS `scutil --proxy` / Linux 环境变量，修复此前 Dart `HttpClient` 忽略系统代理导致 Cloudflare / Google DoH 超时的问题），并支持切换 **直连 / HTTP 代理 / SOCKS5 代理**、可选 **仅海外源走代理** 开关（配置持久化）、6 秒超时、SOCKS5 `chunked` 响应解码、出口标签与更具体的错误提示。
+- **路由追踪 / MTR 指标列中英文切换**：在路由追踪与 MTR 标题栏新增 `中 / EN` 一键切换胶囊（默认中文 `最近 / 平均 / 最快 / 最慢 / 抖动` 与 `丢包 (发)`，可随时切回 `Last / Avg / Best / Wrst / StDev` 与 `Loss% (Snt)`，偏好本地持久化），同步覆盖桌面表头（含悬停双语提示）、移动端紧凑指标条与复制出的 TSV 表头。
+
 ## v2.0.1 — 2026-12-17
 
 ### 修复与优化

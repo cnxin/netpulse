@@ -10,6 +10,7 @@ import UIKit
     attributes: .concurrent
   )
   private var icmpChannel: FlutterMethodChannel?
+  private var wifiChannel: FlutterMethodChannel?
 
   override func application(
     _ application: UIApplication,
@@ -51,6 +52,24 @@ import UIKit
       }
     }
     self.icmpChannel = channel
+
+    let wChannel = FlutterMethodChannel(
+      name: "com.cnxin.netpulse/wifi",
+      binaryMessenger: engineBridge.applicationRegistrar.messenger()
+    )
+    wChannel.setMethodCallHandler { call, result in
+      switch call.method {
+      case "getCurrentWifi":
+        result(["supported": false, "connected": false, "errorCode": "ios_sandbox"])
+      case "scanWifi":
+        result(["supported": false, "networks": [], "errorCode": "ios_sandbox"])
+      case "requestPermission":
+        result(false)
+      default:
+        result(FlutterMethodNotImplemented)
+      }
+    }
+    self.wifiChannel = wChannel
   }
 }
 

@@ -2,7 +2,7 @@
   <img src="assets/icon/netpulse_icon.png" width="84" height="84" alt="NetPulse Logo" />
 </p>
 
-<h1 align="center">NetPulse v2.0.1</h1>
+<h1 align="center">NetPulse v2.0.2</h1>
 
 <p align="center">
   跨平台现代网络诊断与开发工具箱，基于 <strong>Flutter</strong> 构建。<br />
@@ -58,7 +58,7 @@
 | 模块 | 包含工具 |
 | :--- | :--- |
 | **连通与测速 (5)** | 站点 / AI 连通性测试（内置 Google/YouTube/Gemini/ChatGPT/Grok 等 12 预设，支持自定义与代理）、网络测速 / 局域网双端互测、定时掉线监控、代理连通测试（HTTP/SOCKS5）、HTTP 耗时诊断 |
-| **局域网与无线 (4)** | 独立端口扫描、mDNS / SSDP 服务发现、WOL 网络唤醒、Wi-Fi 信号与链路（桌面端） |
+| **局域网与无线 (4)** | 独立端口扫描、mDNS / SSDP 服务发现、WOL 网络唤醒、**Wi-Fi 扫描与分析**（当前链路 / 周边扫描 / 2.4·5·6G 信道频谱图与推荐信道） |
 | **域名与站长 (5)** | ICP 备案查询（免 Key 一键查）、DNS 多源并发对比（含 DoH）、SSL / TLS 证书检测、WHOIS / RDAP、IP 归属地与 ASN |
 | **开发与抓包 (5)** | **API 调试台（新）**、**抓包与流量分析（新）**、**正则测试器（新）**、Socket 调试助手（TCP/UDP/WS）、端口与协议速查 |
 | **计算与加密 (4)** | **编码与加密（升级 · 10 合一）**、子网掩码计算（IPv4/IPv6 CIDR/VLSM/聚合）、IP / MAC 换算（含离线 OUI）、带宽与 MTU 计算 |
@@ -67,7 +67,12 @@
 
 > 完整更新日志与 Release 自动提取说明见 [CHANGELOG.md](CHANGELOG.md)；各历史版本安装包与 `SHA256SUMS.txt` 请前往 [Releases 页面](https://github.com/cnxin/netpulse/releases)。
 
-### v2.0.1 — 移动端交互体验与四端原生 Traceroute / MTR 修复（当前版本 ✅）
+### v2.0.2 — Wi-Fi 扫描与信道分析、DNS 代理与指标中英文切换（当前版本 ✅）
+- **Wi-Fi 扫描与分析**：新增统一原生通道 `com.cnxin.netpulse/wifi`（Windows Win32 WLAN API、macOS CoreWLAN、Android WifiManager，iOS 沙盒如实说明），彻底修复中文 Windows 乱码与 Android 空架子问题；升级为 **当前链路 / 周边扫描 / 信道分析** 三页签，提供 2.4 / 5 / 6 GHz 频谱分布图、推荐信道、OUI 厂商识别与定位权限引导。
+- **DNS 多源解析代理**：默认自动跟随系统代理（Windows / macOS / Linux），并支持手动切换直连 / HTTP / SOCKS5 代理与「仅海外源走代理」开关，解决 Cloudflare / Google DoH 在已开系统代理环境下仍直连超时的问题。
+- **路由追踪指标列中英文切换**：支持一键切换 `最近 / 平均 / 最快 / 最慢 / 抖动` 与 `Last / Avg / Best / Wrst / StDev`（含双语提示、移动端指标条、导出表头与持久化）。
+
+### v2.0.1 — 移动端交互体验与四端原生 Traceroute / MTR 修复
 - **四端原生免 root Traceroute / MTR 重构**：新增统一原生探针通道 `com.cnxin.netpulse/icmp`（Android C JNI `SOCK_DGRAM` + `IP_RECVERR`、iOS / macOS Darwin `SOCK_DGRAM` ICMP、Windows Win32 `IcmpSendEcho` / `Icmp6SendEcho2`），免 root / 免管理员且不引入额外第三方插件；支持滑动并发窗口探测、到达目标自动截断、连续超时提前终止、真正并发的 MTR 持续刷新、`Last / Avg / Best / Wrst / StDev` 统计与当前引擎徽章；Android / Linux 支持 `ICMP / UDP` 切换，并在受限时自动降级至 `UDP` → 并发 `ping`（Windows / macOS 亦保留修复编码后的 `tracert` / `traceroute` 兜底，兼容中文 Windows `毫秒` 输出）。
 - **解锁 iOS 原生 ICMP Ping**：通过上述 Darwin 非特权 ICMP 通道，iOS 端 Ping 与路由追踪均无需再强切 TCPing。
 - **移动端一体化底部导航栏**：替换默认仅图标高亮的 `NavigationBar`，改为图标与文字共享同一圆角胶囊热区、水波纹与选中态填充，并适配底部安全区；进入「设置」页时底栏不高亮任何项。

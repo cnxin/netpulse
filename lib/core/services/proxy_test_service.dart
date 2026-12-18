@@ -96,6 +96,7 @@ class ProxyTestService {
     required Uri uri,
     String username = '',
     String password = '',
+    String? accept,
     Duration timeout = const Duration(seconds: 6),
     int maxBytes = 16 * 1024,
   }) async {
@@ -106,6 +107,7 @@ class ProxyTestService {
       password,
       uri,
       timeout,
+      accept: accept,
       maxBytes: maxBytes,
     );
     return (
@@ -194,6 +196,7 @@ class ProxyTestService {
     String password,
     Uri uri,
     Duration timeout, {
+    String? accept,
     int maxBytes = 64 * 1024,
   }) async {
     final isHttps = uri.scheme.toLowerCase() == 'https';
@@ -281,8 +284,9 @@ class ProxyTestService {
       // 3. Upgrade to TLS if HTTPS, handing off existing RawSocket subscription cleanly
       final sw = Stopwatch()..start();
       final path = (uri.path.isEmpty ? '/' : uri.path) + (uri.hasQuery ? '?${uri.query}' : '');
+      final acceptLine = accept != null && accept.isNotEmpty ? 'Accept: $accept\r\n' : '';
       final reqBytes = Uint8List.fromList(utf8.encode(
-        'GET $path HTTP/1.1\r\nHost: ${uri.host}\r\nUser-Agent: NetPulse/2.0\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n',
+        'GET $path HTTP/1.1\r\nHost: ${uri.host}\r\nUser-Agent: NetPulse/2.0\r\n${acceptLine}Accept-Encoding: identity\r\nConnection: close\r\n\r\n',
       ));
 
       final resp = <int>[...buf];
@@ -347,7 +351,7 @@ class ProxyTestService {
       }
     }
     final hdr = utf8.decode(sep == -1 ? bytes : bytes.sublist(0, sep), allowMalformed: true);
-    final body = sep == -1 ? '' : utf8.decode(bytes.sublist(sep + 4), allowMalformed: true);
+    final rawBodyBytes = sep == -1 ? const <int>[] : bytes.sublist(sep + 4);
     final lines = hdr.split('\r\n');
     final first = lines.isEmpty ? '' : lines.first;
     final code = int.tryParse(RegExp(r'^HTTP/\S+\s+(\d{3})').firstMatch(first)?.group(1) ?? '0') ?? 0;
@@ -360,6 +364,35 @@ class ProxyTestService {
         headers[k] = v;
       }
     }
-    return (code, headers, body);
+    final isChunked = (headers['transfer-encoding'] ?? '').toLowerCase().contains('chunked');
+    final bodyBytes = isChunked ? _decodeChunkedBytes(rawBodyBytes) : rawBodyBytes;
+    return (code, headers, utf8.decode(bodyBytes, allowMalformed: true));
+  }
+
+  static List<int> _decodeChunkedBytes(List<int> raw) {
+    final out = <int>[];
+    var i = 0;
+    while (i < raw.length) {
+      var lineEnd = -1;
+      for (var j = i; j < raw.length - 1; j++) {
+        if (raw[j] == 13 && raw[j + 1] == 10) {
+          lineEnd = j;
+          break;
+        }
+      }
+      if (lineEnd == -1) break;
+      final sizeLine = ascii.decode(raw.sublist(i, lineEnd), allowInvalid: true);
+      final size = int.tryParse(sizeLine.split(';').first.trim(), radix: 16);
+      if (size == null || size <= 0) break;
+      final start = lineEnd + 2;
+      final end = start + size;
+      if (end > raw.length) {
+        out.addAll(raw.sublist(start));
+        break;
+      }
+      out.addAll(raw.sublist(start, end));
+      i = end + 2;
+    }
+    return out.isEmpty ? raw : out;
   }
 }

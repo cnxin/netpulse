@@ -1432,29 +1432,6 @@ void FlutterWindow::OnDestroy() {
     }
   }
   pending_icmp_results_.clear();
-  if (message == kWmSerialEvent) {
-    std::unique_ptr<SerialEventMsg> ev(
-        reinterpret_cast<SerialEventMsg*>(lparam));
-    if (ev && serial_channel_) {
-      flutter::EncodableMap payload;
-      payload[flutter::EncodableValue("id")] = flutter::EncodableValue(ev->id);
-      if (ev->closed) {
-        payload[flutter::EncodableValue("reason")] =
-            flutter::EncodableValue(ev->reason);
-        serial_channel_->InvokeMethod(
-            "onClosed",
-            std::make_unique<flutter::EncodableValue>(std::move(payload)));
-      } else {
-        payload[flutter::EncodableValue("data")] =
-            flutter::EncodableValue(std::move(ev->data));
-        serial_channel_->InvokeMethod(
-            "onData",
-            std::make_unique<flutter::EncodableValue>(std::move(payload)));
-      }
-    }
-    return 0;
-  }
-
   if (flutter_controller_) {
     flutter_controller_ = nullptr;
   }
@@ -1521,30 +1498,7 @@ FlutterWindow::MessageHandler(HWND hwnd, UINT const message,
 
   switch (message) {
     case WM_FONTCHANGE:
-      if (message == kWmSerialEvent) {
-    std::unique_ptr<SerialEventMsg> ev(
-        reinterpret_cast<SerialEventMsg*>(lparam));
-    if (ev && serial_channel_) {
-      flutter::EncodableMap payload;
-      payload[flutter::EncodableValue("id")] = flutter::EncodableValue(ev->id);
-      if (ev->closed) {
-        payload[flutter::EncodableValue("reason")] =
-            flutter::EncodableValue(ev->reason);
-        serial_channel_->InvokeMethod(
-            "onClosed",
-            std::make_unique<flutter::EncodableValue>(std::move(payload)));
-      } else {
-        payload[flutter::EncodableValue("data")] =
-            flutter::EncodableValue(std::move(ev->data));
-        serial_channel_->InvokeMethod(
-            "onData",
-            std::make_unique<flutter::EncodableValue>(std::move(payload)));
-      }
-    }
-    return 0;
-  }
-
-  if (flutter_controller_) {
+      if (flutter_controller_) {
         flutter_controller_->engine()->ReloadSystemFonts();
       }
       break;

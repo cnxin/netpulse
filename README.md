@@ -11,14 +11,14 @@
 
 ## 下载与安装（免登录）
 
-前往 **[Releases 页面](https://github.com/cnxin/netpulse/releases)** 或直接下载最新构建（每次 `main` 推送通过 CI 后自动更新 `latest`；推送 `v*` 标签会自动创建固定版本发行版）：
+前往 **[最新正式版 (Releases/latest)](https://github.com/cnxin/netpulse/releases/latest)** 下载对应平台安装包，或浏览 **[全部历史版本](https://github.com/cnxin/netpulse/releases)**（每次 `pubspec.yaml` 版本号升级并推送到 `main` 且 CI 全部通过后，会自动打 `v*` 标签并创建独立正式版 Release，旧版本与历史包永久保留，支持随时回退；未变更版本号的提交仅执行 CI 校验，不覆盖发行版）。
 
-| 平台 | 最新版直链 | 说明 |
-| :--- | :--- | :--- |
-| **Android** | [NetPulse-latest-android.apk](https://github.com/cnxin/netpulse/releases/download/latest/NetPulse-latest-android.apk) | 下载 APK 直接安装 |
-| **Windows (x64)** | [NetPulse-latest-windows-x64.zip](https://github.com/cnxin/netpulse/releases/download/latest/NetPulse-latest-windows-x64.zip) | 解压后运行 `NetPulse/netpulse.exe` |
-| **macOS (Apple Silicon)** | [NetPulse-latest-macos-arm64.zip](https://github.com/cnxin/netpulse/releases/download/latest/NetPulse-latest-macos-arm64.zip) | 解压运行 `netpulse.app`；未签名首次打开若提示无法验证，可执行 `xattr -cr netpulse.app` |
-| **iOS (无签名)** | [NetPulse-latest-ios-unsigned.ipa](https://github.com/cnxin/netpulse/releases/download/latest/NetPulse-latest-ios-unsigned.ipa) | 需使用个人 Apple ID 通过 Sideloadly / AltStore / SideStore / Xcode 签名安装 |
+| 平台 | 文件名格式 | 获取入口 | 说明 |
+| :--- | :--- | :--- | :--- |
+| **Android** | `NetPulse-v*-android.apk` | [下载最新版](https://github.com/cnxin/netpulse/releases/latest) | 安装包，下载后直接安装（如提示未知来源请允许） |
+| **Windows (x64)** | `NetPulse-v*-windows-x64.zip` | [下载最新版](https://github.com/cnxin/netpulse/releases/latest) | 绿色免安装包，解压后运行 `NetPulse/netpulse.exe` |
+| **macOS (Apple Silicon)** | `NetPulse-v*-macos-arm64.zip` | [下载最新版](https://github.com/cnxin/netpulse/releases/latest) | 解压运行 `netpulse.app`；未签名首次打开若提示无法验证，可执行 `xattr -cr netpulse.app` |
+| **iOS (无签名)** | `NetPulse-v*-ios-unsigned.ipa` | [下载最新版](https://github.com/cnxin/netpulse/releases/latest) | 需使用个人 Apple ID 通过 Sideloadly / AltStore / SideStore / Xcode 签名安装 |
 
 > 完整产品设计、四端平台权限矩阵与分批路线图见 [docs/design-plan.md](docs/design-plan.md)。
 
@@ -64,6 +64,8 @@
 | **计算与加密 (4)** | **编码与加密（升级 · 10 合一）**、子网掩码计算（IPv4/IPv6 CIDR/VLSM/聚合）、IP / MAC 换算（含离线 OUI）、带宽与 MTU 计算 |
 
 ## 版本更新记录
+
+> 完整更新日志与 Release 自动提取说明见 [CHANGELOG.md](CHANGELOG.md)；各历史版本安装包与 `SHA256SUMS.txt` 请前往 [Releases 页面](https://github.com/cnxin/netpulse/releases)。
 
 ### v2.0.1 — 移动端交互体验与四端原生 Traceroute / MTR 修复（当前版本 ✅）
 - **四端原生免 root Traceroute / MTR 重构**：新增统一原生探针通道 `com.cnxin.netpulse/icmp`（Android C JNI `SOCK_DGRAM` + `IP_RECVERR`、iOS / macOS Darwin `SOCK_DGRAM` ICMP、Windows Win32 `IcmpSendEcho` / `Icmp6SendEcho2`），免 root / 免管理员且不引入额外第三方插件；支持滑动并发窗口探测、到达目标自动截断、连续超时提前终止、真正并发的 MTR 持续刷新、`Last / Avg / Best / Wrst / StDev` 统计与当前引擎徽章；Android / Linux 支持 `ICMP / UDP` 切换，并在受限时自动降级至 `UDP` → 并发 `ping`（Windows / macOS 亦保留修复编码后的 `tracert` / `traceroute` 兜底，兼容中文 Windows `毫秒` 输出）。

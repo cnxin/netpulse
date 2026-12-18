@@ -18,8 +18,40 @@ concurrency:
 jobs:
   analyze_and_test:
     runs-on: ubuntu-latest
+    outputs:
+      should_release: ${{ steps.ver.outputs.should_release }}
+      release_tag: ${{ steps.ver.outputs.release_tag }}
+      semver: ${{ steps.ver.outputs.semver }}
+      full_version: ${{ steps.ver.outputs.full_version }}
     steps:
       - uses: actions/checkout@v4
+      - name: Determine release version
+        id: ver
+        shell: bash
+        run: |
+          set -euo pipefail
+          FULL_VERSION="$(grep -m1 '^version:' pubspec.yaml | awk '{print $2}' | tr -d '\r')"
+          SEMVER="${FULL_VERSION%%+*}"
+          SHOULD_RELEASE="false"
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            TAG="${GITHUB_REF#refs/tags/}"
+            SEMVER="${TAG#v}"
+            SHOULD_RELEASE="true"
+          elif [[ "${GITHUB_EVENT_NAME}" != "pull_request" && "${GITHUB_REF}" == "refs/heads/main" ]]; then
+            TAG="v${SEMVER}"
+            if ! git ls-remote --exit-code --tags origin "refs/tags/${TAG}" >/dev/null 2>&1; then
+              SHOULD_RELEASE="true"
+            fi
+          else
+            TAG="v${SEMVER}"
+          fi
+          {
+            echo "should_release=${SHOULD_RELEASE}"
+            echo "release_tag=${TAG}"
+            echo "semver=${SEMVER}"
+            echo "full_version=${FULL_VERSION}"
+          } >> "$GITHUB_OUTPUT"
+          echo "version=${FULL_VERSION} tag=${TAG} should_release=${SHOULD_RELEASE}"
       - uses: subosito/flutter-action@v2
         with:
           channel: stable
@@ -121,8 +153,8 @@ jobs:
           path: netpulse-ios-unsigned.ipa
 
   release:
-    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
-    needs: [build_android, build_windows, build_macos, build_ios]
+    if: github.event_name != 'pull_request' && needs.analyze_and_test.outputs.should_release == 'true'
+    needs: [analyze_and_test, build_android, build_windows, build_macos, build_ios]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -134,25 +166,17 @@ jobs:
         with:
           path: artifacts
       - name: Package release assets
-        id: pkg
+        env:
+          TAG: ${{ needs.analyze_and_test.outputs.release_tag }}
         shell: bash
         run: |
           set -euo pipefail
           mkdir -p dist
-          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
-            TAG="${GITHUB_REF#refs/tags/}"
-            IS_TAG="true"
-            TITLE="NetPulse ${TAG}"
-          else
-            TAG="latest"
-            IS_TAG="false"
-            TITLE="NetPulse 最新构建 (main)"
-          fi
 
           # Android APK
           cp artifacts/netpulse-android-apk/app-release.apk "dist/NetPulse-${TAG}-android.apk"
 
-          # Windows x64 zip (wrapped in NetPulse/ folder for clean extraction)
+          # Windows x64 portable zip (wrapped in NetPulse/ folder for clean extraction)
           mkdir -p win_stage/NetPulse
           cp -r artifacts/netpulse-windows/. win_stage/NetPulse/
           (cd win_stage && zip -r -q "../dist/NetPulse-${TAG}-windows-x64.zip" NetPulse)
@@ -167,68 +191,99 @@ jobs:
           (cd dist && sha256sum NetPulse-* > SHA256SUMS.txt)
           ls -lh dist
 
-          {
-            echo "tag=${TAG}"
-            echo "is_tag=${IS_TAG}"
-            echo "title=${TITLE}"
-          } >> "$GITHUB_OUTPUT"
-
-      - name: Publish GitHub Release
+      - name: Publish versioned GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ steps.pkg.outputs.tag }}
-          IS_TAG: ${{ steps.pkg.outputs.is_tag }}
-          TITLE: ${{ steps.pkg.outputs.title }}
+          TAG: ${{ needs.analyze_and_test.outputs.release_tag }}
+          SEMVER: ${{ needs.analyze_and_test.outputs.semver }}
+          FULL_VERSION: ${{ needs.analyze_and_test.outputs.full_version }}
         shell: bash
         run: |
           set -euo pipefail
           SHORT_SHA="${GITHUB_SHA::7}"
           BUILD_DATE="$(date -u '+%Y-%m-%d %H:%M UTC')"
-          VERSION="$(grep -m1 '^version:' pubspec.yaml | awk '{print $2}')"
+          TITLE="NetPulse ${TAG}"
 
-          cat > release_notes.md <<EOF
-          **NetPulse** 跨平台网络诊断与运维工具箱（版本 \`${VERSION}\` · 提交 \`${SHORT_SHA}\` · 构建于 ${BUILD_DATE}）
-
-          ### 下载与安装
-          - **Android**：下载 \`NetPulse-${TAG}-android.apk\` 直接安装（如提示未知来源，请允许安装）。
-          - **Windows (x64)**：下载 \`NetPulse-${TAG}-windows-x64.zip\` 解压后运行 \`NetPulse/netpulse.exe\`。
-          - **macOS (Apple Silicon)**：下载 \`NetPulse-${TAG}-macos-arm64.zip\` 解压得到 \`netpulse.app\`；由于暂未配置 Apple 开发者证书签名，首次打开如提示「已损坏」或「无法验证开发者」，可在终端执行 \`xattr -cr /path/to/netpulse.app\` 后打开，或在「系统设置 → 隐私与安全性」中点击仍要打开。
-          - **iOS（无签名 IPA）**：下载 \`NetPulse-${TAG}-ios-unsigned.ipa\`，使用你自己的 Apple ID 通过 Sideloadly / AltStore / SideStore / Xcode 等工具签名后安装（苹果要求所有 iOS 应用必须签名，不能直接在手机上点开安装）。
-          - **完整性校验**：\`SHA256SUMS.txt\` 包含各安装包 SHA-256 校验值。
-          EOF
-
-          if [[ "${IS_TAG}" == "true" ]]; then
-            if gh release view "${TAG}" >/dev/null 2>&1; then
-              gh release upload "${TAG}" dist/* --clobber
-              gh release edit "${TAG}" --title "${TITLE}" --notes-file release_notes.md --latest
+          # Create an immutable annotated tag when triggered automatically by a pubspec version bump on main.
+          # Note: pushes made with GITHUB_TOKEN do not trigger a recursive workflow run.
+          git fetch --tags origin --quiet
+          if [[ "${GITHUB_REF}" != refs/tags/v* ]]; then
+            if git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
+              EXISTING_SHA="$(git rev-list -n1 "${TAG}")"
+              if [[ "${EXISTING_SHA}" != "${GITHUB_SHA}" ]]; then
+                echo "Tag ${TAG} already exists at ${EXISTING_SHA} (current ${GITHUB_SHA}); skipping release."
+                exit 0
+              fi
             else
-              gh release create "${TAG}" dist/* \
-                --title "${TITLE}" \
-                --notes-file release_notes.md \
-                --generate-notes \
-                --latest
+              git config user.name "github-actions[bot]"
+              git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+              git tag -a "${TAG}" "${GITHUB_SHA}" -m "Release ${TAG}"
+              git push origin "${TAG}"
             fi
+          fi
+
+          PREV_TAG="$(git tag -l 'v[0-9]*' --sort=-v:refname | awk -v t="${TAG}" 'seen {print; exit} $0 == t {seen=1}' || true)"
+
+          # Extract the matching `## vX.Y.Z` section from CHANGELOG.md (literal prefix match, no regex dot hazard).
+          NOTES_BODY=""
+          if [[ -f CHANGELOG.md ]]; then
+            NOTES_BODY="$(awk -v ver="${SEMVER}" '
+              BEGIN { prefix = "## v" ver }
+              substr($0, 1, length(prefix)) == prefix && (length($0) == length(prefix) || substr($0, length(prefix) + 1, 1) ~ /[[:space:]-]/) {
+                found = 1; next
+              }
+              found && substr($0, 1, 3) == "## " { exit }
+              found { lines[++n] = $0 }
+              END {
+                s = 1; while (s <= n && lines[s] ~ /^[[:space:]]*$/) s++
+                e = n; while (e >= s && lines[e] ~ /^[[:space:]]*$/) e--
+                for (i = s; i <= e; i++) print lines[i]
+              }
+            ' CHANGELOG.md)"
+          fi
+
+          if [[ -z "${NOTES_BODY}" ]]; then
+            if [[ -n "${PREV_TAG}" ]]; then
+              LOG_LINES="$(git log "${PREV_TAG}..${GITHUB_SHA}" --pretty=format:'- %s (`%h`)')"
+            else
+              LOG_LINES="$(git log -n 10 --pretty=format:'- %s (`%h`)')"
+            fi
+            NOTES_BODY="$(printf '### 更新内容\n\n%s' "${LOG_LINES}")"
+          fi
+
+          {
+            echo "**NetPulse ${TAG}** · 跨平台网络诊断与开发工具箱（版本 \`${FULL_VERSION}\` · 提交 \`${SHORT_SHA}\` · 构建于 ${BUILD_DATE}）"
+            echo ""
+            echo "${NOTES_BODY}"
+            echo ""
+            echo "### 下载与安装"
+            echo ""
+            echo "| 平台 | 文件名 | 说明 |"
+            echo "| :--- | :--- | :--- |"
+            echo "| **Android** | \`NetPulse-${TAG}-android.apk\` | 安装包，下载后直接安装（如提示未知来源请允许） |"
+            echo "| **Windows (x64)** | \`NetPulse-${TAG}-windows-x64.zip\` | 绿色免安装包，解压后运行 \`NetPulse/netpulse.exe\` |"
+            echo "| **macOS (Apple Silicon)** | \`NetPulse-${TAG}-macos-arm64.zip\` | 解压得到 \`netpulse.app\`；首次打开若提示无法验证，可执行 \`xattr -cr /path/to/netpulse.app\` 或在「系统设置 → 隐私与安全性」中点击仍要打开 |"
+            echo "| **iOS（无签名 IPA）** | \`NetPulse-${TAG}-ios-unsigned.ipa\` | 需使用个人 Apple ID 通过 Sideloadly / AltStore / SideStore / Xcode 签名安装 |"
+            echo "| **校验文件** | \`SHA256SUMS.txt\` | 以上各安装包 SHA-256 完整性校验值 |"
+            if [[ -n "${PREV_TAG}" ]]; then
+              echo ""
+              echo "**完整提交对比**：https://github.com/${GITHUB_REPOSITORY}/compare/${PREV_TAG}...${TAG}"
+            fi
+          } > release_notes.md
+
+          NEWEST_TAG="$(git tag -l 'v[0-9]*' --sort=-v:refname | head -n1 || true)"
+          if [[ -z "${NEWEST_TAG}" || "${TAG}" == "${NEWEST_TAG}" ]]; then
+            LATEST_ARG="--latest"
           else
-            {
-              echo ""
-              echo "### 最近变更"
-              git log -n 10 --pretty=format:'- %s (`%h`)'
-              echo ""
-            } >> release_notes.md
+            LATEST_ARG="--latest=false"
+          fi
 
-            git config user.name "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git tag -f latest "${GITHUB_SHA}"
-            git push -f origin latest
-
-            if gh release view latest >/dev/null 2>&1; then
-              gh release upload latest dist/* --clobber
-              gh release edit latest --title "${TITLE}" --notes-file release_notes.md --target main --latest
-            else
-              gh release create latest dist/* \
-                --title "${TITLE}" \
-                --notes-file release_notes.md \
-                --target main \
-                --latest
-            fi
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" dist/* --clobber
+            gh release edit "${TAG}" --title "${TITLE}" --notes-file release_notes.md "${LATEST_ARG}"
+          else
+            gh release create "${TAG}" dist/* \
+              --title "${TITLE}" \
+              --notes-file release_notes.md \
+              "${LATEST_ARG}"
           fi

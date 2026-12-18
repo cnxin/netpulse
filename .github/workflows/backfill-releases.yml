@@ -1,0 +1,112 @@
+name: Backfill Releases (temporary)
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  backfill:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 50019081013
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: artifacts-v2.0.0
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: 50069744897
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: artifacts-v2.0.1
+      - name: Publish v2.0.0 and v2.0.1 sequentially
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          extract_notes() {
+            local ver="$1"
+            awk -v ver="${ver}" '
+              BEGIN { prefix = "## v" ver }
+              substr($0, 1, length(prefix)) == prefix && (length($0) == length(prefix) || substr($0, length(prefix) + 1, 1) ~ /[[:space:]-]/) {
+                found = 1; next
+              }
+              found && substr($0, 1, 3) == "## " { exit }
+              found { lines[++n] = $0 }
+              END {
+                s = 1; while (s <= n && lines[s] ~ /^[[:space:]]*$/) s++
+                e = n; while (e >= s && lines[e] ~ /^[[:space:]]*$/) e--
+                for (i = s; i <= e; i++) print lines[i]
+              }
+            ' CHANGELOG.md
+          }
+
+          publish_one() {
+            local tag="$1"
+            local full_ver="$2"
+            local sha="$3"
+            local build_date="$4"
+            local art_dir="$5"
+            local prev_tag="$6"
+            local latest_flag="$7"
+            local semver="${tag#v}"
+            local short_sha="${sha::7}"
+
+            rm -rf dist win_stage
+            mkdir -p dist win_stage/NetPulse
+            cp "${art_dir}/netpulse-android-apk/app-release.apk" "dist/NetPulse-${tag}-android.apk"
+            cp -r "${art_dir}/netpulse-windows/." win_stage/NetPulse/
+            (cd win_stage && zip -r -q "../dist/NetPulse-${tag}-windows-x64.zip" NetPulse)
+            cp "${art_dir}/netpulse-macos/netpulse-macos.zip" "dist/NetPulse-${tag}-macos-arm64.zip"
+            cp "${art_dir}/netpulse-ios-unsigned/netpulse-ios-unsigned.ipa" "dist/NetPulse-${tag}-ios-unsigned.ipa"
+            (cd dist && sha256sum NetPulse-* > SHA256SUMS.txt)
+
+            if ! git rev-parse -q --verify "refs/tags/${tag}" >/dev/null; then
+              git tag -a "${tag}" "${sha}" -m "Release ${tag}"
+              git push origin "${tag}"
+            fi
+
+            local notes_body
+            notes_body="$(extract_notes "${semver}")"
+            {
+              echo "**NetPulse ${tag}** · 跨平台网络诊断与开发工具箱（版本 \`${full_ver}\` · 提交 \`${short_sha}\` · 构建于 ${build_date}）"
+              echo ""
+              echo "${notes_body}"
+              echo ""
+              echo "### 下载与安装"
+              echo ""
+              echo "| 平台 | 文件名 | 说明 |"
+              echo "| :--- | :--- | :--- |"
+              echo "| **Android** | \`NetPulse-${tag}-android.apk\` | 安装包，下载后直接安装（如提示未知来源请允许） |"
+              echo "| **Windows (x64)** | \`NetPulse-${tag}-windows-x64.zip\` | 绿色免安装包，解压后运行 \`NetPulse/netpulse.exe\` |"
+              echo "| **macOS (Apple Silicon)** | \`NetPulse-${tag}-macos-arm64.zip\` | 解压得到 \`netpulse.app\`；首次打开若提示无法验证，可执行 \`xattr -cr /path/to/netpulse.app\` 或在「系统设置 → 隐私与安全性」中点击仍要打开 |"
+              echo "| **iOS（无签名 IPA）** | \`NetPulse-${tag}-ios-unsigned.ipa\` | 需使用个人 Apple ID 通过 Sideloadly / AltStore / SideStore / Xcode 签名安装 |"
+              echo "| **校验文件** | \`SHA256SUMS.txt\` | 以上各安装包 SHA-256 完整性校验值 |"
+              if [[ -n "${prev_tag}" ]]; then
+                echo ""
+                echo "**完整提交对比**：https://github.com/${GITHUB_REPOSITORY}/compare/${prev_tag}...${tag}"
+              fi
+            } > release_notes.md
+
+            if gh release view "${tag}" >/dev/null 2>&1; then
+              gh release upload "${tag}" dist/* --clobber
+              gh release edit "${tag}" --title "NetPulse ${tag}" --notes-file release_notes.md "${latest_flag}"
+            else
+              gh release create "${tag}" dist/* \
+                --title "NetPulse ${tag}" \
+                --notes-file release_notes.md \
+                "${latest_flag}"
+            fi
+          }
+
+          publish_one "v2.0.0" "2.0.0+2" "12fd499dfd22edcccbbdbc9126c3cc2cddbdde96" "2026-12-17 09:28 UTC" "artifacts-v2.0.0" "" "--latest=false"
+          publish_one "v2.0.1" "2.0.1+3" "597736b120deb85d71974ef6938164676a3baef7" "2026-12-17 14:13 UTC" "artifacts-v2.0.1" "v2.0.0" "--latest"

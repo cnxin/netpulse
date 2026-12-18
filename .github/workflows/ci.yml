@@ -89,7 +89,57 @@ jobs:
           channel: stable
           cache: true
       - run: flutter pub get
+      - name: Configure Android release signing
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          SHOULD_RELEASE: ${{ needs.analyze_and_test.outputs.should_release }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -n "${KEYSTORE_B64}" && -n "${KEYSTORE_PASS}" && -n "${KEY_ALIAS}" && -n "${KEY_PASS}" ]]; then
+            printf '%s' "${KEYSTORE_B64}" | base64 --decode > android/app/release.keystore
+            chmod 600 android/app/release.keystore
+            {
+              printf 'storePassword=%s\n' "${KEYSTORE_PASS}"
+              printf 'keyPassword=%s\n' "${KEY_PASS}"
+              printf 'keyAlias=%s\n' "${KEY_ALIAS}"
+              printf 'storeFile=app/release.keystore\n'
+            } > android/key.properties
+            chmod 600 android/key.properties
+            keytool -list -keystore android/app/release.keystore -storepass "${KEYSTORE_PASS}" -alias "${KEY_ALIAS}" | grep -E 'Alias name|Entry type|SHA-256'
+            echo "ANDROID_SIGNED_RELEASE=true" >> "$GITHUB_ENV"
+          elif [[ "${SHOULD_RELEASE}" == "true" ]]; then
+            echo "::error::Missing ANDROID_KEYSTORE_* secrets for a release build; refusing to ship a debug-signed APK."
+            exit 1
+          else
+            echo "No Android release keystore secrets configured (non-release build); using debug signing."
+            echo "ANDROID_SIGNED_RELEASE=false" >> "$GITHUB_ENV"
+          fi
       - run: flutter build apk --release
+      - name: Verify APK signing certificate
+        if: env.ANDROID_SIGNED_RELEASE == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          APKSIGNER="$(find "$SDK/build-tools" -maxdepth 3 -name apksigner -type f 2>/dev/null | sort -V | tail -n1)"
+          if [[ -z "${APKSIGNER}" ]]; then
+            echo "::error::apksigner not found in Android SDK build-tools"
+            exit 1
+          fi
+          CERT_OUT="$("${APKSIGNER}" verify --print-certs build/app/outputs/flutter-apk/app-release.apk)"
+          echo "${CERT_OUT}"
+          if echo "${CERT_OUT}" | grep -q "CN=Android Debug"; then
+            echo "::error::APK is unexpectedly signed with the ephemeral Android Debug key!"
+            exit 1
+          fi
+      - name: Clean up Android signing files
+        if: always()
+        shell: bash
+        run: rm -f android/app/release.keystore android/key.properties
       - uses: actions/upload-artifact@v4
         with:
           name: netpulse-android-apk
@@ -111,7 +161,7 @@ jobs:
           name: netpulse-windows
           path: build/windows/x64/runner/Release/
 
-  build_macos:
+  build_apple:
     needs: analyze_and_test
     runs-on: macos-latest
     steps:
@@ -127,17 +177,6 @@ jobs:
         with:
           name: netpulse-macos
           path: netpulse-macos.zip
-
-  build_ios:
-    needs: analyze_and_test
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: subosito/flutter-action@v2
-        with:
-          channel: stable
-          cache: true
-      - run: flutter pub get
       - run: flutter build ios --release --no-codesign
       - name: Package unsigned IPA
         run: |
@@ -154,7 +193,7 @@ jobs:
 
   release:
     if: github.event_name != 'pull_request' && needs.analyze_and_test.outputs.should_release == 'true'
-    needs: [analyze_and_test, build_android, build_windows, build_macos, build_ios]
+    needs: [analyze_and_test, build_android, build_windows, build_apple]
     runs-on: ubuntu-latest
     permissions:
       contents: write

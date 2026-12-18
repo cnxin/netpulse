@@ -357,13 +357,17 @@ class NpFilterChip extends StatelessWidget {
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Text(
-                label,
-                style: (mono ? kMonoStyle : const TextStyle()).copyWith(
-                  fontSize: 12.5,
-                  fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
-                  color: selected ? t.accent : t.ink2,
-                  height: 1.15,
+              Flexible(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: (mono ? kMonoStyle : const TextStyle()).copyWith(
+                    fontSize: 12.5,
+                    fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+                    color: selected ? t.accent : t.ink2,
+                    height: 1.15,
+                  ),
                 ),
               ),
               if (count != null) ...[

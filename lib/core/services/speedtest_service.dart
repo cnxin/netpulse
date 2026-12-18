@@ -5,12 +5,91 @@ import 'dart:typed_data';
 
 import '../models/batch3_models.dart';
 
-/// Ad-free HTTP public speedtest (Cloudflare / custom LibreSpeed-compatible URL)
+class SpeedtestNodePreset {
+  const SpeedtestNodePreset({
+    required this.id,
+    required this.name,
+    required this.downUrl,
+    required this.upUrl,
+    required this.pingUrl,
+    this.useHeadForPing = false,
+  });
+
+  final String id;
+  final String name;
+  final String downUrl;
+  final String upUrl;
+  final String pingUrl;
+  final bool useHeadForPing;
+}
+
+/// Ad-free HTTP public speedtest (Cloudflare / CacheFly / custom LibreSpeed-compatible URL)
 /// + lightweight NetPulse LAN peer-to-peer TCP throughput server/client.
 class SpeedtestService {
   static const String defaultDownUrl = 'https://speed.cloudflare.com/__down?bytes=25000000';
   static const String defaultUpUrl = 'https://speed.cloudflare.com/__up';
   static const String defaultPingUrl = 'https://speed.cloudflare.com/__down?bytes=0';
+
+  static const List<SpeedtestNodePreset> presets = [
+    SpeedtestNodePreset(
+      id: 'cloudflare',
+      name: 'Cloudflare 全球',
+      downUrl: 'https://speed.cloudflare.com/__down?bytes=25000000',
+      upUrl: 'https://speed.cloudflare.com/__up',
+      pingUrl: 'https://speed.cloudflare.com/__down?bytes=0',
+    ),
+    SpeedtestNodePreset(
+      id: 'cloudflare_lite',
+      name: 'Cloudflare 轻量 (10MB)',
+      downUrl: 'https://speed.cloudflare.com/__down?bytes=10000000',
+      upUrl: 'https://speed.cloudflare.com/__up',
+      pingUrl: 'https://speed.cloudflare.com/__down?bytes=0',
+    ),
+    SpeedtestNodePreset(
+      id: 'cachefly',
+      name: 'CacheFly CDN (仅下载)',
+      downUrl: 'https://cachefly.cachefly.net/10mb.test',
+      upUrl: '',
+      pingUrl: 'https://cachefly.cachefly.net/10mb.test',
+      useHeadForPing: true,
+    ),
+    SpeedtestNodePreset(
+      id: 'hetzner',
+      name: 'Hetzner EU (仅下载)',
+      downUrl: 'https://fsn1-speed.hetzner.com/100MB.bin',
+      upUrl: '',
+      pingUrl: 'https://fsn1-speed.hetzner.com/100MB.bin',
+      useHeadForPing: true,
+    ),
+  ];
+
+  /// Measures a single lightweight HTTP RTT in milliseconds to help pick the fastest node.
+  static Future<double?> probeNodeLatency(
+    String pingUrl, {
+    bool useHead = false,
+    Duration timeout = const Duration(seconds: 4),
+  }) async {
+    final trimmed = pingUrl.trim();
+    if (trimmed.isEmpty) return null;
+    final uri = Uri.tryParse(trimmed);
+    if (uri == null || !uri.hasScheme) return null;
+    final client = HttpClient()..connectionTimeout = timeout;
+    try {
+      final sw = Stopwatch()..start();
+      final req = useHead
+          ? await client.headUrl(uri).timeout(timeout)
+          : await client.getUrl(uri).timeout(timeout);
+      final res = await req.close().timeout(timeout);
+      await res.drain<void>().timeout(timeout);
+      sw.stop();
+      if (res.statusCode >= 500) return null;
+      return sw.elapsedMicroseconds / 1000.0;
+    } catch (_) {
+      return null;
+    } finally {
+      client.close(force: true);
+    }
+  }
 
   /// Runs latency -> concurrent download -> upload public speedtest.
   static Stream<SpeedtestProgress> runPublic({

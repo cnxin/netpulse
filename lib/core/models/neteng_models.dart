@@ -210,10 +210,11 @@ class BenchHistoryItem {
     this.lossPercent,
     this.jitterMs,
     this.retransmits,
+    this.latencyMs,
   });
 
   final String id;
-  final String engine; // 'netpulse-v2' | 'iperf3'
+  final String engine; // 'netpulse-v2' | 'iperf3' | 'public'
   final String target;
   final String proto;
   final String direction;
@@ -227,6 +228,7 @@ class BenchHistoryItem {
   final double? lossPercent;
   final double? jitterMs;
   final int? retransmits;
+  final double? latencyMs;
 
   Map<String, dynamic> toJson() => {
         'id': id,
@@ -244,6 +246,7 @@ class BenchHistoryItem {
         if (lossPercent != null) 'lossPercent': lossPercent,
         if (jitterMs != null) 'jitterMs': jitterMs,
         if (retransmits != null) 'retransmits': retransmits,
+        if (latencyMs != null) 'latencyMs': latencyMs,
       };
 
   factory BenchHistoryItem.fromJson(Map<String, dynamic> m) => BenchHistoryItem(
@@ -262,6 +265,7 @@ class BenchHistoryItem {
         lossPercent: (m['lossPercent'] as num?)?.toDouble(),
         jitterMs: (m['jitterMs'] as num?)?.toDouble(),
         retransmits: (m['retransmits'] as num?)?.toInt(),
+        latencyMs: (m['latencyMs'] as num?)?.toDouble(),
       );
 }
 
@@ -381,11 +385,55 @@ class CliEntry {
     required this.task,
     required this.commands,
     this.note,
+    this.risk = 'read',
+    this.id,
+    this.isCustom = false,
   });
 
   final String category;
   final String task;
-  /// Keys: `cisco`, `huawei`, `h3c`, `ruijie`, `juniper`, `linux`
+
+  /// Keys: `cisco`, `huawei`, `h3c`, `ruijie`, `juniper`, `linux`,
+  /// `usg`, `secpath`, `hillstone`, `sangfor`.
   final Map<String, String> commands;
   final String? note;
+
+  /// `'read'` (只读巡检) | `'config'` (变更配置) | `'danger'` (高危操作).
+  final String risk;
+  final String? id;
+  final bool isCustom;
+
+  String get stableKey => id ?? '$category::$task';
+
+  Map<String, dynamic> toJson() => {
+        if (id != null) 'id': id,
+        'category': category,
+        'task': task,
+        'risk': risk,
+        'commands': commands,
+        if (note != null && note!.isNotEmpty) 'note': note,
+      };
+
+  factory CliEntry.fromJson(Map<String, dynamic> m) {
+    final rawCmds = m['commands'];
+    final cmds = <String, String>{};
+    if (rawCmds is Map) {
+      for (final e in rawCmds.entries) {
+        final v = e.value?.toString().trim() ?? '';
+        if (v.isNotEmpty) cmds[e.key.toString()] = v;
+      }
+    }
+    final r = m['risk']?.toString() ?? 'read';
+    return CliEntry(
+      id: m['id']?.toString(),
+      category: m['category']?.toString().trim().isNotEmpty == true
+          ? m['category'].toString().trim()
+          : '基础与系统',
+      task: m['task']?.toString().trim() ?? '自定义命令',
+      commands: cmds,
+      note: m['note']?.toString().trim().isNotEmpty == true ? m['note'].toString().trim() : null,
+      risk: (r == 'config' || r == 'danger') ? r : 'read',
+      isCustom: true,
+    );
+  }
 }

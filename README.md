@@ -2,7 +2,7 @@
   <img src="assets/icon/netpulse_icon.png" width="84" height="84" alt="NetPulse Logo" />
 </p>
 
-<h1 align="center">NetPulse v2.4.1</h1>
+<h1 align="center">NetPulse v2.5.0</h1>
 
 <p align="center">
   跨平台现代网络诊断与开发工具箱，基于 <strong>Flutter</strong> 构建。<br />
@@ -54,11 +54,11 @@
 - **5 主入口 + 智能命令面板**：`概览` · `局域网` · `诊断` · `本机与路由` · `工具箱`，配合 `Ctrl / ⌘ + K` 智能意图命令面板（输入域名、IP、CIDR、MAC、时间戳或 `md5` / `aes` / `uuid` / `正则` 等关键词直达）与一键隐私脱敏。
 - **跨平台优雅降级**：默认免 root / 免管理员运行；在 Windows / macOS 上提供完整底层网络能力，在 Android 11+ 与 iOS 上基于系统合法 API 最大化实现并对受限字段给出清晰提示。
 
-## 工具箱全览（6 大模块 · 34 个工具）
+## 工具箱全览（6 大模块 · 35 个工具）
 
 | 模块 | 包含工具 |
 | :--- | :--- |
-| **连通与测速 (5)** | 站点 / AI 连通性测试（内置 Google/YouTube/Gemini/ChatGPT/Grok 等 12 预设，支持自定义与代理）、专业打流与测速（双端 TCP 多流/UDP/双向/阶梯 NDR、iperf3 图形封装、公网测速与历史对比）、定时掉线监控、代理连通测试（HTTP/SOCKS5）、HTTP 耗时诊断 |
+| **连通与测速 (6)** | 站点 / AI 连通性测试（内置 Google/YouTube/Gemini/ChatGPT/Grok 等 12 预设，支持自定义与代理）、**网络测速**（LibreSpeed 风格四宫格、多节点延迟优选与独立历史）、**专业打流**（双端 TCP 多流/UDP/双向/阶梯 NDR、iperf3 图形封装与历史对比）、定时掉线监控、代理连通测试（HTTP/SOCKS5）、HTTP 耗时诊断 |
 | **局域网与无线 (4)** | 独立端口扫描、mDNS / SSDP 服务发现、WOL 网络唤醒、Wi-Fi 扫描与分析（当前链路 / 周边扫描 / 2.4·5·6G 信道频谱图与推荐信道） |
 | **域名与站长 (5)** | ICP 备案查询（免 Key 一键查）、DNS 多源并发对比（含 DoH）、**SSL / TLS 证书检测（升级 · 支持批量巡检）**、WHOIS / RDAP、IP 归属地与 ASN |
 | **开发与抓包 (5)** | API 调试台、抓包与流量分析、正则测试器、Socket 调试助手（TCP/UDP/WS）、端口与协议速查 |
@@ -69,7 +69,14 @@
 
 > 完整更新日志与 Release 自动提取说明见 [CHANGELOG.md](CHANGELOG.md)；各历史版本安装包与 `SHA256SUMS.txt` 请前往 [Releases 页面](https://github.com/cnxin/netpulse/releases)。
 
-### v2.4.1 — 终端输入与视口裁剪修复（当前版本 ✅）
+### v2.5.0 — 拆分测速与打流、10 厂商 156 条 CLI、专业配置 Diff 与 Android 固定签名（当前版本 ✅）
+
+- **Android 持久化正式签名**：接入固定 RSA-4096 Release Keystore（SHA-256：`AA:7D:F0:FD:55:3E:75:33:F0:9F:BD:78:A3:33:AD:96:1D:9A:4A:74:81:A7:13:3B:E8:70:88:A9:52:8F:62:48`）。从 `≤ v2.4.1` 升级至 `v2.5.0` 需最后一次卸载重装，之后所有版本均可直接覆盖安装并保留数据。
+- **拆分「网络测速」与「专业打流」**：公网 HTTP 测速独立为「网络测速」（四宫格卡片 + 节点延迟优选 + 独立历史），双端打流 / iperf3 / NDR 独立为「专业打流」。
+- **10 厂商 156 条 CLI 命令库**：新增 **华为 USG、华三 SecPath、山石 StoneOS、深信服 AF**，支持安全分级筛选、15 个占位符实时填槽、收藏置顶、自定义 JSON 导入导出与一键加入终端快捷按钮（高危不自动回车）。
+- **专业配置对比 Diff**：支持打开本地文件、并排/统一视图、行内词级高亮、缩进块父级标题保留、动态头/密文/正则去噪、移除 1,000 行截断（块对齐大文件 LCS）、变更块目录与 Minimap、启发式回滚草案，以及 `.diff` / Markdown / 离线 HTML 审计报告导出。
+
+### v2.4.1 — 终端输入与视口裁剪修复
 - 修复 Windows / macOS 下终端只能按回车、无法输入普通字符与中文 IME 的问题（为 `TextInputConfiguration` 补齐 Flutter 3.x 多视图要求的 `viewId` 与光标坐标同步，新增 `NpTerminalInput` 输入桥接）。
 - 修复终端滚动时顶部文字越界绘入留白并被半行裁切的问题（补充 `ClipRect`、按单行行高整行对齐视口高度、统一 `#0B1120` 背景与平台等宽/中文回退字体）。
 

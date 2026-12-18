@@ -576,7 +576,7 @@ class BenchService {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString(
         _historyKey,
-        jsonEncode(items.take(20).map((e) => e.toJson()).toList()),
+        jsonEncode(items.take(40).map((e) => e.toJson()).toList()),
       );
     } catch (_) {}
   }

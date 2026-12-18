@@ -9,6 +9,7 @@ import '../../core/widgets/np_components.dart';
 import 'tools/address_convert_page.dart';
 import 'tools/api_debug_page.dart';
 import 'tools/bandwidth_calc_page.dart';
+import 'tools/bench_page.dart';
 import 'tools/capture_page.dart';
 import 'tools/codec_page.dart';
 import 'tools/config_diff_page.dart';
@@ -74,6 +75,7 @@ class _ToolboxPageState extends State<ToolboxPage> {
       ToolIds.serviceDiscovery => const ServiceDiscoveryPage(),
       ToolIds.bandwidthCalc => const BandwidthCalcPage(),
       ToolIds.speedtest => const SpeedtestPage(),
+      ToolIds.bench => const BenchPage(),
       ToolIds.socketDebug => const SocketDebugPage(),
       ToolIds.monitor => const MonitorPage(),
       ToolIds.codec => const CodecPage(),

@@ -699,7 +699,7 @@ class AppController extends ChangeNotifier {
   }) {
     _navigateTo(
       tab: MainTab.toolbox,
-      activeToolId: ToolIds.speedtest,
+      activeToolId: ToolIds.bench,
       pending: PendingNavigation(
         benchEngine: engine,
         benchHost: host,

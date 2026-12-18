@@ -2,6 +2,27 @@
 
 本文件记录 **NetPulse** 每个正式版本的变更内容；GitHub Actions 在检测到 `pubspec.yaml` 版本号升级（对应 `vX.Y.Z` 标签尚未存在）时，会自动提取此处对应 `## vX.Y.Z` 小节作为 GitHub Release 更新说明，并永久保留该版本的各平台安装包与校验文件。
 
+## v2.5.0 — 2026-12-18
+
+### 重要修复
+- **Android 持久化正式发布签名**：改为通过 GitHub Actions Secrets 注入固定 RSA-4096 Release Keystore（`android/app/build.gradle.kts` 读取本地 `key.properties`，私钥绝不入库），并在 CI 中通过 `apksigner verify --print-certs` 校验绝不发布 `CN=Android Debug` 临时签名包。证书 SHA-256 指纹：`AA:7D:F0:FD:55:3E:75:33:F0:9F:BD:78:A3:33:AD:96:1D:9A:4A:74:81:A7:13:3B:E8:70:88:A9:52:8F:62:48`。**注意**：由于 `≤ v2.4.1` 使用的旧临时调试私钥已随 CI runner 销毁，升级至 `v2.5.0` 时仍需**最后一次**卸载重装；从 `v2.5.0` 起后续所有版本均可直接覆盖升级并保留数据。
+- **CI 合并 Apple 构建 Job**：将 `build_macos` 与 `build_ios` 合并为单个 `macos-latest` Job（`build_apple`），减少一次 macOS arm64 队列等待；新增仅手动触发的 `publish-run.yml` 以便极端队列拥堵时快速发布已有构件。
+
+### 新增与升级（零新增第三方依赖 · 6 大模块 35 个工具）
+- **拆分「网络测速」与「专业打流」**（原 2,200 行单文件拆分为 `speedtest_page.dart`、`bench_page.dart` 与共享组件 `bench_charts.dart`，均位于「连通与测速」模块）：
+  - **网络测速（`ToolIds.speedtest`）**：借鉴 LibreSpeed，提供 **下载 / 上传 / 延迟 / 抖动** 四宫格核心卡片、预设节点（Cloudflare / CacheFly / Hetzner）**一键测延迟优选**、自定义 LibreSpeed URL 与独立公网测速历史。
+  - **专业打流（`ToolIds.bench`）**：专注双端受控打流（NetPulse v2 TCP 多流/UDP/双向/阶梯 NDR）、`iperf3` 图形封装与独立打流历史对比；终端 SSH「一键远端打流」自动跳转并预填至此。
+- **多厂商 CLI 速查大幅扩充（`6 → 10` 厂商，`5 → 12` 分类，`30 → 156` 条 · 1,560 条命令映射）**：
+  - 在 Cisco / Huawei VRP / H3C Comware / Ruijie / Juniper / Linux 基础上，新增 4 家国内安全设备：**华为 USG、华三 SecPath、山石 StoneOS、深信服 AF**（纯 WebUI 项如实标注），并支持「常用交换 / 国内防火墙 / 全选」一键切换与偏好持久化。
+  - 新增 **安全分级筛选**（`只读巡检 / 变更配置 / 高危操作`，高危带红色警示）、**实时参数填槽条**（`<IF> / <VLAN> / <IP> / <SRC> / <VRF> / <PEER> / <MAC>` 等 15 个占位符实时替换）、**星标收藏置顶**、**自定义命令增删改与 JSON 导入导出**，以及 **一键加入终端快捷按钮**（高危命令默认不附带 `\r` 回车，防止误触执行）。
+- **配置对比 Diff 专业升级（`ConfigDiffEngine` + `ConfigDiffPage`）**：
+  - 新增 **本地打开文件**（`.cfg/.txt/.conf/.log/.yaml` 等，≤ 10 MB）、`A ↔ B` 互换、输入区折叠、**并排视图 / 统一视图**切换、**行内词级/Token 级高亮**、**折叠上下文 (±3 行，点击展开)** 与轻量网络配置语法着色。
+  - 新增 **缩进块父级标题自动保留**（仅看差异或折叠时自动显示 `↳ interface ...` 父级段落）、**变更块目录胶囊**、**上一处/下一处差异跳转**、**差异内搜索**与右侧 **Minimap 概览**。
+  - 新增 **智能噪声过滤预设**（忽略动态时间戳/版本头、纯分隔线、多余空白、大小写、密文/口令行、自定义忽略正则）。
+  - **移除 1,000 行截断限制**：改用 `ListView.builder` 虚拟滚动 + 超大文件顶级配置块对齐 LCS / 唯一行锚点算法。
+  - 新增 **启发式增量下发与回滚草案**（支持 Huawei/H3C `undo`、Cisco/Ruijie `no`、Juniper `delete`，带显著人工复核警示、绝不自动执行），以及 **`.diff` / Markdown / 单文件离线 HTML 审计报告**导出。
+- **同步 `NetPulse Web v1.2.0`**：将 10 厂商 156 条 CLI 命令库（含填槽/分级/收藏/自定义）与专业配置 Diff（并排/词级高亮/块父级保留/去噪/回滚草案/HTML 导出）同步至纯静态 Web 版。
+
 ## v2.4.1 — 2026-12-18
 
 ### 修复

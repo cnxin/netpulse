@@ -640,6 +640,7 @@ class ToolIds {
   static const serviceDiscovery = 'service_discovery';
   static const bandwidthCalc = 'bandwidth_calc';
   static const speedtest = 'speedtest';
+  static const bench = 'bench';
   static const socketDebug = 'socket_debug';
   static const monitor = 'monitor';
   static const codec = 'codec';

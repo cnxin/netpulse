@@ -36,7 +36,7 @@ const List<ToolModule> kToolModules = [
     id: ToolModuleIds.perf,
     title: '连通与测速',
     shortTitle: '连通测速',
-    subtitle: 'AI/常用站点连通测试、公网与局域网测速、代理验证与持续巡检',
+    subtitle: 'AI/常用站点连通测试、公网测速、双端专业打流 / iperf3、代理验证与持续巡检',
     icon: Icons.speed_rounded,
     tone: NpTone.ok,
   ),
@@ -203,9 +203,9 @@ const List<CodecSubItem> kCodecSubItems = [
   ),
 ];
 
-/// Ordered by functional module ([kToolModules]) — 34 tools total.
+/// Ordered by functional module ([kToolModules]) — 35 tools total.
 const List<ToolMeta> kBatch1Tools = [
-  // ==================== 连通与测速 (5) ====================
+  // ==================== 连通与测速 (6) ====================
   ToolMeta(
     id: ToolIds.siteCheck,
     title: '站点 / AI 连通性测试',
@@ -222,17 +222,31 @@ const List<ToolMeta> kBatch1Tools = [
   ),
   ToolMeta(
     id: ToolIds.speedtest,
-    title: '专业打流与测速',
-    shortTitle: '打流测速',
-    subtitle: '双端 TCP 多流 / UDP / 双向 / 阶梯 NDR 打流、iperf3 封装与公网测速',
+    title: '网络测速',
+    shortTitle: '网络测速',
+    subtitle: '无广告公网 HTTP 下载/上传测速、多节点延迟优选、自定义 LibreSpeed 与测速历史',
     category: ToolModuleIds.perf,
-    icon: Icons.shutter_speed_rounded,
+    icon: Icons.speed_rounded,
     tone: NpTone.ok,
     offline: false,
     badge: '升级',
     keywords: [
-      'speed', 'speedtest', 'iperf', 'iperf3', 'bench', 'benchmark', 'lan', 'udp', 'tcp',
-      'ndr', 'rfc2544', 'dscp', '测速', '打流', '吞吐', '下载', '上传', '互测', '抖动', '丢包',
+      'speed', 'speedtest', 'librespeed', 'cloudflare', 'http', '测速', '宽带', '下载', '上传', '延迟', '抖动',
+    ],
+  ),
+  ToolMeta(
+    id: ToolIds.bench,
+    title: '专业打流',
+    shortTitle: '专业打流',
+    subtitle: '双端受控 TCP 多流 / UDP / 双向 / 阶梯 NDR 打流、iperf3 图形封装与历史对比',
+    category: ToolModuleIds.perf,
+    icon: Icons.shutter_speed_rounded,
+    tone: NpTone.accent,
+    offline: true,
+    badge: '新',
+    keywords: [
+      'bench', 'benchmark', 'iperf', 'iperf3', 'lan', 'udp', 'tcp', 'ndr', 'rfc2544', 'dscp',
+      '打流', '吞吐', '互测', '抖动', '丢包', '交换机',
     ],
   ),
   ToolMeta(
@@ -529,27 +543,28 @@ const List<ToolMeta> kBatch1Tools = [
     id: ToolIds.configDiff,
     title: '配置对比 Diff',
     shortTitle: '配置对比',
-    subtitle: '交换机/路由器/服务器变更前后 LCS 行级比对，支持忽略空行注释与导出',
+    subtitle: '并排/统一视图、行内词级高亮、缩进块父级保留、噪声过滤、回滚草案与离线 HTML 报告',
     category: ToolModuleIds.ops,
     icon: Icons.difference_outlined,
     tone: NpTone.ok,
     offline: true,
-    badge: '新',
-    keywords: ['diff', 'compare', 'config', 'patch', 'unified', 'switch', '对比', '配置', '变更', '割接'],
+    badge: '升级',
+    keywords: ['diff', 'compare', 'config', 'patch', 'unified', 'switch', 'rollback', 'html', '对比', '配置', '变更', '割接', '回滚'],
   ),
   ToolMeta(
     id: ToolIds.vendorCli,
     title: '多厂商 CLI 速查',
     shortTitle: 'CLI速查',
-    subtitle: '思科 / 华为 / 华三 / 锐捷 / Juniper / Linux 六厂商高频命令对照',
+    subtitle: '10 大厂商（含华为 USG/华三 SecPath/山石/深信服）156 条命令对照、参数填槽与收藏',
     category: ToolModuleIds.ops,
     icon: Icons.view_column_rounded,
     tone: NpTone.violet,
     offline: true,
-    badge: '新',
+    badge: '升级',
     keywords: [
       'cli', 'cisco', 'huawei', 'h3c', 'ruijie', 'juniper', 'linux', 'ios', 'vrp', 'comware',
-      'vlan', 'bgp', 'ospf', 'acl', 'stp', '思科', '华为', '华三', '锐捷', '交换机', '命令', '速查',
+      'usg', 'secpath', 'hillstone', 'stoneos', 'sangfor', 'ngaf', 'firewall',
+      'vlan', 'bgp', 'ospf', 'acl', 'stp', '思科', '华为', '华三', '锐捷', '山石', '深信服', '防火墙', '交换机', '命令', '速查',
     ],
   ),
   ToolMeta(

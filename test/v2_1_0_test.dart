@@ -7,6 +7,7 @@ import 'package:netpulse/core/services/pmtud_service.dart';
 import 'package:netpulse/core/state/app_controller.dart';
 import 'package:netpulse/core/theme/app_theme.dart';
 import 'package:netpulse/core/utils/neteng_utils.dart';
+import 'package:netpulse/features/toolbox/tools/bench_page.dart';
 import 'package:netpulse/features/toolbox/tools/speedtest_page.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -383,14 +384,14 @@ void main() {
       expect(kOpticalModules.length, 12);
     });
 
-    test('vendor CLI dataset covers 6 vendors and 30 entries', () {
-      expect(kCliVendors.length, 6);
-      expect(kVendorCliEntries.length, 30);
+    test('vendor CLI dataset covers 10 vendors and 156 entries', () {
+      expect(kCliVendors.length, 10);
+      expect(kVendorCliEntries.length, 156);
     });
   });
 
-  group('SpeedtestPage widget tabs', () {
-    testWidgets('switches across all 4 tabs and server/stepped modes without exception', (tester) async {
+  group('BenchPage & SpeedtestPage widget tabs', () {
+    testWidgets('BenchPage switches across tabs and server/stepped modes without exception', (tester) async {
       SharedPreferences.setMockInitialValues({'np_offline': true});
       final ctrl = AppController();
       await ctrl.load();
@@ -404,7 +405,7 @@ void main() {
           controller: ctrl,
           child: MaterialApp(
             theme: AppTheme.light(),
-            home: const Scaffold(body: SpeedtestPage()),
+            home: const Scaffold(body: BenchPage()),
           ),
         ),
       );
@@ -424,14 +425,34 @@ void main() {
       expect(find.text('开始阶梯扫描'), findsOneWidget);
       expect(tester.takeException(), isNull);
 
-      await tester.tap(find.text('公网测速'));
-      await tester.pump(const Duration(milliseconds: 50));
-      expect(find.text('开始测速'), findsOneWidget);
-      expect(tester.takeException(), isNull);
-
       await tester.tap(find.text('历史对比'));
       await tester.pump(const Duration(milliseconds: 50));
       expect(find.textContaining('暂无打流历史记录'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('SpeedtestPage focuses on public HTTP speedtest without exception', (tester) async {
+      SharedPreferences.setMockInitialValues({'np_offline': true});
+      final ctrl = AppController();
+      await ctrl.load();
+
+      tester.view.physicalSize = const Size(390, 844);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.resetPhysicalSize);
+
+      await tester.pumpWidget(
+        AppScope(
+          controller: ctrl,
+          child: MaterialApp(
+            theme: AppTheme.light(),
+            home: const Scaffold(body: SpeedtestPage()),
+          ),
+        ),
+      );
+      await tester.pump(const Duration(milliseconds: 50));
+      expect(find.text('开始测速'), findsOneWidget);
+      expect(find.text('一键测延迟优选'), findsOneWidget);
+      expect(find.text('下载速率'), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
   });

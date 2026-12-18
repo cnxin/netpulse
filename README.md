@@ -2,7 +2,7 @@
   <img src="assets/icon/netpulse_icon.png" width="84" height="84" alt="NetPulse Logo" />
 </p>
 
-<h1 align="center">NetPulse v2.4.0</h1>
+<h1 align="center">NetPulse v2.4.1</h1>
 
 <p align="center">
   跨平台现代网络诊断与开发工具箱，基于 <strong>Flutter</strong> 构建。<br />
@@ -69,7 +69,11 @@
 
 > 完整更新日志与 Release 自动提取说明见 [CHANGELOG.md](CHANGELOG.md)；各历史版本安装包与 `SHA256SUMS.txt` 请前往 [Releases 页面](https://github.com/cnxin/netpulse/releases)。
 
-### v2.4.0 — 终端进阶联动与机房现场工具（当前版本 ✅）
+### v2.4.1 — 终端输入与视口裁剪修复（当前版本 ✅）
+- 修复 Windows / macOS 下终端只能按回车、无法输入普通字符与中文 IME 的问题（为 `TextInputConfiguration` 补齐 Flutter 3.x 多视图要求的 `viewId` 与光标坐标同步，新增 `NpTerminalInput` 输入桥接）。
+- 修复终端滚动时顶部文字越界绘入留白并被半行裁切的问题（补充 `ClipRect`、按单行行高整行对齐视口高度、统一 `#0B1120` 背景与平台等宽/中文回退字体）。
+
+### v2.4.0 — 终端进阶联动与机房现场工具
 - **全协议终端进阶（升级）**：新增 SFTP `≤ 2 MB` 轻量在线文本编辑器（自动拦截二进制、查找、`Ctrl/⌘+S`、保存前 Diff 预览与 `.bak` 备份）、**ProxyJump 1–2 跳内存跳板机**、**SSH `-L / -R` 端口转发**（`-L` 默认仅绑 `127.0.0.1`）、桌面端 **左右 / 上下双屏**、底部**命令广播栏**（红框 + 二次确认）、**多机 SSH `exec` 批量只读巡检**（支持 CSV/汇总复制）、**SSH 一键远端拉起打流**（下发内置 `tools/netpulse-bench.py` 或 `iperf3 -s -1`，30 分钟自动清理并预填打流中心）、终端/SFTP 一键送入「配置 Diff」，以及 Windows 一键唤起系统 `mstsc.exe`。
 - **临时 TFTP / HTTP 文件服务（新）**：纯 Dart 零依赖（HTTP 目录浏览/流式下载 + RFC 1350/2347/2348 TFTP `blksize`/`tsize`），严格防路径穿越与符号链接逃逸，上传默认关闭，切页保持运行并内置 **30 分钟自动关闭倒计时**，附 Cisco / 华为 / 华三 / Linux 拷贝命令速用与传输日志。
 

@@ -2,6 +2,12 @@
 
 本文件记录 **NetPulse** 每个正式版本的变更内容；GitHub Actions 在检测到 `pubspec.yaml` 版本号升级（对应 `vX.Y.Z` 标签尚未存在）时，会自动提取此处对应 `## vX.Y.Z` 小节作为 GitHub Release 更新说明，并永久保留该版本的各平台安装包与校验文件。
 
+## v2.4.1 — 2026-12-18
+
+### 修复
+- **修复终端只能按回车、无法输入字符的问题**：`xterm 4.0.0` 内置 `CustomTextEdit` 构造 `TextInputConfiguration` 时未传入 Flutter 3.x 多视图引擎要求的 `viewId`，导致 Windows / macOS 上 `TextInput.setClient` 被拒绝、普通字符与中文 IME 均丢失（仅 `Enter` 等直接走 `KeyEvent` 的按键有效）。新增 `NpTerminalInput` 输入桥接组件，显式携带 `View.maybeOf(context)?.viewId` 与光标位置（修复 IME 候选窗定位）、补齐 `Ctrl+C`（SIGINT）/ `Ctrl+Shift+C` / `Ctrl+V` / `Cmd+C` / `Cmd+V` / 功能键 / Android 退格探测，并使用 `skipRemainingHandlers` 避免空格键被外层容器拦截。
+- **修复终端文字越界与顶部半行裁切问题**：`xterm 4.0.0` 的 `RenderTerminal.paint` 未执行画布裁剪且视口高度未按单行行高取整，滚动后顶部文字会越界绘入内边距并贴着工具栏被截断。现将 `TerminalView` 置于外层留白与 `ClipRect` 内、按实测单行行高整行对齐视口高度、统一终端主题背景色（`#0B1120`），并优化 Windows/macOS 等宽字体与中文回退。
+
 ## v2.4.0 — 2026-12-18
 
 ### 新增功能（零新增第三方依赖 · 6 大模块 34 个工具）

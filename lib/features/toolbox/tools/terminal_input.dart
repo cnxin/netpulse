@@ -1,0 +1,529 @@
+import 'dart:async';
+import 'dart:ui' as ui;
+
+import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:xterm/xterm.dart';
+
+import '../../../core/utils/platform_info.dart';
+
+/// Seamless dark-navy terminal theme matching NetPulse's terminal container (`#0B1120`).
+const TerminalTheme kNetPulseTerminalTheme = TerminalTheme(
+  cursor: Color(0xCC38BDF8),
+  selection: Color(0x6638BDF8),
+  foreground: Color(0xFFE2E8F0),
+  background: Color(0xFF0B1120),
+  black: Color(0xFF0F172A),
+  red: Color(0xFFF87171),
+  green: Color(0xFF34D399),
+  yellow: Color(0xFFFBBF24),
+  blue: Color(0xFF60A5FA),
+  magenta: Color(0xFFC084FC),
+  cyan: Color(0xFF22D3EE),
+  white: Color(0xFFE2E8F0),
+  brightBlack: Color(0xFF64748B),
+  brightRed: Color(0xFFFCA5A5),
+  brightGreen: Color(0xFF6EE7B7),
+  brightYellow: Color(0xFFFDE68A),
+  brightBlue: Color(0xFF93C5FD),
+  brightMagenta: Color(0xFFD8B4FE),
+  brightCyan: Color(0xFF67E8F9),
+  brightWhite: Color(0xFFF8FAFC),
+  searchHitBackground: Color(0x88F59E0B),
+  searchHitBackgroundCurrent: Color(0xCCF59E0B),
+  searchHitForeground: Color(0xFF0B1120),
+);
+
+/// Platform-aware monospace font style for `xterm` with clean CJK fallbacks.
+TerminalStyle buildTerminalStyle() {
+  final family = PlatformInfo.isWindows
+      ? 'Consolas'
+      : (PlatformInfo.isMacOS ? 'Menlo' : 'monospace');
+  return TerminalStyle(
+    fontSize: 13,
+    height: 1.3,
+    fontFamily: family,
+    fontFamilyFallback: const [
+      'Consolas',
+      'Menlo',
+      'Monaco',
+      'Sarasa Mono SC',
+      'Microsoft YaHei Mono',
+      'PingFang SC',
+      'Microsoft YaHei UI',
+      'Noto Sans Mono CJK SC',
+      'Courier New',
+      'monospace',
+    ],
+  );
+}
+
+/// Replicates `xterm` `TerminalPainter._measureCharSize()` so the outer viewport can snap
+/// to an exact whole number of rows (preventing half-sliced top lines when stuck to bottom).
+double measureTerminalCellHeight(BuildContext context, TerminalStyle style) {
+  const sample = 'mmmmmmmmmm';
+  final textStyle = style.toTextStyle();
+  final scaler = MediaQuery.textScalerOf(context);
+  final builder = ui.ParagraphBuilder(textStyle.getParagraphStyle())
+    ..pushStyle(textStyle.getTextStyle(textScaler: scaler))
+    ..addText(sample);
+  final paragraph = builder.build()
+    ..layout(const ui.ParagraphConstraints(width: double.infinity));
+  final h = paragraph.height;
+  paragraph.dispose();
+  return h;
+}
+
+/// Flutter 3.x multi-view compatible `TextInputClient` + keyboard wrapper for `xterm 4.0.0`.
+///
+/// `xterm 4.0.0`'s built-in `CustomTextEdit` omits `viewId` from `TextInputConfiguration`,
+/// which causes Flutter desktop engines (Windows / macOS) to reject `TextInput.setClient`
+/// with `view ID is null` — leaving only special `KeyEvent` keys (like Enter) working while
+/// dropping all printable characters and IME input. Pair this with
+/// `TerminalView(..., hardwareKeyboardOnly: true, readOnly: true)` so `CustomTextEdit` is
+/// bypassed while rendering, scrolling, selection, and cursor focus continue to work.
+class NpTerminalInput extends StatefulWidget {
+  const NpTerminalInput({
+    super.key,
+    required this.terminal,
+    required this.controller,
+    required this.focusNode,
+    required this.onScrollToBottom,
+    required this.child,
+    this.terminalViewKey,
+    this.autofocus = false,
+    this.isConnected = false,
+  });
+
+  final Terminal terminal;
+  final TerminalController controller;
+  final FocusNode focusNode;
+  final VoidCallback onScrollToBottom;
+  final Widget child;
+  final GlobalKey<TerminalViewState>? terminalViewKey;
+  final bool autofocus;
+  final bool isConnected;
+
+  @override
+  State<NpTerminalInput> createState() => NpTerminalInputState();
+}
+
+class NpTerminalInputState extends State<NpTerminalInput> with TextInputClient {
+  TextInputConnection? _connection;
+  int? _attachedViewId;
+  String? _composingText;
+  late TextEditingValue _currentState = _initState;
+
+  bool get _deleteDetection => PlatformInfo.isAndroid;
+
+  TextEditingValue get _initState => _deleteDetection
+      ? const TextEditingValue(text: '  ', selection: TextSelection.collapsed(offset: 2))
+      : const TextEditingValue(text: '', selection: TextSelection.collapsed(offset: 0));
+
+  bool get hasInputConnection => _connection != null && _connection!.attached;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.focusNode.addListener(_onFocusChange);
+    if (widget.focusNode.hasFocus) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && widget.focusNode.hasFocus) _openInputConnection();
+      });
+    }
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final viewId = View.maybeOf(context)?.viewId;
+    if (hasInputConnection && viewId != _attachedViewId) {
+      _closeInputConnection();
+      if (widget.focusNode.hasFocus) _openInputConnection();
+    }
+  }
+
+  @override
+  void didUpdateWidget(NpTerminalInput oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.focusNode != widget.focusNode) {
+      oldWidget.focusNode.removeListener(_onFocusChange);
+      widget.focusNode.addListener(_onFocusChange);
+      _closeInputConnection();
+      if (widget.focusNode.hasFocus) _openInputConnection();
+    }
+  }
+
+  @override
+  void dispose() {
+    widget.focusNode.removeListener(_onFocusChange);
+    _closeInputConnection();
+    super.dispose();
+  }
+
+  void requestKeyboard() {
+    if (widget.focusNode.hasFocus) {
+      _openInputConnection();
+    } else {
+      widget.focusNode.requestFocus();
+    }
+  }
+
+  void _onFocusChange() {
+    if (widget.focusNode.hasFocus) {
+      if (PlatformInfo.isDesktop) {
+        widget.focusNode.consumeKeyboardToken();
+        _openInputConnection();
+      } else if (widget.focusNode.consumeKeyboardToken() || !hasInputConnection) {
+        _openInputConnection();
+      }
+    } else {
+      _closeInputConnection();
+      if (_composingText != null && mounted) {
+        setState(() => _composingText = null);
+      }
+    }
+  }
+
+  void _openInputConnection() {
+    if (!mounted) return;
+    final viewId = View.maybeOf(context)?.viewId;
+    if (hasInputConnection) {
+      _updateEditableRect();
+      _connection!.show();
+      return;
+    }
+    final config = TextInputConfiguration(
+      viewId: viewId,
+      inputType: TextInputType.text,
+      inputAction: TextInputAction.done,
+      keyboardAppearance: Brightness.dark,
+      autocorrect: false,
+      enableSuggestions: false,
+      enableIMEPersonalizedLearning: false,
+    );
+    _attachedViewId = viewId;
+    _currentState = _initState;
+    _connection = TextInput.attach(this, config);
+    _updateEditableRect();
+    _connection!
+      ..setEditingState(_initState)
+      ..show();
+  }
+
+  void _closeInputConnection() {
+    final conn = _connection;
+    _connection = null;
+    if (conn != null && conn.attached) {
+      conn.close();
+    }
+  }
+
+  void _updateEditableRect() {
+    if (!hasInputConnection || !mounted) return;
+    try {
+      final viewState = widget.terminalViewKey?.currentState;
+      final render = viewState?.renderTerminal;
+      if (render != null && render.attached && render.hasSize) {
+        final transform = render.getTransformTo(null);
+        final caret = render.cursorOffset & render.cellSize;
+        _connection!.setEditableSizeAndTransform(render.size, transform);
+        _connection!.setCaretRect(caret);
+        return;
+      }
+      final box = context.findRenderObject();
+      if (box is RenderBox && box.attached && box.hasSize) {
+        _connection!.setEditableSizeAndTransform(box.size, box.getTransformTo(null));
+        _connection!.setCaretRect(const Rect.fromLTWH(0, 0, 8, 16));
+      }
+    } catch (_) {}
+  }
+
+  void _scheduleRectSync() {
+    WidgetsBinding.instance.addPostFrameCallback((_) => _updateEditableRect());
+  }
+
+  void _resetEditingState() {
+    _currentState = _initState;
+    if (hasInputConnection) {
+      _connection!.setEditingState(_initState);
+    }
+  }
+
+  KeyEventResult _onKeyEvent(FocusNode node, KeyEvent event) {
+    if (!_currentState.composing.isCollapsed) {
+      return KeyEventResult.skipRemainingHandlers;
+    }
+    if (event is KeyUpEvent) {
+      return KeyEventResult.ignored;
+    }
+
+    final key = event.logicalKey;
+    final ctrl = HardwareKeyboard.instance.isControlPressed;
+    final alt = HardwareKeyboard.instance.isAltPressed;
+    final shift = HardwareKeyboard.instance.isShiftPressed;
+    final meta = HardwareKeyboard.instance.isMetaPressed;
+    final isApple = PlatformInfo.isMacOS || PlatformInfo.isIOS;
+
+    // Copy selection (Cmd+C on Apple, Ctrl+Shift+C elsewhere; plain Ctrl+C sends SIGINT 0x03).
+    if ((isApple && meta && !ctrl && key == LogicalKeyboardKey.keyC) ||
+        (!isApple && ctrl && shift && !alt && !meta && key == LogicalKeyboardKey.keyC)) {
+      final sel = widget.controller.selection;
+      if (sel != null) {
+        final text = widget.terminal.buffer.getText(sel);
+        if (text.isNotEmpty) unawaited(Clipboard.setData(ClipboardData(text: text)));
+      }
+      return KeyEventResult.handled;
+    }
+
+    // Paste clipboard (Cmd+V on Apple, Ctrl+V / Ctrl+Shift+V elsewhere).
+    if ((isApple && meta && !ctrl && key == LogicalKeyboardKey.keyV) ||
+        (!isApple && ctrl && !alt && !meta && key == LogicalKeyboardKey.keyV)) {
+      unawaited(Clipboard.getData(Clipboard.kTextPlain).then((data) {
+        final text = data?.text;
+        if (text != null && text.isNotEmpty) {
+          widget.terminal.paste(text);
+          widget.onScrollToBottom();
+          _scheduleRectSync();
+        }
+      }));
+      return KeyEventResult.handled;
+    }
+
+    // Let OS/app Meta shortcuts (Cmd+K/Q/W/H/M) and Alt+F4 propagate normally.
+    if (meta || (alt && key == LogicalKeyboardKey.f4)) {
+      return KeyEventResult.ignored;
+    }
+
+    // Map control & navigation keys directly to xterm's keyInput.
+    final mapped = _mapSpecialKey(key);
+    if (mapped != null) {
+      final handled = widget.terminal.keyInput(mapped, ctrl: ctrl, alt: alt, shift: shift);
+      if (handled) {
+        widget.onScrollToBottom();
+        _scheduleRectSync();
+        return KeyEventResult.handled;
+      }
+      return KeyEventResult.skipRemainingHandlers;
+    }
+
+    // Ctrl + letter / control symbols (skip Ctrl+Alt for European AltGr layouts).
+    if (ctrl && !alt) {
+      final ctrlCode = _mapCtrlChar(key, shift: shift);
+      if (ctrlCode != null) {
+        // When idle, allow Ctrl+K to open the global command palette on Windows/Linux.
+        if (ctrlCode == 0x0B && !widget.isConnected) {
+          return KeyEventResult.ignored;
+        }
+        widget.terminal.textInput(String.fromCharCode(ctrlCode));
+        widget.onScrollToBottom();
+        _scheduleRectSync();
+        return KeyEventResult.handled;
+      }
+      return KeyEventResult.ignored;
+    }
+
+    // Alt + ASCII printable on non-Apple platforms (macOS Option emits symbols via TextInput).
+    if (alt && !ctrl && !isApple) {
+      final ch = event.character;
+      if (ch != null && ch.length == 1 && ch.codeUnitAt(0) >= 0x20 && ch.codeUnitAt(0) <= 0x7E) {
+        widget.terminal.textInput('\x1B$ch');
+        widget.onScrollToBottom();
+        _scheduleRectSync();
+        return KeyEventResult.handled;
+      }
+    }
+
+    // Safety fallback if the platform refused to attach a TextInputConnection.
+    if (!hasInputConnection) {
+      _openInputConnection();
+      final ch = event.character;
+      if (!ctrl && ch != null && ch.isNotEmpty) {
+        widget.terminal.textInput(ch);
+        widget.onScrollToBottom();
+        _scheduleRectSync();
+        return KeyEventResult.handled;
+      }
+    }
+
+    // Do not swallow printable keys (so platform TextInput / IME receives them),
+    // but skip parent Flutter focus handlers (so Space doesn't trigger Activate/Scroll).
+    return KeyEventResult.skipRemainingHandlers;
+  }
+
+  static TerminalKey? _mapSpecialKey(LogicalKeyboardKey key) {
+    if (key == LogicalKeyboardKey.enter || key == LogicalKeyboardKey.numpadEnter) return TerminalKey.enter;
+    if (key == LogicalKeyboardKey.backspace) return TerminalKey.backspace;
+    if (key == LogicalKeyboardKey.tab) return TerminalKey.tab;
+    if (key == LogicalKeyboardKey.escape) return TerminalKey.escape;
+    if (key == LogicalKeyboardKey.delete) return TerminalKey.delete;
+    if (key == LogicalKeyboardKey.insert) return TerminalKey.insert;
+    if (key == LogicalKeyboardKey.home) return TerminalKey.home;
+    if (key == LogicalKeyboardKey.end) return TerminalKey.end;
+    if (key == LogicalKeyboardKey.pageUp) return TerminalKey.pageUp;
+    if (key == LogicalKeyboardKey.pageDown) return TerminalKey.pageDown;
+    if (key == LogicalKeyboardKey.arrowUp) return TerminalKey.arrowUp;
+    if (key == LogicalKeyboardKey.arrowDown) return TerminalKey.arrowDown;
+    if (key == LogicalKeyboardKey.arrowLeft) return TerminalKey.arrowLeft;
+    if (key == LogicalKeyboardKey.arrowRight) return TerminalKey.arrowRight;
+    if (key == LogicalKeyboardKey.f1) return TerminalKey.f1;
+    if (key == LogicalKeyboardKey.f2) return TerminalKey.f2;
+    if (key == LogicalKeyboardKey.f3) return TerminalKey.f3;
+    if (key == LogicalKeyboardKey.f4) return TerminalKey.f4;
+    if (key == LogicalKeyboardKey.f5) return TerminalKey.f5;
+    if (key == LogicalKeyboardKey.f6) return TerminalKey.f6;
+    if (key == LogicalKeyboardKey.f7) return TerminalKey.f7;
+    if (key == LogicalKeyboardKey.f8) return TerminalKey.f8;
+    if (key == LogicalKeyboardKey.f9) return TerminalKey.f9;
+    if (key == LogicalKeyboardKey.f10) return TerminalKey.f10;
+    if (key == LogicalKeyboardKey.f11) return TerminalKey.f11;
+    if (key == LogicalKeyboardKey.f12) return TerminalKey.f12;
+    return null;
+  }
+
+  static int? _mapCtrlChar(LogicalKeyboardKey key, {required bool shift}) {
+    final id = key.keyId;
+    if (id >= LogicalKeyboardKey.keyA.keyId && id <= LogicalKeyboardKey.keyZ.keyId) {
+      return (id - LogicalKeyboardKey.keyA.keyId) + 1;
+    }
+    if (key == LogicalKeyboardKey.bracketLeft) return 0x1B;
+    if (key == LogicalKeyboardKey.backslash) return 0x1C;
+    if (key == LogicalKeyboardKey.bracketRight) return 0x1D;
+    if (key == LogicalKeyboardKey.space || (key == LogicalKeyboardKey.digit2 && shift)) return 0x00;
+    if (key == LogicalKeyboardKey.digit6 && shift) return 0x1E;
+    if (key == LogicalKeyboardKey.minus && shift) return 0x1F;
+    return null;
+  }
+
+  // ==================== TextInputClient ====================
+
+  @override
+  TextEditingValue? get currentTextEditingValue => _currentState;
+
+  @override
+  AutofillScope? get currentAutofillScope => null;
+
+  @override
+  void updateEditingValue(TextEditingValue value) {
+    _currentState = value;
+    if (!value.composing.isCollapsed) {
+      final text = value.text;
+      final start = value.composing.start.clamp(0, text.length);
+      final end = value.composing.end.clamp(start, text.length);
+      final next = text.substring(start, end);
+      if (_composingText != next && mounted) {
+        setState(() => _composingText = next);
+      }
+      return;
+    }
+
+    if (_composingText != null && mounted) {
+      setState(() => _composingText = null);
+    }
+
+    final base = _initState.text;
+    if (value.text.length < base.length) {
+      final deletes = base.length - value.text.length;
+      for (var i = 0; i < deletes; i++) {
+        widget.terminal.keyInput(TerminalKey.backspace);
+      }
+      widget.onScrollToBottom();
+      _scheduleRectSync();
+    } else if (value.text.length > base.length) {
+      final delta = value.text.startsWith(base)
+          ? value.text.substring(base.length)
+          : value.text.substring(base.length.clamp(0, value.text.length));
+      if (delta.isNotEmpty) {
+        final normalized = delta.replaceAll('\r\n', '\r').replaceAll('\n', '\r');
+        widget.terminal.textInput(normalized);
+        widget.onScrollToBottom();
+        _scheduleRectSync();
+      }
+    }
+
+    if (value.text != base || value.selection != _initState.selection) {
+      _resetEditingState();
+    }
+  }
+
+  @override
+  void performAction(TextInputAction action) {
+    if (action == TextInputAction.done ||
+        action == TextInputAction.newline ||
+        action == TextInputAction.go ||
+        action == TextInputAction.send) {
+      widget.terminal.keyInput(TerminalKey.enter);
+      widget.onScrollToBottom();
+      _scheduleRectSync();
+    }
+    _resetEditingState();
+  }
+
+  @override
+  void connectionClosed() {
+    _connection = null;
+    if (_composingText != null && mounted) {
+      setState(() => _composingText = null);
+    }
+  }
+
+  @override
+  void updateFloatingCursor(RawFloatingCursorPoint point) {}
+
+  @override
+  void showAutocorrectionPromptRect(int start, int end) {}
+
+  @override
+  void performPrivateCommand(String action, Map<String, dynamic> data) {}
+
+  @override
+  void insertTextPlaceholder(Size size) {}
+
+  @override
+  void removeTextPlaceholder() {}
+
+  @override
+  void showToolbar() {}
+
+  @override
+  Widget build(BuildContext context) {
+    return Listener(
+      behavior: HitTestBehavior.translucent,
+      onPointerDown: (_) => requestKeyboard(),
+      child: Focus(
+        focusNode: widget.focusNode,
+        autofocus: widget.autofocus,
+        onKeyEvent: _onKeyEvent,
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            widget.child,
+            if (_composingText != null && _composingText!.isNotEmpty)
+              Positioned(
+                left: 0,
+                bottom: 0,
+                child: IgnorePointer(
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                    decoration: BoxDecoration(
+                      color: const Color(0xE61E293B),
+                      borderRadius: BorderRadius.circular(4),
+                      border: Border.all(color: const Color(0xFF38BDF8)),
+                    ),
+                    child: Text(
+                      _composingText!,
+                      style: const TextStyle(
+                        fontSize: 12,
+                        color: Color(0xFFF8FAFC),
+                        decoration: TextDecoration.underline,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+}

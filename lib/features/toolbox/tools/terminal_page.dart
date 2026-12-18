@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:file_selector/file_selector.dart';
 import 'package:flutter/services.dart';
@@ -21,6 +22,7 @@ import '../../../core/utils/platform_info.dart';
 import '../../../core/widgets/np_components.dart';
 import 'terminal_advanced_dialogs.dart';
 import 'terminal_dialogs.dart';
+import 'terminal_input.dart';
 
 /// Unified Terminal Workbench (v2.3.0):
 /// SSH + Telnet + Serial Console, FinalShell-style Linux monitor & SFTP,
@@ -51,6 +53,8 @@ class _TermTab {
   final TerminalController controller;
   final ScrollController scrollController;
   final FocusNode focusNode;
+  final GlobalKey<TerminalViewState> viewKey = GlobalKey<TerminalViewState>();
+  final GlobalKey<NpTerminalInputState> inputKey = GlobalKey<NpTerminalInputState>();
   final TerminalStreamCodec codec;
   final TerminalHighlighter highlighter;
   final TextEditingController hostCtrl;
@@ -536,7 +540,8 @@ class _TerminalPageState extends State<TerminalPage> {
         tab.rts = true;
       });
       tab.terminal.write('\x1B[32m[NetPulse] 已连接。\x1B[0m\r\n');
-      tab.focusNode.requestFocus();
+      tab.inputKey.currentState?.requestKeyboard();
+      if (!tab.focusNode.hasFocus) tab.focusNode.requestFocus();
     } catch (e) {
       if (!mounted || !_tabs.contains(tab)) return;
       final msg = '$e'.replaceFirst(RegExp(r'^(StateError|Bad state|FormatException|UnsupportedError):\s*'), '');
@@ -1773,17 +1778,63 @@ class _TerminalPageState extends State<TerminalPage> {
               ),
             ),
           Expanded(
-            child: Container(
-              color: const Color(0xFF0B1120),
-              child: TerminalView(
-                tab.terminal,
-                key: ValueKey(tab.id),
-                controller: tab.controller,
-                scrollController: tab.scrollController,
-                focusNode: tab.focusNode,
-                padding: const EdgeInsets.all(8),
-                textStyle: const TerminalStyle(fontSize: 13),
-                autofocus: false,
+            child: Listener(
+              behavior: HitTestBehavior.translucent,
+              onPointerDown: (_) => tab.inputKey.currentState?.requestKeyboard(),
+              child: Container(
+                color: kNetPulseTerminalTheme.background,
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                child: MediaQuery.removePadding(
+                  context: context,
+                  removeTop: true,
+                  removeBottom: true,
+                  removeLeft: true,
+                  removeRight: true,
+                  child: LayoutBuilder(
+                    builder: (context, tc) {
+                      final style = buildTerminalStyle();
+                      final cellH = measureTerminalCellHeight(context, style);
+                      final maxH = tc.maxHeight.isFinite ? tc.maxHeight : 200.0;
+                      final rows = cellH > 0 ? math.max(1, maxH ~/ cellH) : 1;
+                      final snappedH = cellH > 0 ? math.min(maxH, rows * cellH + 0.25) : maxH;
+                      return Align(
+                        alignment: Alignment.topLeft,
+                        child: SizedBox(
+                          width: tc.maxWidth,
+                          height: snappedH,
+                          child: ClipRect(
+                            child: NpTerminalInput(
+                              key: tab.inputKey,
+                              terminal: tab.terminal,
+                              controller: tab.controller,
+                              focusNode: tab.focusNode,
+                              terminalViewKey: tab.viewKey,
+                              isConnected: tab.isConnected,
+                              onScrollToBottom: () {
+                                if (tab.scrollController.hasClients) {
+                                  tab.scrollController.jumpTo(tab.scrollController.position.maxScrollExtent);
+                                }
+                              },
+                              child: TerminalView(
+                                tab.terminal,
+                                key: tab.viewKey,
+                                controller: tab.controller,
+                                scrollController: tab.scrollController,
+                                focusNode: tab.focusNode,
+                                theme: kNetPulseTerminalTheme,
+                                textStyle: style,
+                                padding: EdgeInsets.zero,
+                                hardwareKeyboardOnly: true,
+                                readOnly: true,
+                                autofocus: false,
+                              ),
+                            ),
+                          ),
+                        ),
+                      );
+                    },
+                  ),
+                ),
               ),
             ),
           ),

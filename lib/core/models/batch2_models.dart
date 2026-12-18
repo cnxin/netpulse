@@ -15,6 +15,8 @@ class TraceHop {
     this.lost = 0,
     this.geo,
     this.asn,
+    this.flag,
+    this.isTarget = false,
   });
 
   final int hop;
@@ -25,6 +27,8 @@ class TraceHop {
   final int lost;
   final String? geo;
   final String? asn;
+  final String? flag;
+  final bool isTarget;
 
   bool get isTimeout => ip == null || ip!.isEmpty;
   double get lossPercent => sent == 0 ? 0 : (lost / sent) * 100.0;
@@ -55,6 +59,9 @@ class TraceHop {
     int? lost,
     String? geo,
     String? asn,
+    String? flag,
+    bool clearFlag = false,
+    bool? isTarget,
   }) {
     return TraceHop(
       hop: hop,
@@ -65,6 +72,8 @@ class TraceHop {
       lost: lost ?? this.lost,
       geo: geo ?? this.geo,
       asn: asn ?? this.asn,
+      flag: clearFlag ? null : (flag ?? this.flag),
+      isTarget: isTarget ?? this.isTarget,
     );
   }
 }

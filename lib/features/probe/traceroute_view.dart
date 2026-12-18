@@ -28,6 +28,9 @@ class _TracerouteViewState extends State<TracerouteView> {
   IcmpProbeMode _mode = IcmpProbeMode.icmp;
   bool _running = false;
   int _round = 0;
+  int? _totalRounds;
+  bool _reachedTarget = false;
+  bool _earlyStopped = false;
   String? _resolvedIp;
   String? _engineLabel;
   String? _note;
@@ -57,6 +60,9 @@ class _TracerouteViewState extends State<TracerouteView> {
     setState(() {
       _running = true;
       _round = 0;
+      _totalRounds = null;
+      _reachedTarget = false;
+      _earlyStopped = false;
       _resolvedIp = null;
       _engineLabel = null;
       _note = null;
@@ -75,10 +81,13 @@ class _TracerouteViewState extends State<TracerouteView> {
       setState(() {
         _hops = ev.hops;
         _round = ev.round;
+        _totalRounds = ev.totalRounds;
         _running = ev.running;
+        _reachedTarget = ev.reachedTarget;
+        _earlyStopped = ev.earlyStopped;
         if (ev.resolvedIp != null) _resolvedIp = ev.resolvedIp;
         if (ev.engineLabel != null) _engineLabel = ev.engineLabel;
-        if (ev.note != null) _note = ev.note;
+        _note = ev.note;
       });
     }, onDone: () {
       if (mounted && identical(_cancelToken, token)) {
@@ -103,7 +112,10 @@ class _TracerouteViewState extends State<TracerouteView> {
         : '#\tHost\tLoss%\tSnt\tLast\tAvg\tBest\tWrst\tStDev\tGeo';
     final rows = _hops.map((h) {
       final geo = [h.geo, h.asn].where((e) => e != null && e.isNotEmpty).join(' ');
-      return '${h.hop}\t${h.ip ?? "*"}\t${h.lossPercent.toStringAsFixed(0)}%\t${h.sent}\t'
+      final hostText = h.ip == null
+          ? '*'
+          : (h.flag != null && h.flag!.isNotEmpty ? '${h.ip} ${h.flag}' : h.ip!);
+      return '${h.hop}\t$hostText\t${h.lossPercent.toStringAsFixed(0)}%\t${h.sent}\t'
           '${_fmtMs(h.lastMs)}\t${_fmtMs(h.avgMs)}\t${_fmtMs(h.bestMs)}\t'
           '${_fmtMs(h.worstMs)}\t${_fmtMs(h.stdevMs)}\t$geo';
     });
@@ -117,9 +129,12 @@ class _TracerouteViewState extends State<TracerouteView> {
     final zh = ctrl.traceLabelsZh;
     final maxAvg = _hops.map((h) => h.avgMs ?? 0.0).fold<double>(50.0, math.max);
 
+    final roundText = _totalRounds != null && !_mtr && _totalRounds! > 1
+        ? '第 $_round/$_totalRounds 轮'
+        : '第 $_round 轮';
     final subtitleParts = <String>[
       if (_resolvedIp != null && _resolvedIp!.isNotEmpty) _resolvedIp!,
-      if (_round > 0) '第 $_round 轮 · 共 ${_hops.length} 跳' else '等待开始',
+      if (_round > 0) '$roundText · 共 ${_hops.length} 跳' else '等待开始',
     ];
 
     return Column(
@@ -235,6 +250,18 @@ class _TracerouteViewState extends State<TracerouteView> {
                 isZh: zh,
                 onTap: ctrl.toggleTraceLabelsLang,
               ),
+              if (_reachedTarget)
+                const NpPill(
+                  '已到达目标',
+                  tone: NpTone.ok,
+                  rounded: true,
+                )
+              else if (!_running && _round > 0 && _hops.isNotEmpty)
+                NpPill(
+                  _earlyStopped ? '未到达 · 提前截断' : '未到达目标',
+                  tone: NpTone.warn,
+                  rounded: true,
+                ),
               if (_engineLabel != null)
                 NpPill(
                   _engineLabel!,
@@ -382,7 +409,32 @@ class _TracerouteViewState extends State<TracerouteView> {
             style: monoText(context, size: 12, color: t.muted),
           )
         else
-          NpCopyable(display: h.ip!),
+          Wrap(
+            spacing: 6,
+            runSpacing: 4,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              NpCopyable(display: h.ip!),
+              if (h.isTarget)
+                const NpPill(
+                  '目标',
+                  tone: NpTone.ok,
+                  rounded: false,
+                  padding: EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
+                ),
+              if (h.flag != null && h.flag!.isNotEmpty)
+                Tooltip(
+                  message: _flagTooltip(h.flag!),
+                  child: NpPill(
+                    h.flag!,
+                    tone: NpTone.warn,
+                    mono: true,
+                    rounded: false,
+                    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
+                  ),
+                ),
+            ],
+          ),
         if (geoText.isNotEmpty)
           Padding(
             padding: const EdgeInsets.only(left: 4),
@@ -527,6 +579,16 @@ class _TracerouteViewState extends State<TracerouteView> {
       ),
     );
   }
+
+  String _flagTooltip(String flag) => switch (flag) {
+        '!N' => '目标网络不可达 / 无路由',
+        '!H' => '目标主机或地址不可达',
+        '!P' => '目标协议或端口不可达',
+        '!F' => '需要分片但设置了 DF',
+        '!X' => '被管理策略或防火墙禁止',
+        '!S' => '超出源地址作用域',
+        _ => '目标不可达 (ICMP Destination Unreachable)',
+      };
 
   Widget _miniStat(BuildContext context, String label, String value, NetPulseTokens t) {
     return Text(

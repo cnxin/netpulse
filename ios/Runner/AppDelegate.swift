@@ -131,19 +131,21 @@ private enum IcmpProbe {
 
     let seq16 = UInt16(seq & 0xFFFF)
     let id16 = UInt16((seq ^ 0x4E50) & 0xFFFF)
+    let payload: [UInt8] = Array("NetPulse-ICMP-Probe-Payload-203".utf8) + [0]
     var pkt: [UInt8] = [
       isIpv6 ? 128 : 8, 0, 0, 0,
       UInt8(id16 >> 8), UInt8(id16 & 0xFF),
       UInt8(seq16 >> 8), UInt8(seq16 & 0xFF),
-      0x4E, 0x50, 0x32, 0x30, 0x31, 0x00, 0x00, 0x00
-    ]
+    ] + payload
     if !isIpv6 {
       let csum = checksum(pkt)
       pkt[2] = UInt8(csum >> 8)
       pkt[3] = UInt8(csum & 0xFF)
     }
 
-    let startMs = monotonicMs()
+    var targetAddr4: [UInt8] = []
+    var targetAddr6: [UInt8] = []
+    let startMs: Double
     var sent: Int = -1
     if isIpv6 {
       var addr = sockaddr_in6()
@@ -152,6 +154,8 @@ private enum IcmpProbe {
       guard ip.withCString({ inet_pton(AF_INET6, $0, &addr.sin6_addr) }) == 1 else {
         return IcmpProbeOutput(status: "error", ip: nil, rttMs: nil, code: Int(EINVAL), message: "invalid ipv6")
       }
+      targetAddr6 = withUnsafeBytes(of: &addr.sin6_addr) { Array($0) }
+      startMs = monotonicMs()
       sent = withUnsafePointer(to: &addr) { ptr in
         ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
           sendto(fd, pkt, pkt.count, 0, sa, socklen_t(MemoryLayout<sockaddr_in6>.size))
@@ -164,6 +168,8 @@ private enum IcmpProbe {
       guard ip.withCString({ inet_pton(AF_INET, $0, &addr.sin_addr) }) == 1 else {
         return IcmpProbeOutput(status: "error", ip: nil, rttMs: nil, code: Int(EINVAL), message: "invalid ipv4")
       }
+      targetAddr4 = withUnsafeBytes(of: &addr.sin_addr) { Array($0) }
+      startMs = monotonicMs()
       sent = withUnsafePointer(to: &addr) { ptr in
         ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
           sendto(fd, pkt, pkt.count, 0, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
@@ -223,10 +229,21 @@ private enum IcmpProbe {
           if rSeq != seq16 { continue }
           return IcmpProbeOutput(status: "reply", ip: senderIp, rttMs: rttMs, code: 0, message: nil)
         } else if type == 3 || type == 1 {
-          if n >= 56 && (recvBuf[8] >> 4) == 6 && recvBuf[14] == 58 {
-            let origSeq = (UInt16(recvBuf[54]) << 8) | UInt16(recvBuf[55])
-            if origSeq != seq16 { continue }
+          guard n >= 56,
+                targetAddr6.count == 16,
+                (recvBuf[8] >> 4) == 6,
+                recvBuf[14] == 58,
+                recvBuf[48] == 128 else { continue }
+          var dstMatch = true
+          for i in 0..<16 {
+            if recvBuf[32 + i] != targetAddr6[i] {
+              dstMatch = false
+              break
+            }
           }
+          if !dstMatch { continue }
+          let origSeq = (UInt16(recvBuf[54]) << 8) | UInt16(recvBuf[55])
+          if origSeq != seq16 { continue }
           return IcmpProbeOutput(status: type == 3 ? "ttl_exceeded" : "dest_unreach", ip: senderIp, rttMs: rttMs, code: Int(code), message: nil)
         }
       } else if fromStorage.ss_family == sa_family_t(AF_INET) {
@@ -248,14 +265,23 @@ private enum IcmpProbe {
           return IcmpProbeOutput(status: "reply", ip: senderIp, rttMs: rttMs, code: 0, message: nil)
         } else if type == 11 || type == 3 {
           let innerOff = ihl + 8
-          if n >= innerOff + 20 && (recvBuf[innerOff] >> 4) == 4 && (recvBuf[innerOff] & 0x0F) >= 5 && recvBuf[innerOff + 9] == 1 {
-            let innerIhl = Int(recvBuf[innerOff] & 0x0F) * 4
-            let innerIcmp = innerOff + innerIhl
-            if n >= innerIcmp + 8 {
-              let origSeq = (UInt16(recvBuf[innerIcmp + 6]) << 8) | UInt16(recvBuf[innerIcmp + 7])
-              if origSeq != seq16 { continue }
-            }
+          guard n >= innerOff + 20,
+                targetAddr4.count == 4,
+                (recvBuf[innerOff] >> 4) == 4,
+                (recvBuf[innerOff] & 0x0F) >= 5,
+                recvBuf[innerOff + 9] == 1 else { continue }
+          let innerIhl = Int(recvBuf[innerOff] & 0x0F) * 4
+          let innerIcmp = innerOff + innerIhl
+          guard n >= innerIcmp + 8,
+                recvBuf[innerIcmp] == 8 else { continue }
+          if recvBuf[innerOff + 16] != targetAddr4[0] ||
+             recvBuf[innerOff + 17] != targetAddr4[1] ||
+             recvBuf[innerOff + 18] != targetAddr4[2] ||
+             recvBuf[innerOff + 19] != targetAddr4[3] {
+            continue
           }
+          let origSeq = (UInt16(recvBuf[innerIcmp + 6]) << 8) | UInt16(recvBuf[innerIcmp + 7])
+          if origSeq != seq16 { continue }
           return IcmpProbeOutput(status: type == 11 ? "ttl_exceeded" : "dest_unreach", ip: senderIp, rttMs: rttMs, code: Int(code), message: nil)
         }
       }

@@ -46,7 +46,7 @@ flutter::EncodableMap RunWinIcmpProbe(const std::string& ip, int ttl,
   const UCHAR safe_ttl = static_cast<UCHAR>(std::clamp(ttl, 1, 255));
   const DWORD safe_timeout =
       static_cast<DWORD>(std::clamp(timeout_ms, 100, 10000));
-  char send_data[8] = {'N', 'P', '2', '0', '1', 'I', 'C', 'M'};
+  char send_data[32] = "NetPulse-ICMP-Probe-Payload-203";
   IP_OPTION_INFORMATION opt = {};
   opt.Ttl = safe_ttl;
 
@@ -82,8 +82,19 @@ flutter::EncodableMap RunWinIcmpProbe(const std::string& ip, int ttl,
         out[flutter::EncodableValue("ip")] = flutter::EncodableValue(sender_ip);
       }
       out[flutter::EncodableValue("rttMs")] = flutter::EncodableValue(rtt_ms);
-      out[flutter::EncodableValue("code")] =
-          flutter::EncodableValue(static_cast<int>(status_code));
+      int norm_code = 1;
+      if (status_code == IP_DEST_NET_UNREACHABLE ||
+          status_code == IP_DEST_NO_ROUTE) {
+        norm_code = 0;
+      } else if (status_code == IP_DEST_HOST_UNREACHABLE ||
+                 status_code == IP_DEST_ADDR_UNREACHABLE) {
+        norm_code = is_ipv6 ? 3 : 1;
+      } else if (status_code == IP_DEST_PROT_UNREACHABLE) {
+        norm_code = is_ipv6 ? 1 : 2;
+      } else if (status_code == IP_DEST_PORT_UNREACHABLE) {
+        norm_code = is_ipv6 ? 4 : 3;
+      }
+      out[flutter::EncodableValue("code")] = flutter::EncodableValue(norm_code);
     } else {
       out[flutter::EncodableValue("status")] =
           flutter::EncodableValue("timeout");
@@ -92,7 +103,6 @@ flutter::EncodableMap RunWinIcmpProbe(const std::string& ip, int ttl,
     }
   };
 
-  const auto t0 = std::chrono::steady_clock::now();
   alignas(8) char reply_buf[256] = {};
   char ip_buf[INET6_ADDRSTRLEN] = {};
 
@@ -117,17 +127,18 @@ flutter::EncodableMap RunWinIcmpProbe(const std::string& ip, int ttl,
           flutter::EncodableValue(static_cast<int>(GetLastError()));
       return out;
     }
+    const auto t0 = std::chrono::steady_clock::now();
     DWORD cnt = Icmp6SendEcho2(h, nullptr, nullptr, nullptr, &src, &dst,
                                send_data, static_cast<WORD>(sizeof(send_data)),
                                &opt, reply_buf,
                                static_cast<DWORD>(sizeof(reply_buf)),
                                safe_timeout);
     const DWORD last_err = GetLastError();
-    IcmpCloseHandle(h);
     const double elapsed_ms =
         std::chrono::duration<double, std::milli>(
             std::chrono::steady_clock::now() - t0)
             .count();
+    IcmpCloseHandle(h);
     if (cnt == 0) {
       const auto* rep = reinterpret_cast<const ICMPV6_ECHO_REPLY*>(reply_buf);
       if (rep->Status == IP_TTL_EXPIRED_TRANSIT ||
@@ -141,7 +152,10 @@ flutter::EncodableMap RunWinIcmpProbe(const std::string& ip, int ttl,
             InetNtopA(AF_INET6, &addr6, ip_buf, sizeof(ip_buf)) != nullptr) {
           sender = ip_buf;
         }
-        classify(IP_TTL_EXPIRED_TRANSIT, sender, std::max(0.1, elapsed_ms));
+        const double rtt = rep->RoundTripTime > 0
+                               ? static_cast<double>(rep->RoundTripTime)
+                               : std::max(0.1, elapsed_ms);
+        classify(IP_TTL_EXPIRED_TRANSIT, sender, rtt);
       } else {
         out[flutter::EncodableValue("status")] =
             flutter::EncodableValue("timeout");
@@ -177,16 +191,17 @@ flutter::EncodableMap RunWinIcmpProbe(const std::string& ip, int ttl,
         flutter::EncodableValue(static_cast<int>(GetLastError()));
     return out;
   }
+  const auto t0 = std::chrono::steady_clock::now();
   DWORD cnt = IcmpSendEcho(h, dst4.S_un.S_addr, send_data,
                            static_cast<WORD>(sizeof(send_data)), &opt,
                            reply_buf, static_cast<DWORD>(sizeof(reply_buf)),
                            safe_timeout);
   const DWORD last_err = GetLastError();
-  IcmpCloseHandle(h);
   const double elapsed_ms =
       std::chrono::duration<double, std::milli>(
           std::chrono::steady_clock::now() - t0)
           .count();
+  IcmpCloseHandle(h);
   if (cnt == 0) {
     const auto* rep = reinterpret_cast<const ICMP_ECHO_REPLY*>(reply_buf);
     if (rep->Status == IP_TTL_EXPIRED_TRANSIT ||
@@ -199,7 +214,10 @@ flutter::EncodableMap RunWinIcmpProbe(const std::string& ip, int ttl,
           InetNtopA(AF_INET, &from4, ip_buf, sizeof(ip_buf)) != nullptr) {
         sender = ip_buf;
       }
-      classify(IP_TTL_EXPIRED_TRANSIT, sender, std::max(0.1, elapsed_ms));
+      const double rtt = rep->RoundTripTime > 0
+                             ? static_cast<double>(rep->RoundTripTime)
+                             : std::max(0.1, elapsed_ms);
+      classify(IP_TTL_EXPIRED_TRANSIT, sender, rtt);
     } else {
       out[flutter::EncodableValue("status")] =
           flutter::EncodableValue("timeout");

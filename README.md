@@ -2,7 +2,7 @@
   <img src="assets/icon/netpulse_icon.png" width="84" height="84" alt="NetPulse Logo" />
 </p>
 
-<h1 align="center">NetPulse v2.0.2</h1>
+<h1 align="center">NetPulse v2.0.3</h1>
 
 <p align="center">
   跨平台现代网络诊断与开发工具箱，基于 <strong>Flutter</strong> 构建。<br />
@@ -67,7 +67,12 @@
 
 > 完整更新日志与 Release 自动提取说明见 [CHANGELOG.md](CHANGELOG.md)；各历史版本安装包与 `SHA256SUMS.txt` 请前往 [Releases 页面](https://github.com/cnxin/netpulse/releases)。
 
-### v2.0.2 — Wi-Fi 扫描与信道分析、DNS 代理与指标中英文切换（当前版本 ✅）
+### v2.0.3 — 路由追踪准确度提升与 macOS / iOS 串包修复（当前版本 ✅）
+- **单次追踪 3 轮取样 + 错峰发包**：对齐系统 `tracert`，单次追踪默认每跳发送 3 轮（显示 `第 1/3 轮` 等进度），并加入 25 ms 轻量错峰间隔与归属地查询延后，消除单包偶发尖刺误导并降低 ICMP 突发限速。
+- **连续超时阈值提升（6 → 10）与到达状态提示**：避免跨 6–9 个连续静默骨干跳时提前截断；明确展示「已到达目标 / 未到达 · 提前截断 / 未到达目标」胶囊、目标行标签与 `!N` / `!H` / `!P` 等不可达标识。
+- **四端原生探针细节修复**：修复 macOS / iOS 原生 ICMP 对无关 UDP/截断错误报文的串包漏过滤问题；Windows 端 `IcmpSendEcho` / `Icmp6SendEcho2` 收窄计时区间、标准化不可达状态码，并与 macOS / iOS 同步对齐 32 字节默认载荷。
+
+### v2.0.2 — Wi-Fi 扫描与信道分析、DNS 代理与指标中英文切换
 - **Wi-Fi 扫描与分析**：新增统一原生通道 `com.cnxin.netpulse/wifi`（Windows Win32 WLAN API、macOS CoreWLAN、Android WifiManager，iOS 沙盒如实说明），彻底修复中文 Windows 乱码与 Android 空架子问题；升级为 **当前链路 / 周边扫描 / 信道分析** 三页签，提供 2.4 / 5 / 6 GHz 频谱分布图、推荐信道、OUI 厂商识别与定位权限引导。
 - **DNS 多源解析代理**：默认自动跟随系统代理（Windows / macOS / Linux），并支持手动切换直连 / HTTP / SOCKS5 代理与「仅海外源走代理」开关，解决 Cloudflare / Google DoH 在已开系统代理环境下仍直连超时的问题。
 - **路由追踪指标列中英文切换**：支持一键切换 `最近 / 平均 / 最快 / 最慢 / 抖动` 与 `Last / Avg / Best / Wrst / StDev`（含双语提示、移动端指标条、导出表头与持久化）。

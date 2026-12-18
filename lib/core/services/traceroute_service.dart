@@ -48,7 +48,10 @@ class TraceCancellationToken {
 typedef TraceUpdate = ({
   List<TraceHop> hops,
   int round,
+  int? totalRounds,
   bool running,
+  bool reachedTarget,
+  bool earlyStopped,
   String? resolvedIp,
   String? engineLabel,
   String? note,
@@ -68,9 +71,39 @@ enum _TraceEngine {
 class TracerouteService {
   static final Map<String, ({String? geo, String? asn})> _geoCache = {};
   static const int _discoveryWindow = 5;
-  static const int _mtrConcurrency = 8;
-  static const int _consecutiveTimeoutLimit = 6;
+  static const int _refinementConcurrency = 12;
+  static const int _mtrConcurrency = 10;
+  static const int _consecutiveTimeoutLimit = 10;
+  static const int _defaultSingleShotRounds = 3;
+  static const Duration _defaultLaunchStagger = Duration(milliseconds: 25);
+  static const Duration _defaultRoundGap = Duration(milliseconds: 200);
   static const int _maxRttSamples = 100;
+
+  @visibleForTesting
+  static void clearGeoCacheForTesting() => _geoCache.clear();
+
+  /// Maps standard ICMPv4/ICMPv6 Destination Unreachable codes to traceroute flags.
+  @visibleForTesting
+  static String formatUnreachableFlag(int? code, {bool isIpv6 = false}) {
+    if (isIpv6) {
+      return switch (code) {
+        0 || 6 => '!N',
+        1 || 5 => '!X',
+        2 => '!S',
+        3 => '!H',
+        4 => '!P',
+        _ => '!U',
+      };
+    }
+    return switch (code) {
+      0 || 6 || 11 => '!N',
+      1 || 7 || 12 => '!H',
+      2 || 3 => '!P',
+      4 => '!F',
+      9 || 10 || 13 => '!X',
+      _ => '!U',
+    };
+  }
 
   static Future<List<InternetAddress>> _defaultLookup(
     String host,
@@ -88,10 +121,15 @@ class TracerouteService {
     bool lookupGeo = true,
     IcmpProbeMode mode = IcmpProbeMode.icmp,
     int timeoutMs = 1500,
+    int singleShotRounds = _defaultSingleShotRounds,
     Duration mtrInterval = const Duration(milliseconds: 900),
+    Duration launchStagger = _defaultLaunchStagger,
+    Duration roundGap = _defaultRoundGap,
     TraceCancellationToken? cancelToken,
     @visibleForTesting
     Future<List<InternetAddress>> Function(String host, InternetAddressType type)? dnsLookup,
+    @visibleForTesting
+    Future<({String? geo, String? asn})?> Function(String ip)? geoLookup,
     @visibleForTesting bool? isAndroidOrLinuxOverride,
   }) {
     final controller = StreamController<TraceUpdate>();
@@ -113,9 +151,13 @@ class TracerouteService {
         lookupGeo: lookupGeo,
         mode: mode,
         timeoutMs: timeoutMs.clamp(100, 10000),
+        singleShotRounds: singleShotRounds.clamp(1, 10),
         mtrInterval: mtrInterval,
+        launchStagger: launchStagger,
+        roundGap: roundGap,
         token: token,
         dnsLookup: dnsLookup ?? _defaultLookup,
+        geoLookup: geoLookup,
         canUseUdp: isAndroidOrLinuxOverride ?? (PlatformInfo.isAndroid || PlatformInfo.isLinux),
         emit: emit,
       ).whenComplete(() {
@@ -152,10 +194,14 @@ class TracerouteService {
     required bool lookupGeo,
     required IcmpProbeMode mode,
     required int timeoutMs,
+    required int singleShotRounds,
     required Duration mtrInterval,
+    required Duration launchStagger,
+    required Duration roundGap,
     required TraceCancellationToken token,
     required Future<List<InternetAddress>> Function(String host, InternetAddressType type)
         dnsLookup,
+    required Future<({String? geo, String? asn})?> Function(String ip)? geoLookup,
     required bool canUseUdp,
     required void Function(TraceUpdate) emit,
   }) async {
@@ -164,7 +210,10 @@ class TracerouteService {
       emit((
         hops: const [],
         round: 0,
+        totalRounds: null,
         running: false,
+        reachedTarget: false,
+        earlyStopped: false,
         resolvedIp: null,
         engineLabel: null,
         note: '请输入有效的域名或 IP 地址',
@@ -175,7 +224,10 @@ class TracerouteService {
       emit((
         hops: const [],
         round: 0,
+        totalRounds: null,
         running: false,
+        reachedTarget: false,
+        earlyStopped: false,
         resolvedIp: null,
         engineLabel: null,
         note: 'Web 端暂不支持路由追踪，请在桌面端或移动端使用。',
@@ -198,7 +250,10 @@ class TracerouteService {
           emit((
             hops: const [],
             round: 0,
+            totalRounds: null,
             running: false,
+            reachedTarget: false,
+            earlyStopped: false,
             resolvedIp: null,
             engineLabel: null,
             note: 'DNS 解析为空，无法解析 $host',
@@ -210,7 +265,10 @@ class TracerouteService {
         emit((
           hops: const [],
           round: 0,
+          totalRounds: null,
           running: false,
+          reachedTarget: false,
+          earlyStopped: false,
           resolvedIp: null,
           engineLabel: null,
           note: 'DNS 解析失败，请检查域名或 ${ipv6 ? "IPv6" : "IPv4"} 连通性',
@@ -225,7 +283,10 @@ class TracerouteService {
     emit((
       hops: const [],
       round: 0,
+      totalRounds: null,
       running: true,
+      reachedTarget: false,
+      earlyStopped: false,
       resolvedIp: targetIp,
       engineLabel: null,
       note: null,
@@ -244,9 +305,17 @@ class TracerouteService {
     token.addListener(killAllProcs);
 
     final hopsByNum = <int, TraceHop>{};
+    final pendingGeo = <int, String>{};
     final geoTasks = <Future<void>>[];
     var round = 0;
+    int? totalRounds;
     var seqCounter = 0;
+    int? targetHop;
+    var highestReplied = 0;
+    var effectiveMax = maxHops;
+    var earlyStopped = false;
+    var discoveryDone = false;
+    var finished = false;
     String? stickyNote;
     _TraceEngine? engine;
 
@@ -256,37 +325,96 @@ class TracerouteService {
       return seqCounter;
     }
 
+    String? computeNote(String? explicit) {
+      if (explicit != null) return explicit;
+      if (stickyNote != null) return stickyNote;
+      if (discoveryDone && targetHop == null) {
+        if (highestReplied == 0) {
+          return '前 $effectiveMax 跳均无响应，请检查网络连接或防火墙设置';
+        }
+        if (earlyStopped) {
+          return '第 $highestReplied 跳后连续 $_consecutiveTimeoutLimit 跳无响应，已提前截断（未到达目标 $targetIp）。';
+        }
+        return '已达最大跳数 $maxHops，仍未收到目标 $targetIp 响应，可适当调大最大跳数。';
+      }
+      return null;
+    }
+
     void pushState({required bool running, String? note}) {
       emit((
         hops: _sorted(hopsByNum),
         round: round,
+        totalRounds: totalRounds,
         running: running,
+        reachedTarget: targetHop != null,
+        earlyStopped: earlyStopped && targetHop == null,
         resolvedIp: targetIp,
         engineLabel: engine?.label,
-        note: note ?? stickyNote,
+        note: computeNote(note),
       ));
     }
 
-    void maybeLookupGeo(int hopNum, String? ip) {
-      if (!lookupGeo || ip == null || ip.isEmpty || !_isPublicIp(ip)) return;
-      if (_geoCache.containsKey(ip)) return;
-      _geoCache[ip] = (geo: null, asn: null);
-      geoTasks.add(
-        IpGeoService.lookupOne(ip).then((g) {
-          if (g.error != null) return;
-          _geoCache[ip] = (geo: g.locationText, asn: g.asn ?? g.isp);
-          final cur = hopsByNum[hopNum];
-          if (cur != null && cur.ip == ip) {
-            hopsByNum[hopNum] = cur.copyWith(geo: g.locationText, asn: g.asn ?? g.isp);
-            if (!token.isCancelled) {
-              pushState(running: true);
-            }
-          }
-        }).catchError((_) {}),
-      );
+    void markTarget(int ttl) {
+      if (targetHop != null && ttl >= targetHop!) return;
+      targetHop = ttl;
+      hopsByNum.removeWhere((h, _) => h > ttl);
+      final cur = hopsByNum[ttl];
+      if (cur != null && (!cur.isTarget || cur.flag != null)) {
+        hopsByNum[ttl] = cur.copyWith(isTarget: true, clearFlag: true);
+      }
     }
 
-    void recordProbe(int ttl, IcmpProbeResult r) {
+    Future<({String? geo, String? asn})?> resolveGeo(String ip) async {
+      if (geoLookup != null) return geoLookup(ip);
+      final g = await IpGeoService.lookupOne(ip);
+      if (g.error != null) return null;
+      return (geo: g.locationText, asn: g.asn ?? g.isp);
+    }
+
+    void queueGeo(int hopNum, String? ip) {
+      if (!lookupGeo || ip == null || ip.isEmpty || !_isPublicIp(ip)) return;
+      if (_geoCache.containsKey(ip)) return;
+      pendingGeo[hopNum] = ip;
+    }
+
+    void flushPendingGeo() {
+      if (pendingGeo.isEmpty || token.isCancelled) return;
+      final batch = Map<int, String>.from(pendingGeo);
+      pendingGeo.clear();
+      for (final ip in batch.values.toSet()) {
+        if (_geoCache.containsKey(ip)) continue;
+        _geoCache[ip] = (geo: null, asn: null);
+        geoTasks.add(
+          resolveGeo(ip).then((g) {
+            if (g == null) {
+              _geoCache.remove(ip);
+              return;
+            }
+            _geoCache[ip] = g;
+            var changed = false;
+            for (final entry in hopsByNum.entries.toList()) {
+              if (entry.value.ip == ip) {
+                hopsByNum[entry.key] = entry.value.copyWith(geo: g.geo, asn: g.asn);
+                changed = true;
+              }
+            }
+            if (changed && !token.isCancelled && !finished) {
+              pushState(running: true);
+            }
+          }).catchError((_) {
+            _geoCache.remove(ip);
+          }),
+        );
+      }
+    }
+
+    Future<void> awaitGeo() async {
+      if (!token.isCancelled && geoTasks.isNotEmpty) {
+        await Future.wait(geoTasks).timeout(const Duration(seconds: 2), onTimeout: () => const []);
+      }
+    }
+
+    void recordProbe(int ttl, IcmpProbeResult r, {bool isTargetHit = false}) {
       final prev = hopsByNum[ttl] ?? TraceHop(hop: ttl);
       final isLoss = r.status == IcmpProbeStatus.timeout ||
           r.status == IcmpProbeStatus.error ||
@@ -300,6 +428,12 @@ class TracerouteService {
       }
       final ip = (r.ip != null && r.ip!.isNotEmpty) ? r.ip : prev.ip;
       final cached = ip != null ? _geoCache[ip] : null;
+      final clearFlag = r.status == IcmpProbeStatus.reply ||
+          r.status == IcmpProbeStatus.ttlExceeded ||
+          isTargetHit;
+      final flag = (r.status == IcmpProbeStatus.destUnreach && !isTargetHit)
+          ? formatUnreachableFlag(r.code, isIpv6: actualV6)
+          : null;
       hopsByNum[ttl] = prev.copyWith(
         ip: ip,
         rttsMs: nextRtts,
@@ -307,9 +441,12 @@ class TracerouteService {
         lost: prev.lost + (isLoss ? 1 : 0),
         geo: prev.geo ?? cached?.geo,
         asn: prev.asn ?? cached?.asn,
+        flag: flag,
+        clearFlag: clearFlag,
+        isTarget: prev.isTarget || isTargetHit,
       );
       if (!isLoss) {
-        maybeLookupGeo(ttl, ip);
+        queueGeo(ttl, ip);
       }
     }
 
@@ -353,7 +490,10 @@ class TracerouteService {
           emit((
             hops: const [],
             round: 0,
+            totalRounds: null,
             running: false,
+            reachedTarget: false,
+            earlyStopped: false,
             resolvedIp: targetIp,
             engineLabel: null,
             note: '当前 iOS 环境不支持非特权 ICMP 探测，请检查系统网络权限。',
@@ -375,6 +515,7 @@ class TracerouteService {
       final activeEngine = engine;
       if (activeEngine == _TraceEngine.tracertFallback ||
           activeEngine == _TraceEngine.tracerouteFallback) {
+        totalRounds = continuous ? null : 1;
         await _runSubprocessTraceroute(
           engine: activeEngine,
           targetIp: targetIp,
@@ -385,18 +526,27 @@ class TracerouteService {
           token: token,
           activeProcs: activeProcs,
           hopsByNum: hopsByNum,
-          maybeLookupGeo: maybeLookupGeo,
+          queueGeo: queueGeo,
+          onTargetHit: markTarget,
           onRoundStart: (r) => round = r,
+          onRoundComplete: () {
+            discoveryDone = true;
+            highestReplied = hopsByNum.values
+                .where((h) => !h.isTimeout)
+                .fold<int>(0, (m, h) => math.max(m, h.hop));
+            flushPendingGeo();
+          },
           onEmit: (running, {String? note}) => pushState(running: running, note: note),
         );
-        if (!token.isCancelled && geoTasks.isNotEmpty) {
-          await Future.wait(geoTasks).timeout(const Duration(seconds: 2), onTimeout: () => const []);
-        }
+        await awaitGeo();
+        finished = true;
         if (!token.isCancelled) {
           pushState(running: false);
         }
         return;
       }
+
+      totalRounds = continuous ? null : singleShotRounds;
 
       Future<IcmpProbeResult> probeHop(int ttl) {
         if (activeEngine == _TraceEngine.pingFallback) {
@@ -419,11 +569,31 @@ class TracerouteService {
         );
       }
 
-      // 3. Round 1 — concurrent discovery with sliding window
+      final paceClock = Stopwatch()..start();
+      var nextLaunchUs = 0;
+      final staggerUs = launchStagger.inMicroseconds;
+
+      Future<IcmpProbeResult?> pacedProbeHop(
+        int ttl, {
+        bool Function()? shouldSkip,
+      }) async {
+        if (staggerUs > 0) {
+          final nowUs = paceClock.elapsedMicroseconds;
+          final scheduledUs = nowUs >= nextLaunchUs ? nowUs : nextLaunchUs;
+          nextLaunchUs = scheduledUs + staggerUs;
+          final waitUs = scheduledUs - nowUs;
+          if (waitUs > 0) {
+            await _cancellableDelay(Duration(microseconds: waitUs), token);
+          }
+        }
+        if (token.isCancelled || (shouldSkip != null && shouldSkip())) {
+          return null;
+        }
+        return probeHop(ttl);
+      }
+
+      // 3. Round 1 — concurrent discovery with staggered sliding window
       round = 1;
-      int? targetHop;
-      var highestReplied = 0;
-      var earlyStopped = false;
       var pingMissing = false;
       final completedTtls = <int>{};
       final repliedTtls = <int>{};
@@ -448,7 +618,8 @@ class TracerouteService {
           return;
         }
         if (targetHop != null && ttl > targetHop!) return;
-        recordProbe(ttl, r);
+        final hit = _isTargetHit(r, targetIp, activeEngine);
+        recordProbe(ttl, r, isTargetHit: hit);
         completedTtls.add(ttl);
         final replied = r.status != IcmpProbeStatus.timeout &&
             r.status != IcmpProbeStatus.error &&
@@ -457,11 +628,8 @@ class TracerouteService {
           repliedTtls.add(ttl);
           if (ttl > highestReplied) highestReplied = ttl;
         }
-        if (_isTargetHit(r, targetIp, activeEngine)) {
-          if (targetHop == null || ttl < targetHop!) {
-            targetHop = ttl;
-            hopsByNum.removeWhere((h, _) => h > targetHop!);
-          }
+        if (hit) {
+          markTarget(ttl);
         } else {
           checkEarlyStop();
         }
@@ -480,8 +648,11 @@ class TracerouteService {
           if (ttl > maxHops) return;
           if (targetHop != null && ttl > targetHop!) return;
           nextTtl++;
-          final res = await probeHop(ttl);
-          if (token.isCancelled) return;
+          final res = await pacedProbeHop(
+            ttl,
+            shouldSkip: () => pingMissing || (targetHop != null && ttl > targetHop!),
+          );
+          if (res == null || token.isCancelled) return;
           applyRound1(ttl, res);
         }
       }
@@ -493,10 +664,14 @@ class TracerouteService {
       if (token.isCancelled) return;
 
       if (pingMissing) {
+        finished = true;
         emit((
           hops: _sorted(hopsByNum),
           round: round,
+          totalRounds: totalRounds,
           running: false,
+          reachedTarget: targetHop != null,
+          earlyStopped: false,
           resolvedIp: targetIp,
           engineLabel: activeEngine.label,
           note: '当前设备既不支持非特权 ICMP/UDP 套接字，也未找到可用的 ping 命令。',
@@ -504,7 +679,6 @@ class TracerouteService {
         return;
       }
 
-      int effectiveMax;
       if (targetHop != null) {
         effectiveMax = targetHop!;
       } else if (earlyStopped) {
@@ -515,31 +689,45 @@ class TracerouteService {
         effectiveMax = maxHops;
       }
       hopsByNum.removeWhere((h, _) => h > effectiveMax);
+      discoveryDone = true;
 
-      if (highestReplied == 0 && targetHop == null && stickyNote == null) {
-        stickyNote = '前 $effectiveMax 跳均无响应，请检查网络连接或防火墙设置';
+      final canRunExtraRounds = highestReplied > 0 || targetHop != null;
+      if (!continuous && !canRunExtraRounds) {
+        totalRounds = 1;
       }
 
-      pushState(running: continuous && !token.isCancelled);
+      if (continuous) {
+        flushPendingGeo();
+      }
 
-      // 4. Round 2..N — true concurrent MTR across 1..effectiveMax
-      while (continuous && !token.isCancelled) {
-        await _cancellableDelay(mtrInterval, token);
+      final hasMoreRounds = continuous || (canRunExtraRounds && round < singleShotRounds);
+      pushState(running: (hasMoreRounds || pendingGeo.isNotEmpty) && !token.isCancelled);
+
+      // 4. Round 2..N — concurrent refinement (single-shot) or continuous MTR across 1..effectiveMax
+      while (!token.isCancelled &&
+          (continuous || (canRunExtraRounds && round < singleShotRounds))) {
+        await _cancellableDelay(continuous ? mtrInterval : roundGap, token);
         if (token.isCancelled) break;
         round += 1;
         var cursor = 1;
         final cap = effectiveMax;
+        final concurrency = continuous ? _mtrConcurrency : _refinementConcurrency;
 
-        Future<void> mtrWorker() async {
+        Future<void> roundWorker() async {
           while (!token.isCancelled) {
             final ttl = cursor;
             if (ttl > cap) return;
             cursor++;
-            final res = await probeHop(ttl);
-            if (token.isCancelled) return;
-            recordProbe(ttl, res);
-            if (targetHop == null && _isTargetHit(res, targetIp, activeEngine)) {
-              targetHop = ttl;
+            final res = await pacedProbeHop(
+              ttl,
+              shouldSkip: () => targetHop != null && ttl > targetHop!,
+            );
+            if (res == null || token.isCancelled) return;
+            if (targetHop != null && ttl > targetHop!) return;
+            final hit = _isTargetHit(res, targetIp, activeEngine);
+            recordProbe(ttl, res, isTargetHit: hit);
+            if (hit) {
+              markTarget(ttl);
               if (ttl < effectiveMax) {
                 effectiveMax = ttl;
                 hopsByNum.removeWhere((h, _) => h > effectiveMax);
@@ -549,15 +737,20 @@ class TracerouteService {
           }
         }
 
-        final workers = math.min(_mtrConcurrency, cap);
-        await Future.wait(List.generate(workers, (_) => mtrWorker()));
+        final workers = math.min(concurrency, cap);
+        await Future.wait(List.generate(workers, (_) => roundWorker()));
         if (token.isCancelled) break;
+        if (continuous) {
+          flushPendingGeo();
+        }
         pushState(running: true);
       }
 
-      if (!token.isCancelled && geoTasks.isNotEmpty) {
-        await Future.wait(geoTasks).timeout(const Duration(seconds: 2), onTimeout: () => const []);
+      if (!continuous && !token.isCancelled) {
+        flushPendingGeo();
       }
+      await awaitGeo();
+      finished = true;
       if (!token.isCancelled) {
         pushState(running: false);
       }
@@ -586,12 +779,12 @@ class TracerouteService {
     final args = ['-n', '-c', '1', '-t', '$ttl', '-W', '$timeoutSec', targetIp];
 
     Process proc;
-    final sw = Stopwatch()..start();
     try {
       proc = await Process.start(exe, args);
     } catch (e) {
       return IcmpProbeResult(status: IcmpProbeStatus.unsupported, message: '$e');
     }
+    final sw = Stopwatch()..start();
     if (token.isCancelled) {
       proc.kill();
       return const IcmpProbeResult(status: IcmpProbeStatus.timeout);
@@ -645,8 +838,10 @@ class TracerouteService {
     required TraceCancellationToken token,
     required Set<Process> activeProcs,
     required Map<int, TraceHop> hopsByNum,
-    required void Function(int hopNum, String? ip) maybeLookupGeo,
+    required void Function(int hopNum, String? ip) queueGeo,
+    required void Function(int hopNum) onTargetHit,
     required void Function(int round) onRoundStart,
+    required VoidCallback onRoundComplete,
     required void Function(bool running, {String? note}) onEmit,
   }) async {
     var round = 0;
@@ -696,6 +891,7 @@ class TracerouteService {
           final isLost = parsed.isTimeout || parsed.rttsMs.isEmpty;
           final ip = parsed.ip ?? prev.ip;
           final cached = ip != null ? _geoCache[ip] : null;
+          final hit = ip != null && ip == targetIp;
           hopsByNum[parsed.hop] = prev.copyWith(
             ip: ip,
             rttsMs: nextRtts,
@@ -703,8 +899,10 @@ class TracerouteService {
             lost: prev.lost + (isLost ? 1 : 0),
             geo: prev.geo ?? cached?.geo,
             asn: prev.asn ?? cached?.asn,
+            isTarget: prev.isTarget || hit,
           );
-          if (!isLost) maybeLookupGeo(parsed.hop, ip);
+          if (hit) onTargetHit(parsed.hop);
+          if (!isLost) queueGeo(parsed.hop, ip);
           onEmit(true);
         }
         try {
@@ -716,8 +914,12 @@ class TracerouteService {
         activeProcs.remove(proc);
       }
 
-      onEmit(continuous && !token.isCancelled);
-      if (!continuous || token.isCancelled) break;
+      onRoundComplete();
+      if (!continuous || token.isCancelled) {
+        if (!token.isCancelled) onEmit(true);
+        break;
+      }
+      onEmit(true);
       await _cancellableDelay(mtrInterval, token);
     }
   }

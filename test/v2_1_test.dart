@@ -246,7 +246,7 @@ void main() {
       expect(last.hops.last.ip, '10.0.0.2');
     });
 
-    test('stops early after 6 consecutive timeouts with no reply', () async {
+    test('stops early after 10 consecutive timeouts with no reply', () async {
       messenger.setMockMethodCallHandler(NativeIcmpService.channel, (call) async {
         return {'status': 'timeout'};
       });
@@ -255,10 +255,16 @@ void main() {
         rawHost: '10.255.255.1',
         maxHops: 20,
         lookupGeo: false,
+        launchStagger: Duration.zero,
+        roundGap: Duration.zero,
       ).toList();
 
       final last = events.last;
-      expect(last.hops.length, 6);
+      expect(last.hops.length, 10);
+      expect(last.round, 1);
+      expect(last.totalRounds, 1);
+      expect(last.reachedTarget, isFalse);
+      expect(last.earlyStopped, isTrue);
       expect(last.note, contains('无响应'));
     });
 

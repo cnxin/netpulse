@@ -11,11 +11,15 @@ import 'tools/api_debug_page.dart';
 import 'tools/bandwidth_calc_page.dart';
 import 'tools/capture_page.dart';
 import 'tools/codec_page.dart';
+import 'tools/config_diff_page.dart';
 import 'tools/dns_page.dart';
 import 'tools/http_diag_page.dart';
 import 'tools/icp_page.dart';
 import 'tools/ip_geo_page.dart';
 import 'tools/monitor_page.dart';
+import 'tools/ops_calc_page.dart';
+import 'tools/optical_page.dart';
+import 'tools/pmtud_page.dart';
 import 'tools/port_scan_page.dart';
 import 'tools/proxy_test_page.dart';
 import 'tools/reference_page.dart';
@@ -26,6 +30,7 @@ import 'tools/socket_debug_page.dart';
 import 'tools/speedtest_page.dart';
 import 'tools/ssl_page.dart';
 import 'tools/subnet_calc_page.dart';
+import 'tools/vendor_cli_page.dart';
 import 'tools/whois_page.dart';
 import 'tools/wifi_info_page.dart';
 import 'tools/wol_page.dart';
@@ -71,6 +76,11 @@ class _ToolboxPageState extends State<ToolboxPage> {
       ToolIds.apiDebug => const ApiDebugPage(),
       ToolIds.capture => const CapturePage(),
       ToolIds.regex => const RegexPage(),
+      ToolIds.pmtud => const PmtudPage(),
+      ToolIds.configDiff => const ConfigDiffPage(),
+      ToolIds.vendorCli => const VendorCliPage(),
+      ToolIds.opsCalc => const OpsCalcPage(),
+      ToolIds.optical => const OpticalPage(),
       _ => const SubnetCalcPage(),
     };
   }

@@ -28,6 +28,7 @@ class ToolModuleIds {
   static const domain = 'domain';
   static const dev = 'dev';
   static const calc = 'calc';
+  static const ops = 'ops';
 }
 
 const List<ToolModule> kToolModules = [
@@ -70,6 +71,14 @@ const List<ToolModule> kToolModules = [
     subtitle: '纯离线编码与加解密、子网掩码、IP/MAC 换算与带宽 MTU 计算',
     icon: Icons.calculate_outlined,
     tone: NpTone.warn,
+  ),
+  ToolModule(
+    id: ToolModuleIds.ops,
+    title: '网工运维',
+    shortTitle: '网工运维',
+    subtitle: '路径 MTU / 巨帧探测、配置对比 Diff、多厂商 CLI 速查、Cron/配置换算与光功率预算',
+    icon: Icons.engineering_rounded,
+    tone: NpTone.violet,
   ),
 ];
 
@@ -194,7 +203,7 @@ const List<CodecSubItem> kCodecSubItems = [
   ),
 ];
 
-/// Ordered by functional module ([kToolModules]) — 23 tools total.
+/// Ordered by functional module ([kToolModules]) — 28 tools total.
 const List<ToolMeta> kBatch1Tools = [
   // ==================== 连通与测速 (5) ====================
   ToolMeta(
@@ -213,14 +222,18 @@ const List<ToolMeta> kBatch1Tools = [
   ),
   ToolMeta(
     id: ToolIds.speedtest,
-    title: '网络测速 / 局域网互测',
-    shortTitle: '网络测速',
-    subtitle: '无广告公网测速（支持自定义节点）与双端局域网 TCP 互测',
+    title: '专业打流与测速',
+    shortTitle: '打流测速',
+    subtitle: '双端 TCP 多流 / UDP / 双向 / 阶梯 NDR 打流、iperf3 封装与公网测速',
     category: ToolModuleIds.perf,
     icon: Icons.shutter_speed_rounded,
     tone: NpTone.ok,
     offline: false,
-    keywords: ['speed', 'speedtest', 'iperf', 'lan', '测速', '下载', '上传', '互测'],
+    badge: '升级',
+    keywords: [
+      'speed', 'speedtest', 'iperf', 'iperf3', 'bench', 'benchmark', 'lan', 'udp', 'tcp',
+      'ndr', 'rfc2544', 'dscp', '测速', '打流', '吞吐', '下载', '上传', '互测', '抖动', '丢包',
+    ],
   ),
   ToolMeta(
     id: ToolIds.monitor,
@@ -468,6 +481,71 @@ const List<ToolMeta> kBatch1Tools = [
     tone: NpTone.warn,
     offline: true,
     keywords: ['bandwidth', 'mbps', 'mtu', 'mss', 'wireguard', 'pppoe', '带宽', '网速', '传输'],
+  ),
+
+  // ==================== 网工运维 (5) ====================
+  ToolMeta(
+    id: ToolIds.pmtud,
+    title: '路径 MTU / 巨帧探测',
+    shortTitle: 'PMTUD探测',
+    subtitle: '基于 DF 标志二分探测沿途最大 MTU（含 9000 巨帧）并给出 MSS 建议',
+    category: ToolModuleIds.ops,
+    icon: Icons.straighten_rounded,
+    tone: NpTone.accent,
+    offline: true,
+    badge: '新',
+    keywords: ['pmtud', 'mtu', 'mss', 'jumbo', 'df', 'pppoe', 'vxlan', 'gre', '路径', '巨帧', '分片'],
+  ),
+  ToolMeta(
+    id: ToolIds.configDiff,
+    title: '配置对比 Diff',
+    shortTitle: '配置对比',
+    subtitle: '交换机/路由器/服务器变更前后 LCS 行级比对，支持忽略空行注释与导出',
+    category: ToolModuleIds.ops,
+    icon: Icons.difference_outlined,
+    tone: NpTone.ok,
+    offline: true,
+    badge: '新',
+    keywords: ['diff', 'compare', 'config', 'patch', 'unified', 'switch', '对比', '配置', '变更', '割接'],
+  ),
+  ToolMeta(
+    id: ToolIds.vendorCli,
+    title: '多厂商 CLI 速查',
+    shortTitle: 'CLI速查',
+    subtitle: '思科 / 华为 / 华三 / 锐捷 / Juniper / Linux 六厂商高频命令对照',
+    category: ToolModuleIds.ops,
+    icon: Icons.view_column_rounded,
+    tone: NpTone.violet,
+    offline: true,
+    badge: '新',
+    keywords: [
+      'cli', 'cisco', 'huawei', 'h3c', 'ruijie', 'juniper', 'linux', 'ios', 'vrp', 'comware',
+      'vlan', 'bgp', 'ospf', 'acl', 'stp', '思科', '华为', '华三', '锐捷', '交换机', '命令', '速查',
+    ],
+  ),
+  ToolMeta(
+    id: ToolIds.opsCalc,
+    title: 'Cron 与配置转换',
+    shortTitle: 'Cron/YAML',
+    subtitle: '5 段 Cron 中文解析与未来 10 次触发时间，JSON / YAML / TOML 互转',
+    category: ToolModuleIds.ops,
+    icon: Icons.data_array_rounded,
+    tone: NpTone.warn,
+    offline: true,
+    badge: '新',
+    keywords: ['cron', 'crontab', 'schedule', 'json', 'yaml', 'yml', 'toml', '定时', '计划任务', '配置转换'],
+  ),
+  ToolMeta(
+    id: ToolIds.optical,
+    title: '光功率与链路预算',
+    shortTitle: '光功率',
+    subtitle: 'dBm / mW 互转、光纤衰耗与余量预算，内置 12 款常见光模块参考表',
+    category: ToolModuleIds.ops,
+    icon: Icons.wb_iridescent_outlined,
+    tone: NpTone.accent,
+    offline: true,
+    badge: '新',
+    keywords: ['optical', 'sfp', 'qsfp', 'dbm', 'mw', 'fiber', 'tx', 'rx', '光模块', '光功率', '光纤', '衰耗'],
   ),
 ];
 

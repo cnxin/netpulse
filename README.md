@@ -2,11 +2,12 @@
   <img src="assets/icon/netpulse_icon.png" width="84" height="84" alt="NetPulse Logo" />
 </p>
 
-<h1 align="center">NetPulse v2.0.3</h1>
+<h1 align="center">NetPulse v2.1.0</h1>
 
 <p align="center">
   跨平台现代网络诊断与开发工具箱，基于 <strong>Flutter</strong> 构建。<br />
-  面向 <strong>Android · Windows · iOS · macOS</strong>，同步支持 <strong>浅色极简</strong> 与 <strong>深色监控</strong> 双主题，内置 <strong>5 大模块 · 23 个实用工具</strong>。
+  面向 <strong>Android · Windows · iOS · macOS</strong>，同步支持 <strong>浅色极简</strong> 与 <strong>深色监控</strong> 双主题，内置 <strong>6 大模块 · 28 个实用工具</strong>。<br />
+  轻量在线 Web 版（纯静态零后端）：<a href="https://cnxin.github.io/netpulse-web/">cnxin.github.io/netpulse-web</a>
 </p>
 
 ## 下载与安装（免登录）
@@ -20,7 +21,7 @@
 | **macOS (Apple Silicon)** | `NetPulse-v*-macos-arm64.zip` | [下载最新版](https://github.com/cnxin/netpulse/releases/latest) | 解压运行 `netpulse.app`；未签名首次打开若提示无法验证，可执行 `xattr -cr netpulse.app` |
 | **iOS (无签名)** | `NetPulse-v*-ios-unsigned.ipa` | [下载最新版](https://github.com/cnxin/netpulse/releases/latest) | 需使用个人 Apple ID 通过 Sideloadly / AltStore / SideStore / Xcode 签名安装 |
 
-> 完整产品设计、四端平台权限矩阵与分批路线图见 [docs/design-plan.md](docs/design-plan.md)。
+> 完整产品设计、四端平台权限矩阵与分批路线图见 [docs/design-plan.md](docs/design-plan.md)。Linux 服务器无界面打流伴侣脚本见 [tools/netpulse-bench.py](tools/netpulse-bench.py)（Python 3.8+）与 [tools/netpulse-bench.mjs](tools/netpulse-bench.mjs)（Node.js 18+）。
 
 ## 界面预览
 
@@ -53,21 +54,26 @@
 - **5 主入口 + 智能命令面板**：`概览` · `局域网` · `诊断` · `本机与路由` · `工具箱`，配合 `Ctrl / ⌘ + K` 智能意图命令面板（输入域名、IP、CIDR、MAC、时间戳或 `md5` / `aes` / `uuid` / `正则` 等关键词直达）与一键隐私脱敏。
 - **跨平台优雅降级**：默认免 root / 免管理员运行；在 Windows / macOS 上提供完整底层网络能力，在 Android 11+ 与 iOS 上基于系统合法 API 最大化实现并对受限字段给出清晰提示。
 
-## 工具箱全览（5 大模块 · 23 个工具）
+## 工具箱全览（6 大模块 · 28 个工具）
 
 | 模块 | 包含工具 |
 | :--- | :--- |
-| **连通与测速 (5)** | 站点 / AI 连通性测试（内置 Google/YouTube/Gemini/ChatGPT/Grok 等 12 预设，支持自定义与代理）、网络测速 / 局域网双端互测、定时掉线监控、代理连通测试（HTTP/SOCKS5）、HTTP 耗时诊断 |
+| **连通与测速 (5)** | 站点 / AI 连通性测试（内置 Google/YouTube/Gemini/ChatGPT/Grok 等 12 预设，支持自定义与代理）、**专业打流与测速（升级）**（双端 TCP 多流/UDP/双向/阶梯 NDR、iperf3 图形封装、公网测速与历史对比）、定时掉线监控、代理连通测试（HTTP/SOCKS5）、HTTP 耗时诊断 |
 | **局域网与无线 (4)** | 独立端口扫描、mDNS / SSDP 服务发现、WOL 网络唤醒、**Wi-Fi 扫描与分析**（当前链路 / 周边扫描 / 2.4·5·6G 信道频谱图与推荐信道） |
 | **域名与站长 (5)** | ICP 备案查询（免 Key 一键查）、DNS 多源并发对比（含 DoH）、SSL / TLS 证书检测、WHOIS / RDAP、IP 归属地与 ASN |
-| **开发与抓包 (5)** | **API 调试台（新）**、**抓包与流量分析（新）**、**正则测试器（新）**、Socket 调试助手（TCP/UDP/WS）、端口与协议速查 |
-| **计算与加密 (4)** | **编码与加密（升级 · 10 合一）**、子网掩码计算（IPv4/IPv6 CIDR/VLSM/聚合）、IP / MAC 换算（含离线 OUI）、带宽与 MTU 计算 |
+| **开发与抓包 (5)** | API 调试台、抓包与流量分析、正则测试器、Socket 调试助手（TCP/UDP/WS）、端口与协议速查 |
+| **计算与加密 (4)** | 编码与加密（10 合一）、子网掩码计算（IPv4/IPv6 CIDR/VLSM/聚合）、IP / MAC 换算（含离线 OUI）、带宽与 MTU 计算 |
+| **网工运维 (5)** | **路径 MTU / 巨帧探测（新）**、**配置对比 Diff（新）**、**多厂商 CLI 速查（新）**、**Cron 与配置转换（新）**、**光功率与链路预算（新）** |
 
 ## 版本更新记录
 
 > 完整更新日志与 Release 自动提取说明见 [CHANGELOG.md](CHANGELOG.md)；各历史版本安装包与 `SHA256SUMS.txt` 请前往 [Releases 页面](https://github.com/cnxin/netpulse/releases)。
 
-### v2.0.3 — 路由追踪准确度提升与 macOS / iOS 串包修复（当前版本 ✅）
+### v2.1.0 — 专业双端打流、iperf3 封装与网工运维模块（当前版本 ✅）
+- **专业打流与测速（升级）**：新增 **双端打流 / iperf3 / 公网测速 / 历史对比** 四页签；内置零依赖 NetPulse Protocol v2（TCP 1–16 并发流、UDP 限速与丢包/乱序/RFC 3550 抖动、双向同时、DSCP/TOS、双栈、可选 6 位配对码、类 RFC 2544 阶梯 NDR 扫描），配套 [tools/netpulse-bench.py](tools/netpulse-bench.py) 与 [tools/netpulse-bench.mjs](tools/netpulse-bench.mjs) 零依赖服务器伴侣脚本；桌面端支持标准 `iperf3` 客户端/服务端图形封装与等价命令预览；支持历史 20 条记录对比与 CSV / Markdown 报告导出。
+- **新增「网工运维」模块（5 个工具）**：路径 MTU / 巨帧探测（PMTUD）、配置对比 Diff（LCS）、六厂商 CLI 速查（Cisco / 华为 / 华三 / 锐捷 / Juniper / Linux）、Cron 解析与 JSON/YAML/TOML 互转、光功率 dBm/mW 与链路预算（含 12 款光模块参考表）。其中 4 个纯离线工具已同步至独立轻量 Web 版 [NetPulse Web](https://cnxin.github.io/netpulse-web/)。
+
+### v2.0.3 — 路由追踪准确度提升与 macOS / iOS 串包修复
 - **单次追踪 3 轮取样 + 错峰发包**：对齐系统 `tracert`，单次追踪默认每跳发送 3 轮（显示 `第 1/3 轮` 等进度），并加入 25 ms 轻量错峰间隔与归属地查询延后，消除单包偶发尖刺误导并降低 ICMP 突发限速。
 - **连续超时阈值提升（6 → 10）与到达状态提示**：避免跨 6–9 个连续静默骨干跳时提前截断；明确展示「已到达目标 / 未到达 · 提前截断 / 未到达目标」胶囊、目标行标签与 `!N` / `!H` / `!P` 等不可达标识。
 - **四端原生探针细节修复**：修复 macOS / iOS 原生 ICMP 对无关 UDP/截断错误报文的串包漏过滤问题；Windows 端 `IcmpSendEcho` / `Icmp6SendEcho2` 收窄计时区间、标准化不可达状态码，并与 macOS / iOS 同步对齐 32 字节默认载荷。

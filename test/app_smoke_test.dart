@@ -77,7 +77,7 @@ void main() {
     await tester.pump(const Duration(seconds: 5));
   });
 
-  testWidgets('Mobile 390x844 layout renders all tabs and all 23 tools cleanly without layout exception', (tester) async {
+  testWidgets('Mobile 390x844 layout renders all tabs and all 28 tools cleanly without layout exception', (tester) async {
     SharedPreferences.setMockInitialValues({'np_offline': true, 'np_theme': 'dark'});
     final controller = AppController();
     await controller.load();

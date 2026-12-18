@@ -648,4 +648,9 @@ class ToolIds {
   static const apiDebug = 'api_debug';
   static const capture = 'capture';
   static const regex = 'regex';
+  static const pmtud = 'pmtud';
+  static const configDiff = 'config_diff';
+  static const vendorCli = 'vendor_cli';
+  static const opsCalc = 'ops_calc';
+  static const optical = 'optical';
 }

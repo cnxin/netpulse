@@ -24,6 +24,23 @@ class _ConfigDiffPageState extends State<ConfigDiffPage> {
   bool _ignoreBlank = true;
   bool _ignoreComments = false;
   bool _onlyChanges = false;
+  bool _consumedInitial = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_consumedInitial) return;
+    _consumedInitial = true;
+    final ctrl = AppScope.of(context);
+    if (ctrl.stagedDiffBefore != null) {
+      _beforeCtrl.text = ctrl.stagedDiffBefore!;
+      ctrl.stagedDiffBefore = null;
+    }
+    if (ctrl.stagedDiffAfter != null) {
+      _afterCtrl.text = ctrl.stagedDiffAfter!;
+      ctrl.stagedDiffAfter = null;
+    }
+  }
 
   @override
   void dispose() {

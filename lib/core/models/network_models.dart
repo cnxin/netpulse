@@ -658,4 +658,5 @@ class ToolIds {
   static const ipMatrix = 'ip_matrix';
   static const twamp = 'twamp';
   static const terminal = 'terminal';
+  static const fileServer = 'file_server';
 }

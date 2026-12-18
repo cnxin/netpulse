@@ -13,6 +13,7 @@ import 'tools/capture_page.dart';
 import 'tools/codec_page.dart';
 import 'tools/config_diff_page.dart';
 import 'tools/dns_page.dart';
+import 'tools/file_server_page.dart';
 import 'tools/http_diag_page.dart';
 import 'tools/icp_page.dart';
 import 'tools/ip_geo_page.dart';
@@ -91,6 +92,7 @@ class _ToolboxPageState extends State<ToolboxPage> {
       ToolIds.ipMatrix => const IpMatrixPage(),
       ToolIds.twamp => const TwampPage(),
       ToolIds.terminal => const TerminalPage(),
+      ToolIds.fileServer => const FileServerPage(),
       _ => const SubnetCalcPage(),
     };
   }

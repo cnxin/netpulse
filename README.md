@@ -2,11 +2,11 @@
   <img src="assets/icon/netpulse_icon.png" width="84" height="84" alt="NetPulse Logo" />
 </p>
 
-<h1 align="center">NetPulse v2.3.0</h1>
+<h1 align="center">NetPulse v2.4.0</h1>
 
 <p align="center">
   跨平台现代网络诊断与开发工具箱，基于 <strong>Flutter</strong> 构建。<br />
-  面向 <strong>Android · Windows · iOS · macOS</strong>，同步支持 <strong>浅色极简</strong> 与 <strong>深色监控</strong> 双主题，内置 <strong>6 大模块 · 33 个实用工具</strong>。<br />
+  面向 <strong>Android · Windows · iOS · macOS</strong>，同步支持 <strong>浅色极简</strong> 与 <strong>深色监控</strong> 双主题，内置 <strong>6 大模块 · 34 个实用工具</strong>。<br />
   轻量在线 Web 版（纯静态零后端）：<a href="https://cnxin.github.io/netpulse-web/">cnxin.github.io/netpulse-web</a>
 </p>
 
@@ -54,7 +54,7 @@
 - **5 主入口 + 智能命令面板**：`概览` · `局域网` · `诊断` · `本机与路由` · `工具箱`，配合 `Ctrl / ⌘ + K` 智能意图命令面板（输入域名、IP、CIDR、MAC、时间戳或 `md5` / `aes` / `uuid` / `正则` 等关键词直达）与一键隐私脱敏。
 - **跨平台优雅降级**：默认免 root / 免管理员运行；在 Windows / macOS 上提供完整底层网络能力，在 Android 11+ 与 iOS 上基于系统合法 API 最大化实现并对受限字段给出清晰提示。
 
-## 工具箱全览（6 大模块 · 33 个工具）
+## 工具箱全览（6 大模块 · 34 个工具）
 
 | 模块 | 包含工具 |
 | :--- | :--- |
@@ -63,13 +63,17 @@
 | **域名与站长 (5)** | ICP 备案查询（免 Key 一键查）、DNS 多源并发对比（含 DoH）、**SSL / TLS 证书检测（升级 · 支持批量巡检）**、WHOIS / RDAP、IP 归属地与 ASN |
 | **开发与抓包 (5)** | API 调试台、抓包与流量分析、正则测试器、Socket 调试助手（TCP/UDP/WS）、端口与协议速查 |
 | **计算与加密 (4)** | 编码与加密（10 合一）、子网掩码计算（IPv4/IPv6 CIDR/VLSM/聚合）、IP / MAC 换算（含离线 OUI）、带宽与 MTU 计算 |
-| **网工运维 (10)** | **全协议终端（新 · SSH/Telnet/Serial 串口/SFTP/Linux 监控）**、SNMP v1/v2c 监控、Syslog 日志接收器、IP 资产矩阵与 Diff、TWAMP-Light 探测、路径 MTU / 巨帧探测、配置对比 Diff、多厂商 CLI 速查、Cron 与配置转换、光功率与链路预算 |
+| **网工运维 (11)** | **全协议终端（升级 · SSH/Telnet/串口/跳板/转发/SFTP 编辑/分屏/广播/一键打流）**、**临时 TFTP / HTTP 服务（新 · 刷固件/备份配置/30 分钟自动关闭）**、SNMP v1/v2c 监控、Syslog 日志接收器、IP 资产矩阵与 Diff、TWAMP-Light 探测、路径 MTU / 巨帧探测、配置对比 Diff、多厂商 CLI 速查、Cron 与配置转换、光功率与链路预算 |
 
 ## 版本更新记录
 
 > 完整更新日志与 Release 自动提取说明见 [CHANGELOG.md](CHANGELOG.md)；各历史版本安装包与 `SHA256SUMS.txt` 请前往 [Releases 页面](https://github.com/cnxin/netpulse/releases)。
 
-### v2.3.0 — 全协议终端工作台一期（当前版本 ✅）
+### v2.4.0 — 终端进阶联动与机房现场工具（当前版本 ✅）
+- **全协议终端进阶（升级）**：新增 SFTP `≤ 2 MB` 轻量在线文本编辑器（自动拦截二进制、查找、`Ctrl/⌘+S`、保存前 Diff 预览与 `.bak` 备份）、**ProxyJump 1–2 跳内存跳板机**、**SSH `-L / -R` 端口转发**（`-L` 默认仅绑 `127.0.0.1`）、桌面端 **左右 / 上下双屏**、底部**命令广播栏**（红框 + 二次确认）、**多机 SSH `exec` 批量只读巡检**（支持 CSV/汇总复制）、**SSH 一键远端拉起打流**（下发内置 `tools/netpulse-bench.py` 或 `iperf3 -s -1`，30 分钟自动清理并预填打流中心）、终端/SFTP 一键送入「配置 Diff」，以及 Windows 一键唤起系统 `mstsc.exe`。
+- **临时 TFTP / HTTP 文件服务（新）**：纯 Dart 零依赖（HTTP 目录浏览/流式下载 + RFC 1350/2347/2348 TFTP `blksize`/`tsize`），严格防路径穿越与符号链接逃逸，上传默认关闭，切页保持运行并内置 **30 分钟自动关闭倒计时**，附 Cisco / 华为 / 华三 / Linux 拷贝命令速用与传输日志。
+
+### v2.3.0 — 全协议终端工作台一期
 - **全协议终端工作台（SSH / Telnet / Serial Console）**：内置 `xterm 4.0.0` 多标签终端，桌面端支持可折叠三栏（会话/Linux 监控 | 终端 | 快捷按钮/SFTP），移动端提供 5 页签与单行虚拟快捷键条（`ESC / TAB / CTRL / ALT / ^C / 方向键` 等）。
 - **SSH2 与本地加密凭据库**：支持密码 / keyboard-interactive / OpenSSH PEM 私钥与 **TOFU SHA-256** 主机指纹校验（变更时红框告警）；凭据默认仅存内存不落盘，可选主密码启用本地 **PBKDF2-100k + AES-256-GCM** 加密凭据库，导出会话 JSON 严格剔除所有密钥。
 - **Telnet 与 Serial 串口**：纯 Dart RFC 854 Telnet（`ECHO/SGA/TTYPE/NAWS/BINARY/BRK/NOP` + 明文警示条）；macOS/Windows 通过内置原生通道支持 POSIX `termios` / Win32 异步串口（含 `9600/115200` 预设、自定义波特率、流控、DTR/RTS、BREAK 与 Hex 显示），Android 支持 USB-OTG（CP210x/CH340/FTDI/PL2303/CDC-ACM），iOS 因系统沙盒（仅限 MFi）如实提示不可用。

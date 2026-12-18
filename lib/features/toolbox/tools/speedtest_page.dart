@@ -112,6 +112,29 @@ class _SpeedtestPageState extends State<SpeedtestPage> {
   // ==================== History ====================
   List<BenchHistoryItem> _history = const [];
   final List<String> _compareIds = [];
+  bool _pendingConsumed = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_pendingConsumed) return;
+    _pendingConsumed = true;
+    final p = AppScope.of(context).consumePending();
+    if (p?.benchHost != null && p!.benchHost!.isNotEmpty) {
+      if (p.benchEngine == 'iperf3') {
+        _tab = 'iperf3';
+        _iperfRole = 'client';
+        _iperfHostCtrl.text = p.benchHost!;
+        if (p.benchPort != null) _iperfPortCtrl.text = '${p.benchPort}';
+      } else {
+        _tab = 'bench';
+        _benchRole = 'client';
+        _benchHostCtrl.text = p.benchHost!;
+        if (p.benchPort != null) _benchPortCtrl.text = '${p.benchPort}';
+        if (p.benchToken != null) _benchTokenCtrl.text = p.benchToken!;
+      }
+    }
+  }
 
   @override
   void initState() {

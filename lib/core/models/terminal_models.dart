@@ -97,6 +97,7 @@ class TerminalSessionProfile {
     this.autoMonitor = true,
     this.hasSavedSecret = false,
     this.note = '',
+    this.jumpProfileIds = const [],
   });
 
   final String id;
@@ -122,6 +123,8 @@ class TerminalSessionProfile {
   final bool autoMonitor;
   final bool hasSavedSecret;
   final String note;
+  /// Optional 1-2 saved SSH profile IDs used as ProxyJump bastions (no secrets stored).
+  final List<String> jumpProfileIds;
 
   String get endpointLabel {
     if (protocol == TerminalProtocol.serial) {
@@ -156,6 +159,7 @@ class TerminalSessionProfile {
     bool? autoMonitor,
     bool? hasSavedSecret,
     String? note,
+    List<String>? jumpProfileIds,
   }) {
     return TerminalSessionProfile(
       id: id ?? this.id,
@@ -181,6 +185,7 @@ class TerminalSessionProfile {
       autoMonitor: autoMonitor ?? this.autoMonitor,
       hasSavedSecret: hasSavedSecret ?? this.hasSavedSecret,
       note: note ?? this.note,
+      jumpProfileIds: jumpProfileIds ?? this.jumpProfileIds,
     );
   }
 
@@ -209,6 +214,7 @@ class TerminalSessionProfile {
         'autoMonitor': autoMonitor,
         if (!forExport) 'hasSavedSecret': hasSavedSecret,
         if (note.isNotEmpty) 'note': note,
+        if (jumpProfileIds.isNotEmpty) 'jumpProfileIds': jumpProfileIds.take(2).toList(),
       };
 
   factory TerminalSessionProfile.fromJson(Map<String, dynamic> m) {
@@ -237,6 +243,13 @@ class TerminalSessionProfile {
       autoMonitor: m['autoMonitor'] != false,
       hasSavedSecret: m['hasSavedSecret'] == true,
       note: m['note']?.toString() ?? '',
+      jumpProfileIds: (m['jumpProfileIds'] is List)
+          ? (m['jumpProfileIds'] as List)
+              .map((e) => e.toString())
+              .where((s) => s.isNotEmpty)
+              .take(2)
+              .toList()
+          : const [],
     );
   }
 }
@@ -540,4 +553,96 @@ class SftpTransferTask {
   final String? error;
 
   double get progress => total <= 0 ? (status == 'done' ? 1.0 : 0.0) : (transferred / total).clamp(0.0, 1.0);
+}
+
+// ==================== v2.4.0 Tunnels, Batch Ops & File Server ====================
+
+@immutable
+class SshTunnelSpec {
+  const SshTunnelSpec({
+    required this.id,
+    required this.direction, // 'local' | 'remote'
+    required this.bindHost,
+    required this.bindPort,
+    required this.targetHost,
+    required this.targetPort,
+    this.active = true,
+    this.lastError,
+  });
+
+  final String id;
+  final String direction;
+  final String bindHost;
+  final int bindPort;
+  final String targetHost;
+  final int targetPort;
+  final bool active;
+  final String? lastError;
+
+  String get summary => direction == 'local'
+      ? '-L $bindHost:$bindPort → $targetHost:$targetPort'
+      : '-R $bindHost:$bindPort → $targetHost:$targetPort';
+}
+
+@immutable
+class BatchExecResult {
+  const BatchExecResult({
+    required this.tabId,
+    required this.label,
+    required this.command,
+    required this.output,
+    required this.elapsedMs,
+    this.exitCode,
+    this.error,
+  });
+
+  final String tabId;
+  final String label;
+  final String command;
+  final String output;
+  final int elapsedMs;
+  final int? exitCode;
+  final String? error;
+}
+
+@immutable
+class RemoteBenchInfo {
+  const RemoteBenchInfo({
+    required this.host,
+    required this.port,
+    required this.engine, // 'netpulse' | 'iperf3'
+    required this.token,
+    required this.cleanupCommand,
+    required this.startedAt,
+    this.remoteScriptPath,
+  });
+
+  final String host;
+  final int port;
+  final String engine;
+  final String token;
+  final String cleanupCommand;
+  final DateTime startedAt;
+  final String? remoteScriptPath;
+}
+
+@immutable
+class FileTransferLog {
+  const FileTransferLog({
+    required this.timestamp,
+    required this.protocol, // 'HTTP' | 'TFTP'
+    required this.clientIp,
+    required this.method,
+    required this.path,
+    required this.status,
+    required this.bytes,
+  });
+
+  final DateTime timestamp;
+  final String protocol;
+  final String clientIp;
+  final String method;
+  final String path;
+  final String status;
+  final int bytes;
 }

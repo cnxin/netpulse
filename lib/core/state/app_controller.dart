@@ -7,8 +7,10 @@ import '../models/batch2_models.dart';
 import '../models/batch3_models.dart';
 import '../models/network_models.dart';
 import '../models/site_check_models.dart';
+import '../models/terminal_models.dart';
 import '../models/v2_models.dart';
 import '../services/capture_proxy_service.dart';
+import '../services/file_server_service.dart';
 
 @immutable
 class NavEntry {
@@ -44,6 +46,10 @@ class PendingNavigation {
     this.codecTab,
     this.apiDraft,
     this.apiPreviewResponse,
+    this.benchEngine,
+    this.benchHost,
+    this.benchPort,
+    this.benchToken,
   });
 
   final ProbeMode? probeMode;
@@ -54,6 +60,10 @@ class PendingNavigation {
   final String? codecTab;
   final ApiRequestItem? apiDraft;
   final ApiResponseResult? apiPreviewResponse;
+  final String? benchEngine; // 'netpulse' | 'iperf3'
+  final String? benchHost;
+  final int? benchPort;
+  final String? benchToken;
 }
 
 class AppController extends ChangeNotifier {
@@ -107,8 +117,12 @@ class AppController extends ChangeNotifier {
   Map<String, String> _apiEnvVars = const {'baseUrl': 'https://api.example.com'};
 
   final CaptureProxyService captureProxy = CaptureProxyService();
+  final FileServerService fileServer = FileServerService();
   final List<CaptureEntry> _capturedEntries = [];
   HarAnalysis? _harAnalysis;
+  String? stagedDiffBefore;
+  String? stagedDiffAfter;
+  RemoteBenchInfo? activeRemoteBench;
 
   List<String> _favoriteTools = [
     ToolIds.siteCheck,
@@ -635,6 +649,7 @@ class AppController extends ChangeNotifier {
   @override
   void dispose() {
     captureProxy.stop();
+    fileServer.dispose();
     super.dispose();
   }
 
@@ -660,6 +675,37 @@ class AppController extends ChangeNotifier {
     _navigateTo(
       tab: MainTab.probe,
       pending: PendingNavigation(probeMode: mode, probeHost: host, probePort: port),
+    );
+  }
+
+  void sendToConfigDiff({required bool asBefore, required String text, bool navigate = true}) {
+    if (asBefore) {
+      stagedDiffBefore = text;
+    } else {
+      stagedDiffAfter = text;
+    }
+    if (navigate) {
+      _navigateTo(tab: MainTab.toolbox, activeToolId: ToolIds.configDiff);
+    } else {
+      notifyListeners();
+    }
+  }
+
+  void openBenchTarget({
+    required String engine,
+    required String host,
+    required int port,
+    String token = '',
+  }) {
+    _navigateTo(
+      tab: MainTab.toolbox,
+      activeToolId: ToolIds.speedtest,
+      pending: PendingNavigation(
+        benchEngine: engine,
+        benchHost: host,
+        benchPort: port,
+        benchToken: token,
+      ),
     );
   }
 

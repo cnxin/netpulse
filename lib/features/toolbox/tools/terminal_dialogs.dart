@@ -416,8 +416,9 @@ Future<bool> showVaultDialog(BuildContext context, {required bool hasVault}) asy
 
 Future<TerminalSessionProfile?> showSaveSessionDialog(
   BuildContext context,
-  TerminalSessionProfile initial,
-) async {
+  TerminalSessionProfile initial, {
+  List<TerminalSessionProfile> savedSshProfiles = const [],
+}) async {
   final nameCtrl = TextEditingController(
     text: initial.name.isEmpty || initial.name == '新会话'
         ? (initial.protocol == TerminalProtocol.serial
@@ -430,6 +431,17 @@ Future<TerminalSessionProfile?> showSaveSessionDialog(
   var bs = initial.backspaceAsBs;
   var autoMon = initial.autoMonitor;
   var antiIdle = initial.antiIdleSec;
+  final candidates = savedSshProfiles
+      .where((p) => p.protocol == TerminalProtocol.ssh && p.id != initial.id && p.host.isNotEmpty)
+      .toList();
+  var hop1 = initial.jumpProfileIds.isNotEmpty && candidates.any((c) => c.id == initial.jumpProfileIds[0])
+      ? initial.jumpProfileIds[0]
+      : '';
+  var hop2 = initial.jumpProfileIds.length > 1 &&
+          initial.jumpProfileIds[1] != hop1 &&
+          candidates.any((c) => c.id == initial.jumpProfileIds[1])
+      ? initial.jumpProfileIds[1]
+      : '';
 
   final res = await showDialog<TerminalSessionProfile>(
     context: context,
@@ -477,7 +489,7 @@ Future<TerminalSessionProfile?> showSaveSessionDialog(
                     title: Text('退格键发送 BS (0x08)', style: TextStyle(fontSize: 12.5, color: t.ink2)),
                     subtitle: Text('默认 DEL (0x7F)，老旧交换机可开启', style: TextStyle(fontSize: 11, color: t.muted)),
                   ),
-                  if (initial.protocol == TerminalProtocol.ssh)
+                  if (initial.protocol == TerminalProtocol.ssh) ...[
                     SwitchListTile(
                       value: autoMon,
                       onChanged: (v) => setS(() => autoMon = v),
@@ -485,6 +497,46 @@ Future<TerminalSessionProfile?> showSaveSessionDialog(
                       contentPadding: EdgeInsets.zero,
                       title: Text('连接后自动探测 Linux 监控', style: TextStyle(fontSize: 12.5, color: t.ink2)),
                     ),
+                    if (candidates.isNotEmpty) ...[
+                      const SizedBox(height: 6),
+                      Row(
+                        children: [
+                          Text('跳板机 1', style: TextStyle(fontSize: 12.5, color: t.ink2)),
+                          const Spacer(),
+                          NpDropdown<String>(
+                            value: hop1,
+                            height: 32,
+                            items: [
+                              const ('', '直连（无跳板）'),
+                              for (final c in candidates) (c.id, c.name),
+                            ],
+                            onChanged: (v) => setS(() {
+                              hop1 = v;
+                              if (hop1.isEmpty || hop2 == hop1) hop2 = '';
+                            }),
+                          ),
+                        ],
+                      ),
+                      if (hop1.isNotEmpty) ...[
+                        const SizedBox(height: 6),
+                        Row(
+                          children: [
+                            Text('跳板机 2', style: TextStyle(fontSize: 12.5, color: t.ink2)),
+                            const Spacer(),
+                            NpDropdown<String>(
+                              value: hop2,
+                              height: 32,
+                              items: [
+                                const ('', '无'),
+                                for (final c in candidates.where((c) => c.id != hop1)) (c.id, c.name),
+                              ],
+                              onChanged: (v) => setS(() => hop2 = v),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ],
+                  ],
                 ],
               ),
             ),
@@ -507,6 +559,7 @@ Future<TerminalSessionProfile?> showSaveSessionDialog(
                   backspaceAsBs: bs,
                   autoMonitor: autoMon,
                   antiIdleSec: antiIdle,
+                  jumpProfileIds: [if (hop1.isNotEmpty) hop1, if (hop1.isNotEmpty && hop2.isNotEmpty) hop2],
                 ));
               },
             ),

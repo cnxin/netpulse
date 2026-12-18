@@ -17,7 +17,9 @@ import '../../../core/services/terminal_transport.dart';
 import '../../../core/state/app_controller.dart';
 import '../../../core/theme/app_tokens.dart';
 import '../../../core/utils/formatters.dart';
+import '../../../core/utils/platform_info.dart';
 import '../../../core/widgets/np_components.dart';
+import 'terminal_advanced_dialogs.dart';
 import 'terminal_dialogs.dart';
 
 /// Unified Terminal Workbench (v2.3.0):
@@ -192,6 +194,12 @@ class _TerminalPageState extends State<TerminalPage> {
   String _mobilePane = 'term'; // term | sessions | sftp | monitor | buttons
   String _buttonGroup = '全部';
   bool _showSearch = false;
+  String _splitMode = 'single'; // single | h | v
+  int _secondaryIdx = 0;
+  bool _showBroadcast = false;
+  bool _broadcastAll = false;
+  final Set<String> _broadcastTabIds = {};
+  final _broadcastCtrl = TextEditingController();
   final _searchCtrl = TextEditingController();
   final _sessionFilterCtrl = TextEditingController();
 
@@ -206,6 +214,7 @@ class _TerminalPageState extends State<TerminalPage> {
 
   @override
   void dispose() {
+    _broadcastCtrl.dispose();
     _searchCtrl.dispose();
     _sessionFilterCtrl.dispose();
     for (final tab in _tabs) {
@@ -307,7 +316,10 @@ class _TerminalPageState extends State<TerminalPage> {
     final removed = _tabs[index];
     setState(() {
       _tabs.removeAt(index);
+      _broadcastTabIds.remove(removed.id);
       if (_activeIdx >= _tabs.length) _activeIdx = _tabs.length - 1;
+      if (_secondaryIdx >= _tabs.length) _secondaryIdx = _tabs.length - 1;
+      if (_tabs.length < 2) _splitMode = 'single';
     });
     removed.disposeAll();
   }
@@ -356,43 +368,36 @@ class _TerminalPageState extends State<TerminalPage> {
 
     TerminalSecret secret = const TerminalSecret();
     var authType = prof.authType;
+    final jumpChain = <SshHopConfig>[];
     if (prof.protocol == TerminalProtocol.ssh) {
-      final vault = CredentialVault.instance;
-      if (prof.hasSavedSecret && _hasVault && !vault.isUnlocked) {
-        await showVaultDialog(context, hasVault: _hasVault);
-        if (!mounted) return;
-        _hasVault = await vault.hasVault();
-        setState(() {});
-      }
-      final cached = (!prof.id.startsWith('tmp_')) ? vault.getSecret(prof.id) : null;
-      if (cached != null && !cached.isEmpty) {
-        secret = cached;
-        if (cached.privateKeyPem.isNotEmpty) authType = 'key';
-      } else {
-        if (!mounted) return;
-        final isSaved = _savedProfiles.any((p) => p.id == prof.id);
-        final res = await showSshAuthDialog(
-          context,
-          endpoint: prof.endpointLabel,
-          initialAuthType: prof.authType,
-          canOfferSave: isSaved,
-          vaultUnlocked: vault.isUnlocked,
-        );
-        if (res == null || !mounted) return;
-        secret = res.secret;
-        authType = res.authType;
-        if (res.saveToVault && isSaved) {
-          if (!vault.isUnlocked) {
-            await showVaultDialog(context, hasVault: _hasVault);
-            if (!mounted) return;
-            _hasVault = await vault.hasVault();
-          }
-          if (vault.isUnlocked) {
-            await vault.putSecret(prof.id, secret);
-            tab.profile = prof.copyWith(authType: authType, hasSavedSecret: true);
-            await _upsertSavedProfile(tab.profile);
-          }
+      // Resolve 1-2 ProxyJump bastion hops first (each gets its own vault/prompt credentials).
+      final seenIds = <String>{prof.id};
+      for (final jid in prof.jumpProfileIds.take(2)) {
+        if (!seenIds.add(jid)) continue;
+        final jp = _savedProfiles.where((p) => p.id == jid && p.protocol == TerminalProtocol.ssh).firstOrNull;
+        if (jp == null) {
+          showNotice(context, '未找到已保存的跳板机会话 ($jid)，请重新编辑会话设置');
+          return;
         }
+        final hopCred = await _resolveSshCredential(jp, isSaved: true, labelOverride: '跳板机 ${jp.name} (${jp.endpointLabel})');
+        if (hopCred == null || !mounted) return;
+        jumpChain.add(SshHopConfig(
+          host: jp.host,
+          port: jp.port,
+          username: jp.username,
+          authType: hopCred.authType,
+          secret: hopCred.secret,
+          label: jp.name,
+        ));
+      }
+
+      final isSaved = _savedProfiles.any((p) => p.id == prof.id);
+      final targetCred = await _resolveSshCredential(prof, isSaved: isSaved);
+      if (targetCred == null || !mounted) return;
+      secret = targetCred.secret;
+      authType = targetCred.authType;
+      if (targetCred.updatedProfile != null) {
+        tab.profile = targetCred.updatedProfile!;
       }
     }
 
@@ -418,9 +423,11 @@ class _TerminalPageState extends State<TerminalPage> {
             username: tab.profile.username,
             secret: secret,
             authType: authType,
+            jumpChain: jumpChain,
             cols: cols,
             rows: rows,
             keepAliveSec: tab.profile.antiIdleSec > 0 ? tab.profile.antiIdleSec : 0,
+            onProgress: (step) => tab.terminal.write('\x1B[90m[NetPulse] $step\x1B[0m\r\n'),
             onVerifyHostKey: ({required hostKeyId, required keyType, required sha256Fingerprint}) async {
               final existing = _knownHosts[hostKeyId];
               if (existing != null && existing.sha256Fingerprint == sha256Fingerprint) {
@@ -785,9 +792,54 @@ class _TerminalPageState extends State<TerminalPage> {
     if (mounted) setState(() => _savedProfiles = next);
   }
 
+  Future<({TerminalSecret secret, String authType, TerminalSessionProfile? updatedProfile})?> _resolveSshCredential(
+    TerminalSessionProfile prof, {
+    required bool isSaved,
+    String? labelOverride,
+  }) async {
+    final vault = CredentialVault.instance;
+    if (prof.hasSavedSecret && _hasVault && !vault.isUnlocked) {
+      await showVaultDialog(context, hasVault: _hasVault);
+      if (!mounted) return null;
+      _hasVault = await vault.hasVault();
+      setState(() {});
+    }
+    final cached = (!prof.id.startsWith('tmp_')) ? vault.getSecret(prof.id) : null;
+    if (cached != null && !cached.isEmpty) {
+      return (secret: cached, authType: cached.privateKeyPem.isNotEmpty ? 'key' : prof.authType, updatedProfile: null);
+    }
+    if (!mounted) return null;
+    final res = await showSshAuthDialog(
+      context,
+      endpoint: labelOverride ?? prof.endpointLabel,
+      initialAuthType: prof.authType,
+      canOfferSave: isSaved,
+      vaultUnlocked: vault.isUnlocked,
+    );
+    if (res == null || !mounted) return null;
+    TerminalSessionProfile? updated;
+    if (res.saveToVault && isSaved) {
+      if (!vault.isUnlocked) {
+        await showVaultDialog(context, hasVault: _hasVault);
+        if (!mounted) return null;
+        _hasVault = await vault.hasVault();
+      }
+      if (vault.isUnlocked) {
+        await vault.putSecret(prof.id, res.secret);
+        updated = prof.copyWith(authType: res.authType, hasSavedSecret: true);
+        await _upsertSavedProfile(updated);
+      }
+    }
+    return (secret: res.secret, authType: res.authType, updatedProfile: updated);
+  }
+
   Future<void> _saveCurrentProfile(_TermTab tab) async {
     _syncProfileFromInputs(tab);
-    final saved = await showSaveSessionDialog(context, tab.profile);
+    final saved = await showSaveSessionDialog(
+      context,
+      tab.profile,
+      savedSshProfiles: _savedProfiles.where((p) => p.protocol == TerminalProtocol.ssh).toList(),
+    );
     if (saved == null) return;
     tab.profile = saved;
     await _upsertSavedProfile(saved);
@@ -1002,6 +1054,103 @@ class _TerminalPageState extends State<TerminalPage> {
     );
   }
 
+  void _setSplitMode(String mode) {
+    setState(() {
+      if (mode != 'single' && _tabs.length < 2) {
+        final prevActive = _activeIdx;
+        final seq = _tabSeq++;
+        final newTab = _TermTab(id: 'tab_$seq', profile: TerminalSessionProfile(id: 'tmp_$seq', name: '新会话'));
+        _bindTerminalCallbacks(newTab);
+        _writeWelcome(newTab);
+        _tabs.add(newTab);
+        _activeIdx = prevActive;
+        _secondaryIdx = _tabs.length - 1;
+      } else if (mode != 'single' && _secondaryIdx == _activeIdx) {
+        _secondaryIdx = (_activeIdx + 1) % _tabs.length;
+      }
+      _splitMode = mode;
+    });
+  }
+
+  void _openBatchExec() {
+    unawaited(showBatchExecDialog(
+      context,
+      tabs: _tabs
+          .map((e) => (
+                id: e.id,
+                label: e.title,
+                ssh: (e.isConnected && e.transport is SshTransport) ? (e.transport as SshTransport).client : null,
+                protocol: e.profile.protocol,
+              ))
+          .toList(),
+    ));
+  }
+
+  Future<void> _sendBroadcastCommand(_TermTab focusedTab) async {
+    final raw = _broadcastCtrl.text;
+    if (raw.isEmpty) return;
+    final targets = _broadcastAll
+        ? _tabs.where((e) => e.isConnected && (_broadcastTabIds.isEmpty || _broadcastTabIds.contains(e.id))).toList()
+        : (focusedTab.isConnected ? [focusedTab] : <_TermTab>[]);
+    if (targets.isEmpty) {
+      showNotice(context, '没有可发送的已连接标签');
+      return;
+    }
+    if (_broadcastAll) {
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (ctx) {
+          final t = NetPulseTokens.of(ctx);
+          return AlertDialog(
+            backgroundColor: t.surface,
+            title: Row(
+              children: [
+                Icon(Icons.warning_amber_rounded, color: t.err, size: 20),
+                const SizedBox(width: 6),
+                Text('确认广播命令', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700, color: t.err)),
+              ],
+            ),
+            content: SizedBox(
+              width: 400,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('即将向 ${targets.length} 个已连接终端同时发送：', style: TextStyle(fontSize: 12.5, color: t.ink2)),
+                  const SizedBox(height: 6),
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(8),
+                    decoration: BoxDecoration(color: t.errSoft, borderRadius: BorderRadius.circular(8)),
+                    child: Text(raw, style: monoText(ctx, size: 12, color: t.err)),
+                  ),
+                  const SizedBox(height: 8),
+                  Text('目标：${targets.map((e) => e.title).join('、')}', style: TextStyle(fontSize: 11.5, color: t.muted)),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(onPressed: () => Navigator.of(ctx).pop(false), child: const Text('取消')),
+              NpCtaButton(label: '确认广播', height: 34, onPressed: () => Navigator.of(ctx).pop(true)),
+            ],
+          );
+        },
+      );
+      if (ok != true || !mounted) return;
+    }
+    for (final target in targets) {
+      final eol = target.profile.protocol == TerminalProtocol.ssh
+          ? '\r'
+          : switch (target.profile.lineEnding) {
+              'lf' => '\n',
+              'crlf' => '\r\n',
+              _ => '\r',
+            };
+      target.transport?.write(target.codec.encode('$raw$eol'));
+    }
+    _broadcastCtrl.clear();
+  }
+
   Widget _buildDesktopHeader(NetPulseTokens t, AppController ctrl) {
     return Row(
       children: [
@@ -1022,22 +1171,59 @@ class _TerminalPageState extends State<TerminalPage> {
         const SizedBox(width: 10),
         Text('全协议终端', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700, color: t.ink)),
         const SizedBox(width: 8),
-        Text('SSH · Telnet · Serial 串口', style: TextStyle(fontSize: 12.5, color: t.muted)),
-        const Spacer(),
-        NpGhostButton(
-          label: _showLeft ? '隐藏侧栏' : '显示侧栏',
-          icon: Icons.view_sidebar_outlined,
-          height: 30,
-          active: _showLeft,
-          onPressed: () => setState(() => _showLeft = !_showLeft),
-        ),
-        const SizedBox(width: 6),
-        NpGhostButton(
-          label: _showBottom ? '隐藏底栏' : '显示底栏',
-          icon: Icons.horizontal_split_rounded,
-          height: 30,
-          active: _showBottom,
-          onPressed: () => setState(() => _showBottom = !_showBottom),
+        Text('SSH · Telnet · Serial', style: TextStyle(fontSize: 12.5, color: t.muted)),
+        const SizedBox(width: 12),
+        Expanded(
+          child: Align(
+            alignment: Alignment.centerRight,
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(
+                children: [
+                  _miniToggle(t, '单屏', _splitMode == 'single', () => _setSplitMode('single')),
+                  const SizedBox(width: 4),
+                  _miniToggle(t, '左右', _splitMode == 'h', () => _setSplitMode('h')),
+                  const SizedBox(width: 4),
+                  _miniToggle(t, '上下', _splitMode == 'v', () => _setSplitMode('v')),
+                  const SizedBox(width: 8),
+                  NpGhostButton(label: '巡检', icon: Icons.playlist_play_rounded, height: 30, onPressed: _openBatchExec),
+                  const SizedBox(width: 6),
+                  NpGhostButton(
+                    label: '广播',
+                    icon: Icons.campaign_outlined,
+                    height: 30,
+                    active: _showBroadcast,
+                    onPressed: () => setState(() => _showBroadcast = !_showBroadcast),
+                  ),
+                  if (PlatformInfo.isWindows) ...[
+                    const SizedBox(width: 6),
+                    NpGhostButton(
+                      label: 'RDP',
+                      icon: Icons.desktop_windows_outlined,
+                      height: 30,
+                      onPressed: () => unawaited(showMstscDialog(context, initialHost: _tab.hostCtrl.text.trim())),
+                    ),
+                  ],
+                  const SizedBox(width: 6),
+                  NpGhostButton(
+                    label: _showLeft ? '隐藏侧栏' : '侧栏',
+                    icon: Icons.view_sidebar_outlined,
+                    height: 30,
+                    active: _showLeft,
+                    onPressed: () => setState(() => _showLeft = !_showLeft),
+                  ),
+                  const SizedBox(width: 6),
+                  NpGhostButton(
+                    label: _showBottom ? '隐藏底栏' : '底栏',
+                    icon: Icons.horizontal_split_rounded,
+                    height: 30,
+                    active: _showBottom,
+                    onPressed: () => setState(() => _showBottom = !_showBottom),
+                  ),
+                ],
+              ),
+            ),
+          ),
         ),
       ],
     );
@@ -1299,7 +1485,7 @@ class _TerminalPageState extends State<TerminalPage> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              Expanded(child: _buildTerminalColumn(t, tab, isMobile: false)),
+              Expanded(child: _buildTerminalArea(t, tab)),
               if (_showBottom) ...[
                 const SizedBox(height: 8),
                 SizedBox(
@@ -1335,7 +1521,42 @@ class _TerminalPageState extends State<TerminalPage> {
     );
   }
 
-  Widget _buildTerminalColumn(NetPulseTokens t, _TermTab tab, {required bool isMobile}) {
+  Widget _buildTerminalArea(NetPulseTokens t, _TermTab primaryTab) {
+    if (_splitMode == 'single' || _tabs.length < 2) {
+      return _buildTerminalColumn(t, primaryTab, isMobile: false);
+    }
+    var secIdx = _secondaryIdx.clamp(0, _tabs.length - 1);
+    if (secIdx == _activeIdx) secIdx = (_activeIdx + 1) % _tabs.length;
+    final secTab = _tabs[secIdx];
+    final first = Expanded(
+      child: GestureDetector(
+        behavior: HitTestBehavior.translucent,
+        onTapDown: (_) => setState(() {}),
+        child: _buildTerminalColumn(t, primaryTab, isMobile: false, focused: true),
+      ),
+    );
+    final second = Expanded(
+      child: GestureDetector(
+        behavior: HitTestBehavior.translucent,
+        onTapDown: (_) {
+          setState(() {
+            final old = _activeIdx;
+            _activeIdx = secIdx;
+            _secondaryIdx = old;
+          });
+        },
+        child: _buildTerminalColumn(t, secTab, isMobile: false, focused: false),
+      ),
+    );
+    if (_splitMode == 'v') {
+      return Column(children: [first, const SizedBox(height: 6), second]);
+    }
+    return Row(children: [first, const SizedBox(width: 6), second]);
+  }
+
+  Widget _buildTerminalColumn(NetPulseTokens t, _TermTab tab, {required bool isMobile, bool focused = true}) {
+    final ctrl = AppScope.of(context);
+    final sshTr = tab.transport is SshTransport ? tab.transport as SshTransport : null;
     final tone = tab.isConnected
         ? NpTone.ok
         : (tab.isConnecting ? NpTone.warn : (tab.status == 'error' ? NpTone.err : NpTone.muted));
@@ -1343,7 +1564,10 @@ class _TerminalPageState extends State<TerminalPage> {
       decoration: BoxDecoration(
         color: t.surface,
         borderRadius: BorderRadius.circular(12),
-        border: Border.all(color: t.border),
+        border: Border.all(
+          color: (!isMobile && _splitMode != 'single' && focused) ? t.accentBorder : t.border,
+          width: (!isMobile && _splitMode != 'single' && focused) ? 1.5 : 1,
+        ),
       ),
       clipBehavior: Clip.antiAlias,
       child: Column(
@@ -1409,6 +1633,62 @@ class _TerminalPageState extends State<TerminalPage> {
                     final text = sel != null ? tab.terminal.buffer.getText(sel) : tab.terminal.buffer.getText();
                     unawaited(copyWithToast(context, text, label: sel != null ? '已复制选中文本' : '已复制终端缓冲'));
                   }),
+                  const SizedBox(width: 4),
+                  PopupMenuButton<bool>(
+                    tooltip: '送入配置 Diff',
+                    onSelected: (asBefore) {
+                      final sel = tab.controller.selection;
+                      final text = sel != null ? tab.terminal.buffer.getText(sel) : tab.terminal.buffer.getText();
+                      ctrl.sendToConfigDiff(asBefore: asBefore, text: text);
+                    },
+                    itemBuilder: (_) => const [
+                      PopupMenuItem(value: true, child: Text('送入 Diff (A 变更前)', style: TextStyle(fontSize: 12.5))),
+                      PopupMenuItem(value: false, child: Text('送入 Diff (B 变更后)', style: TextStyle(fontSize: 12.5))),
+                    ],
+                    child: Container(
+                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                      decoration: BoxDecoration(
+                        color: t.surface2,
+                        borderRadius: BorderRadius.circular(6),
+                        border: Border.all(color: t.border),
+                      ),
+                      child: Text('送Diff', style: TextStyle(fontSize: 11.5, color: t.ink2)),
+                    ),
+                  ),
+                  if (sshTr != null && tab.isConnected) ...[
+                    const SizedBox(width: 4),
+                    _miniToggle(
+                      t,
+                      sshTr.tunnels.isEmpty ? '隧道' : '隧道(${sshTr.tunnels.length})',
+                      sshTr.tunnels.isNotEmpty,
+                      () async {
+                        await showSshTunnelsDialog(context, transport: sshTr);
+                        if (mounted) setState(() {});
+                      },
+                    ),
+                    const SizedBox(width: 4),
+                    _miniToggle(t, '打流', false, () {
+                      unawaited(showRemoteBenchDialog(
+                        context,
+                        transport: sshTr,
+                        host: tab.profile.host,
+                        existing: ctrl.activeRemoteBench?.host == tab.profile.host ? ctrl.activeRemoteBench : null,
+                        onChanged: (info) => ctrl.activeRemoteBench = info,
+                        onOpenSpeedtest: (info) => ctrl.openBenchTarget(
+                          engine: info.engine,
+                          host: info.host,
+                          port: info.port,
+                          token: info.token,
+                        ),
+                      ));
+                    }),
+                  ],
+                  if (isMobile) ...[
+                    const SizedBox(width: 4),
+                    _miniToggle(t, '巡检', false, _openBatchExec),
+                    const SizedBox(width: 4),
+                    _miniToggle(t, '广播', _showBroadcast, () => setState(() => _showBroadcast = !_showBroadcast)),
+                  ],
                   const SizedBox(width: 4),
                   _miniToggle(t, '清屏', false, () {
                     tab.terminal.buffer.clear();
@@ -1507,7 +1787,81 @@ class _TerminalPageState extends State<TerminalPage> {
               ),
             ),
           ),
+          if (_showBroadcast && focused) _buildBroadcastBar(t, tab),
           if (isMobile) _buildMobileKeyBar(t, tab),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildBroadcastBar(NetPulseTokens t, _TermTab tab) {
+    final connected = _tabs.where((e) => e.isConnected).toList();
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+      decoration: BoxDecoration(
+        color: _broadcastAll ? t.errSoft : t.surface2,
+        border: Border.all(color: _broadcastAll ? t.err : t.border, width: _broadcastAll ? 1.5 : 1),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Row(
+            children: [
+              _miniToggle(t, _broadcastAll ? '广播全部已选' : '仅当前', _broadcastAll, () {
+                setState(() => _broadcastAll = !_broadcastAll);
+              }),
+              const SizedBox(width: 6),
+              Expanded(
+                child: SizedBox(
+                  height: 30,
+                  child: TextField(
+                    controller: _broadcastCtrl,
+                    style: monoText(context, size: 12),
+                    decoration: InputDecoration(
+                      hintText: _broadcastAll ? '危险：广播至多台终端（发送前将二次确认）' : '输入命令回车发送至当前标签…',
+                      isDense: true,
+                      contentPadding: const EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                    ),
+                    onSubmitted: (_) => unawaited(_sendBroadcastCommand(tab)),
+                  ),
+                ),
+              ),
+              const SizedBox(width: 6),
+              NpGhostButton(
+                label: '发送',
+                height: 30,
+                onPressed: () => unawaited(_sendBroadcastCommand(tab)),
+              ),
+            ],
+          ),
+          if (_broadcastAll && connected.isNotEmpty)
+            Padding(
+              padding: const EdgeInsets.only(top: 5),
+              child: SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(
+                  children: [
+                    for (final item in connected)
+                      Padding(
+                        padding: const EdgeInsets.only(right: 5),
+                        child: _miniToggle(
+                          t,
+                          item.title,
+                          _broadcastTabIds.isEmpty || _broadcastTabIds.contains(item.id),
+                          () => setState(() {
+                            if (_broadcastTabIds.isEmpty) {
+                              _broadcastTabIds.addAll(connected.map((e) => e.id));
+                            }
+                            if (!_broadcastTabIds.remove(item.id)) {
+                              _broadcastTabIds.add(item.id);
+                            }
+                          }),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ),
         ],
       ),
     );
@@ -2066,15 +2420,38 @@ class _TerminalPageState extends State<TerminalPage> {
                                       style: monoText(context, size: 10.5, color: t.muted),
                                     ),
                                   ),
-                                  if (!e.isDirectory)
+                                  if (!e.isDirectory) ...[
+                                    _iconBtn(t, Icons.edit_outlined, '在线编辑 (≤ 2 MB)', () async {
+                                      try {
+                                        final text = await tab.sftp!.readTextFile(e.fullPath);
+                                        if (!mounted) return;
+                                        final appCtrl = AppScope.of(context);
+                                        final changed = await showSftpTextEditorDialog(
+                                          context,
+                                          sftp: tab.sftp!,
+                                          remotePath: e.fullPath,
+                                          initialText: text,
+                                          onSendToDiff: (asBefore, content) =>
+                                              appCtrl.sendToConfigDiff(asBefore: asBefore, text: content),
+                                        );
+                                        if (changed && mounted) unawaited(_loadSftp(tab));
+                                      } catch (err) {
+                                        if (mounted) {
+                                          showNotice(context, '$err'.replaceFirst('FormatException: ', ''));
+                                        }
+                                      }
+                                    }),
                                     _iconBtn(t, Icons.download_rounded, '下载', () => unawaited(_sftpDownload(tab, e))),
+                                  ],
                                   PopupMenuButton<String>(
                                     icon: Icon(Icons.more_vert_rounded, size: 15, color: t.muted),
                                     padding: EdgeInsets.zero,
                                     constraints: const BoxConstraints(minWidth: 110),
                                     onSelected: (act) async {
                                       try {
-                                        if (act == 'rename') {
+                                        if (act == 'copy_path') {
+                                          await copyWithToast(context, e.fullPath, label: '已复制路径');
+                                        } else if (act == 'rename') {
                                           final next = await showTextPromptDialog(context, title: '重命名', label: '新名称', initialValue: e.name);
                                           if (next == null || next.isEmpty || next == e.name) return;
                                           await tab.sftp!.rename(e.fullPath, SftpService.joinPath(tab.sftpPath, next));
@@ -2099,6 +2476,7 @@ class _TerminalPageState extends State<TerminalPage> {
                                       }
                                     },
                                     itemBuilder: (_) => const [
+                                      PopupMenuItem(value: 'copy_path', child: Text('复制路径', style: TextStyle(fontSize: 12.5))),
                                       PopupMenuItem(value: 'rename', child: Text('重命名', style: TextStyle(fontSize: 12.5))),
                                       PopupMenuItem(value: 'chmod', child: Text('修改权限', style: TextStyle(fontSize: 12.5))),
                                       PopupMenuItem(value: 'delete', child: Text('删除', style: TextStyle(fontSize: 12.5))),

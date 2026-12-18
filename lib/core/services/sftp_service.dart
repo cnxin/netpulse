@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -20,7 +21,22 @@ class SftpService {
   SftpClient? _sftp;
   bool _closed = false;
 
+  static const int maxEditableBytes = 2 * 1024 * 1024;
+
   static SftpService attach(SSHClient client) => SftpService._(client);
+
+  /// Heuristic binary detector: checks the first 8 KiB for NUL or excessive C0 control bytes.
+  static bool looksBinary(Uint8List bytes) {
+    final len = bytes.length < 8192 ? bytes.length : 8192;
+    if (len == 0) return false;
+    var ctrl = 0;
+    for (var i = 0; i < len; i++) {
+      final b = bytes[i];
+      if (b == 0x00) return true;
+      if (b < 0x07 || (b > 0x0D && b < 0x20 && b != 0x1B)) ctrl++;
+    }
+    return (ctrl / len) > 0.30;
+  }
 
   Future<SftpClient> _ensure() async {
     if (_closed) throw StateError('SFTP 会话已关闭');
@@ -112,6 +128,70 @@ class SftpService {
   Future<void> chmod(String path, int octalMode) async {
     final sftp = await _ensure();
     await sftp.setStat(path, SftpFileAttrs(mode: SftpFileMode.value(octalMode)));
+  }
+
+  /// Reads a small remote text file (<= [maxBytes], default 2 MB), rejecting binary payloads.
+  Future<String> readTextFile(String remotePath, {int maxBytes = maxEditableBytes}) async {
+    final sftp = await _ensure();
+    try {
+      final st = await sftp.stat(remotePath);
+      if (st.size != null && st.size! > maxBytes) {
+        final mb = (st.size! / (1024 * 1024)).toStringAsFixed(2);
+        throw FormatException('文件大小 $mb MB 超过在线编辑 2 MB 上限，请下载后本地编辑。');
+      }
+    } on FormatException {
+      rethrow;
+    } catch (_) {
+      // Fall through to bounded streaming read if server omits stat size.
+    }
+    final remote = await sftp.open(remotePath, mode: SftpFileOpenMode.read);
+    final builder = BytesBuilder(copy: false);
+    try {
+      await for (final chunk in remote.read(chunkSize: 32768)) {
+        if (builder.length + chunk.length > maxBytes) {
+          throw const FormatException('文件超过在线编辑 2 MB 上限，请下载后本地编辑。');
+        }
+        builder.add(chunk);
+      }
+    } finally {
+      try {
+        await remote.close();
+      } catch (_) {}
+    }
+    final bytes = builder.takeBytes();
+    if (looksBinary(bytes)) {
+      throw const FormatException('检测到二进制内容，为避免损坏文件已拦截在线文本编辑。');
+    }
+    return utf8.decode(bytes, allowMalformed: true);
+  }
+
+  /// Writes UTF-8 text to [remotePath], optionally backing up [backupOriginal] to `<path>.bak` first.
+  Future<void> writeTextFile(String remotePath, String content, {String? backupOriginal}) async {
+    final sftp = await _ensure();
+    if (backupOriginal != null) {
+      final bak = await sftp.open(
+        '$remotePath.bak',
+        mode: SftpFileOpenMode.create | SftpFileOpenMode.write | SftpFileOpenMode.truncate,
+      );
+      try {
+        await bak.writeBytes(Uint8List.fromList(utf8.encode(backupOriginal)));
+      } finally {
+        try {
+          await bak.close();
+        } catch (_) {}
+      }
+    }
+    final remote = await sftp.open(
+      remotePath,
+      mode: SftpFileOpenMode.create | SftpFileOpenMode.write | SftpFileOpenMode.truncate,
+    );
+    try {
+      await remote.writeBytes(Uint8List.fromList(utf8.encode(content)));
+    } finally {
+      try {
+        await remote.close();
+      } catch (_) {}
+    }
   }
 
   Future<void> downloadFile({

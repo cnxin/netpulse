@@ -70,11 +70,6 @@ jobs:
             cp "${art_dir}/netpulse-ios-unsigned/netpulse-ios-unsigned.ipa" "dist/NetPulse-${tag}-ios-unsigned.ipa"
             (cd dist && sha256sum NetPulse-* > SHA256SUMS.txt)
 
-            if ! git rev-parse -q --verify "refs/tags/${tag}" >/dev/null; then
-              git tag -a "${tag}" "${sha}" -m "Release ${tag}"
-              git push origin "${tag}"
-            fi
-
             local notes_body
             notes_body="$(extract_notes "${semver}")"
             {
@@ -102,6 +97,7 @@ jobs:
               gh release edit "${tag}" --title "NetPulse ${tag}" --notes-file release_notes.md "${latest_flag}"
             else
               gh release create "${tag}" dist/* \
+                --target "${sha}" \
                 --title "NetPulse ${tag}" \
                 --notes-file release_notes.md \
                 "${latest_flag}"

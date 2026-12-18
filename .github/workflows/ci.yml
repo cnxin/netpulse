@@ -204,25 +204,17 @@ jobs:
           BUILD_DATE="$(date -u '+%Y-%m-%d %H:%M UTC')"
           TITLE="NetPulse ${TAG}"
 
-          # Create an immutable annotated tag when triggered automatically by a pubspec version bump on main.
-          # Note: pushes made with GITHUB_TOKEN do not trigger a recursive workflow run.
           git fetch --tags origin --quiet
-          if [[ "${GITHUB_REF}" != refs/tags/v* ]]; then
-            if git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
-              EXISTING_SHA="$(git rev-list -n1 "${TAG}")"
-              if [[ "${EXISTING_SHA}" != "${GITHUB_SHA}" ]]; then
-                echo "Tag ${TAG} already exists at ${EXISTING_SHA} (current ${GITHUB_SHA}); skipping release."
-                exit 0
-              fi
-            else
-              git config user.name "github-actions[bot]"
-              git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-              git tag -a "${TAG}" "${GITHUB_SHA}" -m "Release ${TAG}"
-              git push origin "${TAG}"
+          if git rev-parse -q --verify "refs/tags/${TAG}" >/dev/null; then
+            EXISTING_SHA="$(git rev-list -n1 "${TAG}")"
+            if [[ "${EXISTING_SHA}" != "${GITHUB_SHA}" ]]; then
+              echo "Tag ${TAG} already exists at ${EXISTING_SHA} (current ${GITHUB_SHA}); skipping release."
+              exit 0
             fi
           fi
 
-          PREV_TAG="$(git tag -l 'v[0-9]*' --sort=-v:refname | awk -v t="${TAG}" 'seen {print; exit} $0 == t {seen=1}' || true)"
+          ALL_TAGS="$(printf '%s\n%s\n' "$(git tag -l 'v[0-9]*')" "${TAG}" | grep -v '^$' | sort -u -V -r || true)"
+          PREV_TAG="$(printf '%s\n' "${ALL_TAGS}" | awk -v t="${TAG}" 'seen {print; exit} $0 == t {seen=1}' || true)"
 
           # Extract the matching `## vX.Y.Z` section from CHANGELOG.md (literal prefix match, no regex dot hazard).
           NOTES_BODY=""
@@ -271,18 +263,21 @@ jobs:
             fi
           } > release_notes.md
 
-          NEWEST_TAG="$(git tag -l 'v[0-9]*' --sort=-v:refname | head -n1 || true)"
+          NEWEST_TAG="$(printf '%s\n' "${ALL_TAGS}" | head -n1 || true)"
           if [[ -z "${NEWEST_TAG}" || "${TAG}" == "${NEWEST_TAG}" ]]; then
             LATEST_ARG="--latest"
           else
             LATEST_ARG="--latest=false"
           fi
 
+          # Let the GitHub Releases API create the tag at GITHUB_SHA (works even when the commit touched workflows,
+          # and avoids triggering a recursive workflow run when authenticated with GITHUB_TOKEN).
           if gh release view "${TAG}" >/dev/null 2>&1; then
             gh release upload "${TAG}" dist/* --clobber
             gh release edit "${TAG}" --title "${TITLE}" --notes-file release_notes.md "${LATEST_ARG}"
           else
             gh release create "${TAG}" dist/* \
+              --target "${GITHUB_SHA}" \
               --title "${TITLE}" \
               --notes-file release_notes.md \
               "${LATEST_ARG}"

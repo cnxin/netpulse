@@ -274,7 +274,7 @@ jobs:
           # and avoids triggering a recursive workflow run when authenticated with GITHUB_TOKEN).
           if gh release view "${TAG}" >/dev/null 2>&1; then
             gh release upload "${TAG}" dist/* --clobber
-            gh release edit "${TAG}" --title "${TITLE}" --notes-file release_notes.md "${LATEST_ARG}"
+            gh release edit "${TAG}" --draft=false --title "${TITLE}" --notes-file release_notes.md "${LATEST_ARG}"
           else
             gh release create "${TAG}" dist/* \
               --target "${GITHUB_SHA}" \

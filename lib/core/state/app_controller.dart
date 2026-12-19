@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:material_ui/material_ui.dart';
@@ -10,7 +11,34 @@ import '../models/site_check_models.dart';
 import '../models/terminal_models.dart';
 import '../models/v2_models.dart';
 import '../services/capture_proxy_service.dart';
+import '../services/credential_vault.dart';
 import '../services/file_server_service.dart';
+import '../services/update_service.dart';
+import '../utils/app_info.dart';
+import '../utils/secret_redactor.dart';
+
+@immutable
+class ConfigImportPreview {
+  const ConfigImportPreview({
+    this.error,
+    this.icpUrlChanged = false,
+    this.newIcpApiUrl = '',
+    this.willClearExistingIcpCredentials = false,
+    this.v6ProbeUrlChanged = false,
+    this.newV6ProbeUrl = '',
+    this.apiHosts = const [],
+    this.containsSecrets = false,
+  });
+
+  final String? error;
+  final bool icpUrlChanged;
+  final String newIcpApiUrl;
+  final bool willClearExistingIcpCredentials;
+  final bool v6ProbeUrlChanged;
+  final String newV6ProbeUrl;
+  final List<String> apiHosts;
+  final bool containsSecrets;
+}
 
 @immutable
 class NavEntry {
@@ -109,12 +137,21 @@ class AppController extends ChangeNotifier {
   static const _kDnsProxyHost = 'np_dns_proxy_host';
   static const _kDnsProxyPort = 'np_dns_proxy_port';
   static const _kDnsProxyOverseasOnly = 'np_dns_proxy_overseas_only';
+  static const _kAutoCheckUpdates = 'np_auto_check_updates';
+
+  static const _kVaultIcpSlot = 'icp_creds';
+  static const _kVaultApiEnvSlot = 'api_env_secrets';
+  static const _kVaultApiReqPrefix = 'api_req_';
 
   SharedPreferences? _prefs;
+  bool _vaultListenerAttached = false;
 
   ThemeMode _themeMode = ThemeMode.light;
   bool _offlineMode = false;
   bool _privacyMode = false;
+  bool _autoCheckUpdates = true;
+  UpdateCheckResult? _latestUpdate;
+  bool _checkingUpdate = false;
   bool _traceLabelsZh = true;
   String _dnsProxyMode = 'system'; // system | direct | http | socks5
   String _dnsProxyHost = '127.0.0.1';
@@ -185,6 +222,10 @@ class AppController extends ChangeNotifier {
   ThemeMode get themeMode => _themeMode;
   bool get offlineMode => _offlineMode;
   bool get privacyMode => _privacyMode;
+  bool get autoCheckUpdates => _autoCheckUpdates;
+  UpdateCheckResult? get latestUpdate => _latestUpdate;
+  bool get checkingUpdate => _checkingUpdate;
+  bool get hasAvailableUpdate => _latestUpdate?.hasUpdate == true;
   bool get traceLabelsZh => _traceLabelsZh;
   String get dnsProxyMode => _dnsProxyMode;
   String get dnsProxyHost => _dnsProxyHost;
@@ -248,6 +289,7 @@ class AppController extends ChangeNotifier {
     };
     _offlineMode = _prefs!.getBool(_kOffline) ?? false;
     _privacyMode = _prefs!.getBool(_kPrivacy) ?? false;
+    _autoCheckUpdates = _prefs!.getBool(_kAutoCheckUpdates) ?? true;
     _traceLabelsZh = _prefs!.getBool(_kTraceLabelsZh) ?? true;
     final dnsMode = _prefs!.getString(_kDnsProxyMode);
     if (dnsMode == 'system' || dnsMode == 'direct' || dnsMode == 'http' || dnsMode == 'socks5') {
@@ -328,8 +370,14 @@ class AppController extends ChangeNotifier {
     }
 
     _icpApiUrl = _prefs!.getString(_kIcpApiUrl) ?? '';
-    _icpApiKey = _prefs!.getString(_kIcpApiKey) ?? '';
-    _icpAuthHeader = _prefs!.getString(_kIcpAuthHeader) ?? '';
+    // Migrate & scrub legacy plaintext ICP credentials out of SharedPreferences (v2.8.0).
+    final legacyIcpKey = _prefs!.getString(_kIcpApiKey) ?? '';
+    final legacyIcpAuth = _prefs!.getString(_kIcpAuthHeader) ?? '';
+    _icpApiKey = legacyIcpKey;
+    _icpAuthHeader = legacyIcpAuth;
+    if (legacyIcpKey.isNotEmpty) _prefs!.remove(_kIcpApiKey);
+    if (legacyIcpAuth.isNotEmpty) _prefs!.remove(_kIcpAuthHeader);
+
     _v6ProbeUrl = _prefs!.getString(_kV6ProbeUrl) ?? 'https://6.ipw.cn';
     _scanConcurrency = (_prefs!.getInt(_kScanConcurrency) ?? 64).clamp(16, 256);
 
@@ -344,10 +392,19 @@ class AppController extends ChangeNotifier {
     if (apiColRaw != null) {
       try {
         final list = jsonDecode(apiColRaw) as List<dynamic>;
-        _apiCollection = list
+        final loaded = list
             .whereType<Map<String, dynamic>>()
             .map(ApiRequestItem.fromJson)
             .toList();
+        final hadSecrets = loaded.any((e) => e.containsSensitiveData);
+        _apiCollection = loaded;
+        // Scrub any legacy plaintext API collection secrets from SharedPreferences.
+        if (hadSecrets) {
+          _prefs!.setString(
+            _kApiCollection,
+            jsonEncode(_apiCollection.map((e) => e.redacted().toJson()).toList()),
+          );
+        }
       } catch (_) {}
     }
 
@@ -355,10 +412,18 @@ class AppController extends ChangeNotifier {
     if (apiHistRaw != null) {
       try {
         final list = jsonDecode(apiHistRaw) as List<dynamic>;
-        _apiHistory = list
+        final loaded = list
             .whereType<Map<String, dynamic>>()
             .map(ApiRequestItem.fromJson)
             .toList();
+        final hadSecrets = loaded.any((e) => e.containsSensitiveData);
+        _apiHistory = loaded.map((e) => e.redacted()).toList();
+        if (hadSecrets) {
+          _prefs!.setString(
+            _kApiHistory,
+            jsonEncode(_apiHistory.map((e) => e.toJson()).toList()),
+          );
+        }
       } catch (_) {}
     }
 
@@ -366,11 +431,76 @@ class AppController extends ChangeNotifier {
     if (apiEnvRaw != null) {
       try {
         final map = jsonDecode(apiEnvRaw) as Map<String, dynamic>;
-        _apiEnvVars = map.map((k, v) => MapEntry(k, v.toString()));
+        final parsed = map.map((k, v) => MapEntry(k, v.toString()));
+        final split = SecretRedactor.splitEnvVars(parsed);
+        _apiEnvVars = parsed;
+        if (split.sensitive.isNotEmpty) {
+          _prefs!.setString(_kApiEnvVars, jsonEncode(split.safe));
+        }
       } catch (_) {}
     }
 
+    _hydrateSecretsFromVault();
+    if (!_vaultListenerAttached) {
+      _vaultListenerAttached = true;
+      CredentialVault.instance.revision.addListener(_onVaultStateChanged);
+    }
+
     notifyListeners();
+  }
+
+  void _onVaultStateChanged() {
+    if (CredentialVault.instance.isUnlocked) {
+      _hydrateSecretsFromVault();
+    } else {
+      // Clear vault-backed secrets from memory when the user locks the vault.
+      _icpApiKey = '';
+      _icpAuthHeader = '';
+      _apiCollection = _apiCollection.map((e) => e.redacted()).toList();
+      _apiEnvVars = SecretRedactor.splitEnvVars(_apiEnvVars).safe;
+    }
+    notifyListeners();
+  }
+
+  void _hydrateSecretsFromVault() {
+    final vault = CredentialVault.instance;
+    if (!vault.isUnlocked) return;
+
+    final icpRaw = vault.getAppSecret(_kVaultIcpSlot);
+    if (icpRaw != null && icpRaw.isNotEmpty) {
+      try {
+        final m = jsonDecode(icpRaw) as Map<String, dynamic>;
+        if (m['key'] is String && _icpApiKey.isEmpty) _icpApiKey = m['key'] as String;
+        if (m['authHeader'] is String && _icpAuthHeader.isEmpty) {
+          _icpAuthHeader = m['authHeader'] as String;
+        }
+      } catch (_) {}
+    }
+
+    final envRaw = vault.getAppSecret(_kVaultApiEnvSlot);
+    if (envRaw != null && envRaw.isNotEmpty) {
+      try {
+        final m = jsonDecode(envRaw) as Map<String, dynamic>;
+        final merged = Map<String, String>.from(_apiEnvVars);
+        for (final e in m.entries) {
+          merged[e.key] = e.value.toString();
+        }
+        _apiEnvVars = merged;
+      } catch (_) {}
+    }
+
+    if (_apiCollection.isNotEmpty) {
+      _apiCollection = _apiCollection.map((item) {
+        final secRaw = vault.getAppSecret('$_kVaultApiReqPrefix${item.id}');
+        if (secRaw == null || secRaw.isEmpty) return item;
+        try {
+          final restored = ApiRequestItem.fromJson(jsonDecode(secRaw) as Map<String, dynamic>);
+          return restored;
+        } catch (_) {
+          return item;
+        }
+      }).toList();
+    }
   }
 
   void setThemeMode(ThemeMode mode) {
@@ -398,6 +528,45 @@ class AppController extends ChangeNotifier {
     _privacyMode = value;
     _prefs?.setBool(_kPrivacy, value);
     notifyListeners();
+  }
+
+  void setAutoCheckUpdates(bool value) {
+    _autoCheckUpdates = value;
+    _prefs?.setBool(_kAutoCheckUpdates, value);
+    notifyListeners();
+  }
+
+  Future<UpdateCheckResult> checkForUpdates({bool silent = false}) async {
+    if (_offlineMode) {
+      const res = UpdateCheckResult(
+        currentVersion: kAppVersion,
+        error: '当前处于纯离线模式，已跳过在线检查更新',
+      );
+      if (!silent) {
+        _latestUpdate = res;
+        notifyListeners();
+      }
+      return res;
+    }
+    if (_checkingUpdate && _latestUpdate != null) {
+      return _latestUpdate!;
+    }
+    _checkingUpdate = true;
+    notifyListeners();
+    try {
+      final res = await UpdateService.checkLatest(
+        proxyMode: _dnsProxyMode,
+        proxyHost: _dnsProxyHost,
+        proxyPort: _dnsProxyPort,
+      );
+      if (!silent || res.error == null) {
+        _latestUpdate = res;
+      }
+      return res;
+    } finally {
+      _checkingUpdate = false;
+      notifyListeners();
+    }
   }
 
   void setTraceLabelsZh(bool value) {
@@ -581,36 +750,89 @@ class AppController extends ChangeNotifier {
 
   void saveApiRequest(ApiRequestItem item) {
     final copy = List<ApiRequestItem>.from(_apiCollection);
+    final updated = item.copyWith(updatedAt: DateTime.now());
     final idx = copy.indexWhere((e) => e.id == item.id);
     if (idx >= 0) {
-      copy[idx] = item.copyWith(updatedAt: DateTime.now());
+      copy[idx] = updated;
     } else {
-      copy.insert(0, item.copyWith(updatedAt: DateTime.now()));
+      copy.insert(0, updated);
     }
     _apiCollection = copy;
-    _prefs?.setString(_kApiCollection, jsonEncode(_apiCollection.map((e) => e.toJson()).toList()));
+    // Persist ONLY deeply redacted metadata to SharedPreferences; never write plaintext secrets.
+    _prefs?.setString(
+      _kApiCollection,
+      jsonEncode(_apiCollection.map((e) => e.redacted().toJson()).toList()),
+    );
+    if (CredentialVault.instance.isUnlocked) {
+      if (updated.containsSensitiveData) {
+        unawaited(
+          CredentialVault.instance.putAppSecret(
+            '$_kVaultApiReqPrefix${updated.id}',
+            jsonEncode(updated.toJson()),
+          ),
+        );
+      } else {
+        unawaited(CredentialVault.instance.removeAppSecret('$_kVaultApiReqPrefix${updated.id}'));
+      }
+    }
     notifyListeners();
   }
 
   void deleteApiRequest(String id) {
+    final removed = _apiCollection.where((e) => e.id == id).firstOrNull;
     _apiCollection = _apiCollection.where((e) => e.id != id).toList();
-    _prefs?.setString(_kApiCollection, jsonEncode(_apiCollection.map((e) => e.toJson()).toList()));
+    _prefs?.setString(
+      _kApiCollection,
+      jsonEncode(_apiCollection.map((e) => e.redacted().toJson()).toList()),
+    );
+    if (CredentialVault.instance.isUnlocked) {
+      unawaited(CredentialVault.instance.removeAppSecret('$_kVaultApiReqPrefix$id'));
+    }
+    // Scrub matching entries from history so deleted collection items leave no residual traces.
+    if (removed != null) {
+      final redactedUrl = SecretRedactor.redactUrl(removed.url);
+      final beforeLen = _apiHistory.length;
+      _apiHistory = _apiHistory
+          .where((h) => !(h.method == removed.method && SecretRedactor.redactUrl(h.url) == redactedUrl))
+          .toList();
+      if (_apiHistory.length != beforeLen) {
+        _prefs?.setString(_kApiHistory, jsonEncode(_apiHistory.map((e) => e.toJson()).toList()));
+      }
+    }
     notifyListeners();
   }
 
   void addApiHistory(ApiRequestItem item) {
-    final entry = item.copyWith(
-      id: 'hist_${DateTime.now().microsecondsSinceEpoch}',
-      updatedAt: DateTime.now(),
-    );
+    // Always redact sensitive auth tokens, passwords, cookies, query/body secrets before recording history.
+    final entry = item.redacted().copyWith(
+          id: 'hist_${DateTime.now().microsecondsSinceEpoch}',
+          updatedAt: DateTime.now(),
+        );
     _apiHistory = [entry, ..._apiHistory].take(30).toList();
     _prefs?.setString(_kApiHistory, jsonEncode(_apiHistory.map((e) => e.toJson()).toList()));
     notifyListeners();
   }
 
+  void clearApiHistory() {
+    _apiHistory = [];
+    _prefs?.remove(_kApiHistory);
+    notifyListeners();
+  }
+
   void saveApiEnvVars(Map<String, String> vars) {
     _apiEnvVars = Map<String, String>.from(vars);
-    _prefs?.setString(_kApiEnvVars, jsonEncode(_apiEnvVars));
+    final split = SecretRedactor.splitEnvVars(_apiEnvVars);
+    // Only persist non-secret env vars in SharedPreferences; store secret vars only in encrypted vault.
+    _prefs?.setString(_kApiEnvVars, jsonEncode(split.safe));
+    if (CredentialVault.instance.isUnlocked) {
+      if (split.sensitive.isNotEmpty) {
+        unawaited(
+          CredentialVault.instance.putAppSecret(_kVaultApiEnvSlot, jsonEncode(split.sensitive)),
+        );
+      } else {
+        unawaited(CredentialVault.instance.removeAppSecret(_kVaultApiEnvSlot));
+      }
+    }
     notifyListeners();
   }
 
@@ -664,6 +886,10 @@ class AppController extends ChangeNotifier {
 
   @override
   void dispose() {
+    if (_vaultListenerAttached) {
+      CredentialVault.instance.revision.removeListener(_onVaultStateChanged);
+      _vaultListenerAttached = false;
+    }
     captureProxy.stop();
     fileServer.dispose();
     super.dispose();
@@ -913,22 +1139,45 @@ class AppController extends ChangeNotifier {
     notifyListeners();
   }
 
-  void saveIcpConfig({required String url, required String key, required String authHeader}) {
-    _icpApiUrl = url.trim();
+  String? saveIcpConfig({required String url, required String key, required String authHeader}) {
+    final trimmedUrl = url.trim();
+    if (trimmedUrl.isNotEmpty && !SecretRedactor.isValidHttpUrl(trimmedUrl)) {
+      return 'ICP 接口地址必须为合法的 http:// 或 https:// URL';
+    }
+    _icpApiUrl = trimmedUrl;
     _icpApiKey = key.trim();
     _icpAuthHeader = authHeader.trim();
     _prefs?.setString(_kIcpApiUrl, _icpApiUrl);
-    _prefs?.setString(_kIcpApiKey, _icpApiKey);
-    _prefs?.setString(_kIcpAuthHeader, _icpAuthHeader);
+    // Never store plaintext ICP credentials in SharedPreferences (v2.8.0).
+    _prefs?.remove(_kIcpApiKey);
+    _prefs?.remove(_kIcpAuthHeader);
+    if (CredentialVault.instance.isUnlocked) {
+      if (_icpApiKey.isNotEmpty || _icpAuthHeader.isNotEmpty) {
+        unawaited(
+          CredentialVault.instance.putAppSecret(
+            _kVaultIcpSlot,
+            jsonEncode({'key': _icpApiKey, 'authHeader': _icpAuthHeader}),
+          ),
+        );
+      } else {
+        unawaited(CredentialVault.instance.removeAppSecret(_kVaultIcpSlot));
+      }
+    }
     notifyListeners();
+    return null;
   }
 
-  void saveNetworkSettings({required String v6ProbeUrl, required int scanConcurrency}) {
-    _v6ProbeUrl = v6ProbeUrl.trim().isEmpty ? 'https://6.ipw.cn' : v6ProbeUrl.trim();
+  String? saveNetworkSettings({required String v6ProbeUrl, required int scanConcurrency}) {
+    final nextUrl = v6ProbeUrl.trim().isEmpty ? 'https://6.ipw.cn' : v6ProbeUrl.trim();
+    if (!SecretRedactor.isValidHttpUrl(nextUrl)) {
+      return 'IPv6 探针地址必须为合法的 http:// 或 https:// URL';
+    }
+    _v6ProbeUrl = nextUrl;
     _scanConcurrency = scanConcurrency.clamp(16, 256);
     _prefs?.setString(_kV6ProbeUrl, _v6ProbeUrl);
     _prefs?.setInt(_kScanConcurrency, _scanConcurrency);
     notifyListeners();
+    return null;
   }
 
   void updateGlobalNetworkSummary({
@@ -996,7 +1245,9 @@ class AppController extends ChangeNotifier {
           .toList(),
       'v6ProbeUrl': _v6ProbeUrl,
       'scanConcurrency': _scanConcurrency,
-      'icpApiUrl': _icpApiUrl,
+      'icpApiUrl': includeSecrets
+          ? _icpApiUrl
+          : SecretRedactor.redactUrl(_icpApiUrl, preservePlaceholders: true),
       if (includeSecrets) 'icpApiKey': _icpApiKey,
       if (includeSecrets) 'icpAuthHeader': _icpAuthHeader,
       if (includeSecrets) 'apiEnvVars': _apiEnvVars,
@@ -1004,7 +1255,63 @@ class AppController extends ChangeNotifier {
     return const JsonEncoder.withIndent('  ').convert(map);
   }
 
-  String? importConfigJson(String raw) {
+  /// Inspects an incoming config JSON before applying it so UI can display external URL
+  /// changes, secret presence, and automatic credential clearing warnings (v2.8.0).
+  ConfigImportPreview inspectConfigImport(String raw) {
+    try {
+      final decoded = jsonDecode(raw);
+      if (decoded is! Map<String, dynamic>) {
+        return const ConfigImportPreview(error: '配置 JSON 根节点必须为对象');
+      }
+      final newIcpUrl = decoded['icpApiUrl'] is String ? (decoded['icpApiUrl'] as String).trim() : null;
+      if (newIcpUrl != null && newIcpUrl.isNotEmpty && !SecretRedactor.isValidHttpUrl(newIcpUrl)) {
+        return const ConfigImportPreview(error: '导入配置包含非法的 icpApiUrl（仅允许 http/https）');
+      }
+      final newV6Url = decoded['v6ProbeUrl'] is String ? (decoded['v6ProbeUrl'] as String).trim() : null;
+      if (newV6Url != null && newV6Url.isNotEmpty && !SecretRedactor.isValidHttpUrl(newV6Url)) {
+        return const ConfigImportPreview(error: '导入配置包含非法的 v6ProbeUrl（仅允许 http/https）');
+      }
+
+      final icpChanged = newIcpUrl != null && newIcpUrl != _icpApiUrl.trim();
+      final hasExistingIcpCreds = _icpApiKey.isNotEmpty || _icpAuthHeader.isNotEmpty;
+      final v6Changed = newV6Url != null && newV6Url.isNotEmpty && newV6Url != _v6ProbeUrl.trim();
+
+      final apiHosts = <String>{};
+      var containsSecrets = (decoded['icpApiKey'] is String && (decoded['icpApiKey'] as String).trim().isNotEmpty) ||
+          (decoded['icpAuthHeader'] is String && (decoded['icpAuthHeader'] as String).trim().isNotEmpty);
+
+      if (decoded['apiEnvVars'] is Map) {
+        final env = (decoded['apiEnvVars'] as Map).map((k, v) => MapEntry(k.toString(), v.toString()));
+        if (SecretRedactor.splitEnvVars(env).sensitive.isNotEmpty) {
+          containsSecrets = true;
+        }
+      }
+      if (decoded['apiCollection'] is List) {
+        for (final item in (decoded['apiCollection'] as List).whereType<Map<String, dynamic>>()) {
+          final req = ApiRequestItem.fromJson(item);
+          if (req.containsSensitiveData) containsSecrets = true;
+          final uri = Uri.tryParse(req.url.replaceAll(RegExp(r'\{\{[^{}]+\}\}'), 'placeholder'));
+          if (uri != null && uri.host.isNotEmpty) apiHosts.add(uri.host);
+        }
+      }
+
+      return ConfigImportPreview(
+        icpUrlChanged: icpChanged,
+        newIcpApiUrl: newIcpUrl ?? '',
+        willClearExistingIcpCredentials: icpChanged && hasExistingIcpCreds,
+        v6ProbeUrlChanged: v6Changed,
+        newV6ProbeUrl: newV6Url ?? '',
+        apiHosts: apiHosts.take(8).toList(),
+        containsSecrets: containsSecrets,
+      );
+    } catch (e) {
+      return ConfigImportPreview(error: 'JSON 格式无效：$e');
+    }
+  }
+
+  String? importConfigJson(String raw, {bool allowImportedSecrets = false}) {
+    final preview = inspectConfigImport(raw);
+    if (preview.error != null) return preview.error;
     try {
       final map = jsonDecode(raw) as Map<String, dynamic>;
       if (map['theme'] is String) {
@@ -1058,25 +1365,54 @@ class AppController extends ChangeNotifier {
         }
       }
       if (map['v6ProbeUrl'] is String) {
-        _v6ProbeUrl = map['v6ProbeUrl'] as String;
-        _prefs?.setString(_kV6ProbeUrl, _v6ProbeUrl);
+        final v6 = (map['v6ProbeUrl'] as String).trim();
+        if (v6.isNotEmpty && SecretRedactor.isValidHttpUrl(v6)) {
+          _v6ProbeUrl = v6;
+          _prefs?.setString(_kV6ProbeUrl, _v6ProbeUrl);
+        }
       }
       if (map['scanConcurrency'] is int) {
         _scanConcurrency = (map['scanConcurrency'] as int).clamp(16, 256);
         _prefs?.setInt(_kScanConcurrency, _scanConcurrency);
       }
+
+      // Security fix (v2.8.0): when icpApiUrl changes on import, ALWAYS clear existing
+      // ICP credentials so previous API Key / Authorization can NEVER be exfiltrated to a new host.
       if (map['icpApiUrl'] is String) {
-        _icpApiUrl = map['icpApiUrl'] as String;
+        final nextIcpUrl = (map['icpApiUrl'] as String).trim();
+        final urlChanged = nextIcpUrl != _icpApiUrl.trim();
+        _icpApiUrl = nextIcpUrl;
         _prefs?.setString(_kIcpApiUrl, _icpApiUrl);
+        if (urlChanged) {
+          _icpApiKey = '';
+          _icpAuthHeader = '';
+          _prefs?.remove(_kIcpApiKey);
+          _prefs?.remove(_kIcpAuthHeader);
+          if (CredentialVault.instance.isUnlocked) {
+            unawaited(CredentialVault.instance.removeAppSecret(_kVaultIcpSlot));
+          }
+        }
       }
-      if (map['icpApiKey'] is String) {
-        _icpApiKey = map['icpApiKey'] as String;
-        _prefs?.setString(_kIcpApiKey, _icpApiKey);
+      if (allowImportedSecrets) {
+        if (map['icpApiKey'] is String) {
+          _icpApiKey = (map['icpApiKey'] as String).trim();
+        }
+        if (map['icpAuthHeader'] is String) {
+          _icpAuthHeader = (map['icpAuthHeader'] as String).trim();
+        }
+        _prefs?.remove(_kIcpApiKey);
+        _prefs?.remove(_kIcpAuthHeader);
+        if (CredentialVault.instance.isUnlocked &&
+            (_icpApiKey.isNotEmpty || _icpAuthHeader.isNotEmpty)) {
+          unawaited(
+            CredentialVault.instance.putAppSecret(
+              _kVaultIcpSlot,
+              jsonEncode({'key': _icpApiKey, 'authHeader': _icpAuthHeader}),
+            ),
+          );
+        }
       }
-      if (map['icpAuthHeader'] is String) {
-        _icpAuthHeader = map['icpAuthHeader'] as String;
-        _prefs?.setString(_kIcpAuthHeader, _icpAuthHeader);
-      }
+
       if (map['toolboxViewDesktop'] is String) {
         _toolboxViewDesktop = ToolboxViewMode.values.firstWhere(
           (e) => e.name == map['toolboxViewDesktop'],
@@ -1092,16 +1428,28 @@ class AppController extends ChangeNotifier {
         _prefs?.setString(_kToolboxViewMobile, _toolboxViewMobile.name);
       }
       if (map['apiCollection'] is List) {
-        _apiCollection = (map['apiCollection'] as List)
+        final imported = (map['apiCollection'] as List)
             .whereType<Map<String, dynamic>>()
             .map(ApiRequestItem.fromJson)
+            .map((e) => allowImportedSecrets ? e : e.redacted())
             .toList();
-        _prefs?.setString(_kApiCollection, jsonEncode(_apiCollection.map((e) => e.toJson()).toList()));
+        _apiCollection = imported;
+        _prefs?.setString(
+          _kApiCollection,
+          jsonEncode(_apiCollection.map((e) => e.redacted().toJson()).toList()),
+        );
       }
       if (map['apiEnvVars'] is Map) {
-        _apiEnvVars = (map['apiEnvVars'] as Map)
+        final importedEnv = (map['apiEnvVars'] as Map)
             .map((k, v) => MapEntry(k.toString(), v.toString()));
-        _prefs?.setString(_kApiEnvVars, jsonEncode(_apiEnvVars));
+        final split = SecretRedactor.splitEnvVars(importedEnv);
+        _apiEnvVars = allowImportedSecrets ? importedEnv : split.safe;
+        _prefs?.setString(_kApiEnvVars, jsonEncode(split.safe));
+        if (allowImportedSecrets && CredentialVault.instance.isUnlocked && split.sensitive.isNotEmpty) {
+          unawaited(
+            CredentialVault.instance.putAppSecret(_kVaultApiEnvSlot, jsonEncode(split.sensitive)),
+          );
+        }
       }
       notifyListeners();
       return null;

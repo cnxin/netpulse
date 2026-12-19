@@ -2,6 +2,28 @@
 
 本文件记录 **NetPulse** 每个正式版本的变更内容；GitHub Actions 在检测到 `pubspec.yaml` 版本号升级（对应 `vX.Y.Z` 标签尚未存在）时，会自动提取此处对应 `## vX.Y.Z` 小节作为 GitHub Release 更新说明，并永久保留该版本的各平台安装包与校验文件。
 
+## v2.8.0 — 2026-12-19
+
+### 全面安全加固、应用内校验自更新与工程供应链治理
+- **应用内安全自更新（新 · 设置页与侧栏提示）**：
+  - 直连官方 GitHub Releases（强制 HTTPS 域名白名单，遵循代理配置，纯离线模式自动禁用），自动比对 SemVer 版本并展示更新日志。
+  - **强制 SHA-256 完整性校验**：下载安装包前先获取同版本 `SHA256SUMS.txt`，边流式下载边计算 SHA-256，校验失败或发现 ZIP 路径穿越（Zip-Slip）立即删除并中止。
+  - **四端原生安全安装**：Android 经私有缓存 `FileProvider` 直接拉起系统覆盖安装（沿用固定 RSA-4096 签名保留数据）；Windows / macOS 解压校验后支持「一键替换并重启」或「打开更新包目录」（绝不静默绕过系统安全检查）；iOS 展示版本日志并直达下载页供自签。
+- **高风险安全修复**：
+  - **API / ICP 凭据防明文落盘与 Android 禁云备份**：API 集合与最近 30 条请求历史落盘前强制深度脱敏（Token、Basic 密码、Cookie、Authorization、敏感 Query/Header/JSON Body），升级启动时自动清洗旧版本明文残留；API 敏感变量与 ICP 密钥默认仅存当前会话内存，解锁本地加密凭据库后以 **AES-256-GCM** 加密保存；API 调试台新增「清空历史」且删除集合同步清理历史；Android 显式设置 `allowBackup="false"`、`fullBackupContent="false"` 及 Android 12+ `dataExtractionRules` 排除共享偏好与本地文件。
+  - **深度脱敏配置导出（`SecretRedactor`）**：默认「不含密钥」导出全面覆盖 URL `user:pass@` 与敏感 Query 参数、Params 密钥、广义自定义认证请求头（`*token*`/`*secret*`/`*key*`/`*auth*`/`*cookie*`/`*session*`）、JSON/Form/文本请求体敏感字段及内联 `Bearer/Basic/JWT/PEM` 片段，并清洗 `icpApiUrl` 内误写密钥。
+  - **防配置导入凭据外泄**：导入配置前新增安全确认弹窗（展示外部 URL 变更与内含密钥提醒），校验仅允许 `http`/`https`；一旦 `icpApiUrl` 变更，**自动清空原有 ICP API Key 与 Authorization**，杜绝旧凭据发往陌生地址。
+- **中风险安全加固**：
+  - **配置快照加密与脱敏**：解锁加密凭据库时，设备配置快照使用 **AES-256-GCM** 完整加密保存（锁库后需主密码解锁方可查看/对比）；未解锁时自动脱敏口令、SNMP 团体字与私钥后再压缩存储，并给出清晰状态徽章。
+  - **临时 HTTP / TFTP 文件服务收敛默认监听**：默认绑定地址由 `0.0.0.0` 收敛为 **`127.0.0.1`**（与抓包代理、Socket Mock 一致），需手动选择局域网网卡或 `0.0.0.0`（附高危横幅），并对共享桌面/下载/文稿/用户主目录弹出敏感目录预警。
+  - **隐私脱敏全覆盖**：HAR 1.2 导出默认开启 `redactSecrets: true`（清洗认证头、Cookie、Query 密钥与敏感请求/响应体），并在 `privacyMode` 开启时统一掩码 HAR、路由追踪复制、批量拨测、IP 归属地、IP 矩阵、Syslog 与 SSL 批量巡检 CSV 中的 IP 地址。
+  - **修复配置安全体检 `SEC-002` 漏报（同步至 Web `v1.3.1`）**：修复原正则 `\S\b` 截断缺陷，全面检出并脱敏 Cisco `username ... password <明文>`、`username ... secret <明文>`、`password 0/7 <多位>`、`enable password`、`enable secret <非哈希>`、`line` 明文口令及常见密钥，同时对合法 Type 4/5/8/9 强哈希保持零误报。
+- **macOS 发布包加固与供应链治理**：
+  - macOS `Release` 构建显式关闭 `CODE_SIGN_INJECT_BASE_ENTITLEMENTS`、开启 **Hardened Runtime**（`ENABLE_HARDENED_RUNTIME = YES`），并在 CI 中增加 `codesign` 强校验门禁：若检测到 `com.apple.security.get-task-allow` 或缺少 `runtime` 标志立即阻断发布。
+  - 接入 `actions/attest-build-provenance` 为全部 Release 资产生成 **SLSA 构建溯源证明**（支持 `gh attestation verify` 校验二进制对应公开源码）。
+  - 双仓补齐 **MIT License**，并将全部第三方 GitHub Actions 锁定为 **40 位 Commit SHA**。
+  - **Android 覆盖升级**：延续 `v2.5.0` 固定 RSA-4096 签名（`versionCode` `13 → 14`），`v2.5.0+` 用户可直接覆盖安装。
+
 ## v2.7.0 — 2026-12-19
 
 ### 新增与升级（零新增第三方依赖 · 6 大模块 38 个工具）

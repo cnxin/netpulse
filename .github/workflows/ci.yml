@@ -24,7 +24,7 @@ jobs:
       semver: ${{ steps.ver.outputs.semver }}
       full_version: ${{ steps.ver.outputs.full_version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Determine release version
         id: ver
         shell: bash
@@ -52,7 +52,7 @@ jobs:
             echo "full_version=${FULL_VERSION}"
           } >> "$GITHUB_OUTPUT"
           echo "version=${FULL_VERSION} tag=${TAG} should_release=${SHOULD_RELEASE}"
-      - uses: subosito/flutter-action@v2
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2.24.0
         with:
           channel: stable
           cache: true
@@ -64,8 +64,8 @@ jobs:
     needs: analyze_and_test
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-java@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
           distribution: temurin
           java-version: '21'
@@ -84,7 +84,7 @@ jobs:
           if [ ! -d "$SDK/cmake/3.22.1" ]; then
             "$SDKMANAGER" --sdk_root="$SDK" "cmake;3.22.1"
           fi
-      - uses: subosito/flutter-action@v2
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2.24.0
         with:
           channel: stable
           cache: true
@@ -140,7 +140,7 @@ jobs:
         if: always()
         shell: bash
         run: rm -f android/app/release.keystore android/key.properties
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: netpulse-android-apk
           path: build/app/outputs/flutter-apk/app-release.apk
@@ -149,14 +149,14 @@ jobs:
     needs: analyze_and_test
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: subosito/flutter-action@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2.24.0
         with:
           channel: stable
           cache: true
       - run: flutter pub get
       - run: flutter build windows --release
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: netpulse-windows
           path: build/windows/x64/runner/Release/
@@ -165,15 +165,46 @@ jobs:
     needs: analyze_and_test
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: subosito/flutter-action@v2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2.24.0
         with:
           channel: stable
           cache: true
       - run: flutter pub get
       - run: flutter build macos --release
+      - name: Harden & verify macOS Release bundle
+        shell: bash
+        run: |
+          set -euo pipefail
+          APP="build/macos/Build/Products/Release/netpulse.app"
+          ENT="macos/Runner/Release.entitlements"
+
+          # Re-sign nested frameworks/dylibs and main app bundle explicitly with Hardened Runtime
+          # and Release.entitlements (strictly excluding com.apple.security.get-task-allow).
+          if [[ -d "${APP}/Contents/Frameworks" ]]; then
+            find "${APP}/Contents/Frameworks" -maxdepth 3 \( -name "*.dylib" -o -name "*.framework" \) -print0 | \
+              while IFS= read -r -d '' item; do
+                codesign --force --options runtime --sign - "${item}"
+              done
+          fi
+          codesign --force --options runtime --entitlements "${ENT}" --sign - "${APP}"
+
+          codesign --verify --deep --strict --verbose=2 "${APP}"
+          SIGN_INFO="$(codesign -dvv "${APP}" 2>&1)"
+          echo "${SIGN_INFO}"
+          if ! echo "${SIGN_INFO}" | grep -q "flags=.*runtime"; then
+            echo "::error::macOS Release bundle is missing Hardened Runtime flag!"
+            exit 1
+          fi
+
+          ENT_XML="$(codesign -d --entitlements - --xml "${APP}" 2>&1)"
+          echo "${ENT_XML}"
+          if echo "${ENT_XML}" | grep -q "get-task-allow"; then
+            echo "::error::macOS Release bundle unexpectedly contains com.apple.security.get-task-allow!"
+            exit 1
+          fi
       - run: ditto -c -k --sequesterRsrc --keepParent build/macos/Build/Products/Release/netpulse.app netpulse-macos.zip
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: netpulse-macos
           path: netpulse-macos.zip
@@ -186,7 +217,7 @@ jobs:
           cp -R build/ios/iphoneos/Runner.app Payload/Runner.app
           zip -r -y -q netpulse-ios-unsigned.ipa Payload
           rm -rf Payload
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: netpulse-ios-unsigned
           path: netpulse-ios-unsigned.ipa
@@ -197,11 +228,13 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      id-token: write
+      attestations: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           path: artifacts
       - name: Package release assets
@@ -229,6 +262,11 @@ jobs:
           # SHA256 checksums
           (cd dist && sha256sum NetPulse-* > SHA256SUMS.txt)
           ls -lh dist
+
+      - name: Attest release build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: 'dist/NetPulse-*'
 
       - name: Publish versioned GitHub Release
         env:
@@ -291,11 +329,13 @@ jobs:
             echo ""
             echo "| 平台 | 文件名 | 说明 |"
             echo "| :--- | :--- | :--- |"
-            echo "| **Android** | \`NetPulse-${TAG}-android.apk\` | 安装包，下载后直接安装（如提示未知来源请允许） |"
-            echo "| **Windows (x64)** | \`NetPulse-${TAG}-windows-x64.zip\` | 绿色免安装包，解压后运行 \`NetPulse/netpulse.exe\` |"
-            echo "| **macOS (Apple Silicon)** | \`NetPulse-${TAG}-macos-arm64.zip\` | 解压得到 \`netpulse.app\`；首次打开若提示无法验证，可执行 \`xattr -cr /path/to/netpulse.app\` 或在「系统设置 → 隐私与安全性」中点击仍要打开 |"
+            echo "| **Android** | \`NetPulse-${TAG}-android.apk\` | 固定 RSA-4096 正式签名；\`v2.5.0+\` 可直接覆盖升级（亦支持应用内校验自更新） |"
+            echo "| **Windows (x64)** | \`NetPulse-${TAG}-windows-x64.zip\` | 绿色免安装包，解压运行 \`NetPulse/netpulse.exe\`（亦支持应用内校验自更新） |"
+            echo "| **macOS (Apple Silicon)** | \`NetPulse-${TAG}-macos-arm64.zip\` | 已启用 Hardened Runtime 并移除 \`get-task-allow\`；因无付费 Apple Developer ID 证书故为 Ad-hoc 签名，高安全场景建议先用 \`gh attestation verify\` 校验源码溯源或自行从源码构建 |"
             echo "| **iOS（无签名 IPA）** | \`NetPulse-${TAG}-ios-unsigned.ipa\` | 需使用个人 Apple ID 通过 Sideloadly / AltStore / SideStore / Xcode 签名安装 |"
-            echo "| **校验文件** | \`SHA256SUMS.txt\` | 以上各安装包 SHA-256 完整性校验值 |"
+            echo "| **校验文件** | \`SHA256SUMS.txt\` | 以上各安装包 SHA-256 完整性校验值；各安装包同时附带 GitHub Artifact Attestation 构建溯源证明 |"
+            echo ""
+            echo "> 验证二进制是否确由本仓库公开源码在 GitHub Actions 构建：\`gh attestation verify NetPulse-${TAG}-macos-arm64.zip --repo ${GITHUB_REPOSITORY}\`"
             if [[ -n "${PREV_TAG}" ]]; then
               echo ""
               echo "**完整提交对比**：https://github.com/${GITHUB_REPOSITORY}/compare/${PREV_TAG}...${TAG}"

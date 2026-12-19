@@ -321,7 +321,11 @@ class _SyslogPageState extends State<SyslogPage> {
                       NpGhostButton(
                         label: '复制 CSV',
                         height: 30,
-                        onPressed: () => copyWithToast(context, SyslogService.exportCsv(filtered), label: '已复制 Syslog CSV'),
+                        onPressed: () => copyWithToast(
+                          context,
+                          SyslogService.exportCsv(filtered, privacyMode: ctrl.privacyMode),
+                          label: ctrl.privacyMode ? '已复制脱敏 Syslog CSV' : '已复制 Syslog CSV',
+                        ),
                       ),
                       NpGhostButton(
                         label: '复制 TXT',

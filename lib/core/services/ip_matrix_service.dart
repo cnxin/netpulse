@@ -337,11 +337,11 @@ class IpMatrixService {
     return (rows: rows, added: added, removed: removed, portsChanged: portsChanged, unchanged: unchanged);
   }
 
-  static String exportEntriesCsv(List<IpMatrixEntry> entries) {
+  static String exportEntriesCsv(List<IpMatrixEntry> entries, {bool privacyMode = false}) {
     final buf = StringBuffer('ip,label,group,status,ping_ok,rtt_ms,open_ports\n');
     for (final e in entries) {
       buf.writeln([
-        e.ip,
+        maskIp(e.ip, privacyMode),
         csvEscape(e.label),
         csvEscape(e.group),
         e.status,
@@ -353,7 +353,7 @@ class IpMatrixService {
     return buf.toString();
   }
 
-  static String exportDiffCsv(List<IpMatrixDiffRow> rows) {
+  static String exportDiffCsv(List<IpMatrixDiffRow> rows, {bool privacyMode = false}) {
     final buf = StringBuffer('ip,label,change,added_ports,removed_ports\n');
     for (final r in rows) {
       final tag = switch (r.kind) {
@@ -363,7 +363,7 @@ class IpMatrixService {
         IpMatrixDiffKind.unchanged => 'UNCHANGED',
       };
       buf.writeln([
-        r.ip,
+        maskIp(r.ip, privacyMode),
         csvEscape(r.label),
         tag,
         csvEscape(r.addedPorts.join(' ')),

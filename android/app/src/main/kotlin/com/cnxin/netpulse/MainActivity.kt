@@ -10,14 +10,17 @@ import android.content.pm.PackageManager
 import android.location.LocationManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.net.Uri
 import android.net.wifi.ScanResult
 import android.net.wifi.WifiInfo
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.provider.Settings
+import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
@@ -28,6 +31,7 @@ class MainActivity : FlutterActivity() {
     companion object {
         private const val ICMP_CHANNEL = "com.cnxin.netpulse/icmp"
         private const val WIFI_CHANNEL = "com.cnxin.netpulse/wifi"
+        private const val UPDATER_CHANNEL = "com.cnxin.netpulse/updater"
         private const val REQ_WIFI_PERM = 4021
 
         private val nativeLoaded: Boolean = try {
@@ -57,6 +61,77 @@ class MainActivity : FlutterActivity() {
         engineActive = true
         registerIcmpChannel(flutterEngine)
         registerWifiChannel(flutterEngine)
+        registerUpdaterChannel(flutterEngine)
+    }
+
+    private fun registerUpdaterChannel(flutterEngine: FlutterEngine) {
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, UPDATER_CHANNEL)
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "getUpdateCacheDir" -> {
+                        val dir = File(cacheDir, "updates")
+                        if (!dir.exists()) dir.mkdirs()
+                        result.success(dir.absolutePath)
+                    }
+                    "installApk" -> {
+                        val rawPath = call.argument<String>("path")?.trim()
+                        if (rawPath.isNullOrEmpty()) {
+                            result.success(mapOf("status" to "error", "message" to "安装包路径为空"))
+                            return@setMethodCallHandler
+                        }
+                        try {
+                            val allowedDir = File(cacheDir, "updates").canonicalFile
+                            val apkFile = File(rawPath).canonicalFile
+                            val allowedPrefix = allowedDir.path + File.separator
+                            if (!apkFile.path.startsWith(allowedPrefix) ||
+                                !apkFile.name.lowercase().endsWith(".apk") ||
+                                !apkFile.isFile
+                            ) {
+                                result.success(mapOf("status" to "error", "message" to "拦截到非法安装包路径"))
+                                return@setMethodCallHandler
+                            }
+
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                                !packageManager.canRequestPackageInstalls()
+                            ) {
+                                val permIntent = Intent(
+                                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                    Uri.parse("package:$packageName")
+                                ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                startActivity(permIntent)
+                                result.success(
+                                    mapOf(
+                                        "status" to "permission_required",
+                                        "message" to "请先在系统设置中允许 NetPulse 安装应用更新，返回后再次点击「立即安装」"
+                                    )
+                                )
+                                return@setMethodCallHandler
+                            }
+
+                            val contentUri = FileProvider.getUriForFile(
+                                this,
+                                "$packageName.fileprovider",
+                                apkFile
+                            )
+                            val installIntent = Intent(Intent.ACTION_VIEW).apply {
+                                setDataAndType(contentUri, "application/vnd.android.package-archive")
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            startActivity(installIntent)
+                            result.success(mapOf("status" to "launched", "message" to "已调起系统安装器"))
+                        } catch (e: Throwable) {
+                            result.success(
+                                mapOf(
+                                    "status" to "error",
+                                    "message" to "无法拉起系统安装器：${e.message ?: e.javaClass.simpleName}"
+                                )
+                            )
+                        }
+                    }
+                    else -> result.notImplemented()
+                }
+            }
     }
 
     private fun registerIcmpChannel(flutterEngine: FlutterEngine) {

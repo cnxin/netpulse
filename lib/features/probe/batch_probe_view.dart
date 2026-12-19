@@ -240,18 +240,19 @@ class _BatchProbeViewState extends State<BatchProbeView> {
                 ),
                 InkWell(
                   onTap: () {
+                    final priv = ctrl.privacyMode;
                     final csv = [
                       '目标,模式,状态,解析IP,延迟ms,说明',
                       ...sorted.map((r) => [
-                            r.target,
+                            maskIp(r.target, priv),
                             r.mode.name,
                             r.status.name,
-                            r.resolvedIp ?? '',
+                            r.resolvedIp == null ? '' : maskIp(r.resolvedIp!, priv),
                             r.rttMs?.toStringAsFixed(1) ?? '',
                             r.message ?? '',
                           ].map(csvEscape).join(',')),
                     ].join('\n');
-                    copyWithToast(context, csv, label: '已复制批量拨测 CSV');
+                    copyWithToast(context, csv, label: priv ? '已复制脱敏批量拨测 CSV' : '已复制批量拨测 CSV');
                   },
                   child: Text('复制 CSV', style: TextStyle(fontSize: 12, color: t.accent, fontWeight: FontWeight.w500)),
                 ),

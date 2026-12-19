@@ -8,12 +8,14 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../../core/models/inventory_models.dart';
 import '../../../core/models/network_models.dart';
+import '../../../core/services/credential_vault.dart';
 import '../../../core/services/inventory_store.dart';
 import '../../../core/state/app_controller.dart';
 import '../../../core/theme/app_tokens.dart';
 import '../../../core/utils/config_diff_engine.dart';
 import '../../../core/utils/formatters.dart';
 import '../../../core/widgets/np_components.dart';
+import '../../../core/widgets/vault_dialog.dart';
 
 /// Local compressed Config Snapshot Library (v2.6.0, Oxidized-lite).
 ///
@@ -138,6 +140,16 @@ class _SnapshotsPageState extends State<SnapshotsPage> {
     });
   }
 
+  Future<String?> _loadSnapshotTextWithUnlock(ConfigSnapshotMeta meta) async {
+    final encrypted = meta.encrypted || await ConfigSnapshotStore.isEncryptedSnapshot(meta.id);
+    if (encrypted && !CredentialVault.instance.isUnlocked) {
+      if (!mounted) return null;
+      final ok = await showVaultUnlockDialog(context);
+      if (!ok || !mounted) return null;
+    }
+    return ConfigSnapshotStore.loadContent(meta.id);
+  }
+
   Future<(ConfigSnapshotMeta, String, ConfigSnapshotMeta, String)?> _loadSelectedPair() async {
     if (_selectedIds.length != 2) return null;
     final aMeta = _index.where((m) => m.id == _selectedIds[0]).firstOrNull;
@@ -147,15 +159,17 @@ class _SnapshotsPageState extends State<SnapshotsPage> {
     final ordered = aMeta.capturedAtIso.compareTo(bMeta.capturedAtIso) <= 0
         ? (aMeta, bMeta)
         : (bMeta, aMeta);
-    final texts = await Future.wait([
-      ConfigSnapshotStore.loadContent(ordered.$1.id),
-      ConfigSnapshotStore.loadContent(ordered.$2.id),
-    ]);
-    if (texts[0] == null || texts[1] == null) {
-      if (mounted) showNotice(context, '部分快照正文已丢失，无法对比');
+    final aText = await _loadSnapshotTextWithUnlock(ordered.$1);
+    if (aText == null) {
+      if (mounted) showNotice(context, ordered.$1.encrypted ? '需解锁加密凭据库才能解密该快照' : '部分快照正文已丢失，无法对比');
       return null;
     }
-    return (ordered.$1, texts[0]!, ordered.$2, texts[1]!);
+    final bText = await _loadSnapshotTextWithUnlock(ordered.$2);
+    if (bText == null) {
+      if (mounted) showNotice(context, ordered.$2.encrypted ? '需解锁加密凭据库才能解密该快照' : '部分快照正文已丢失，无法对比');
+      return null;
+    }
+    return (ordered.$1, aText, ordered.$2, bText);
   }
 
   Future<void> _sendPairToDiff(AppController ctrl) async {
@@ -368,10 +382,10 @@ class _SnapshotsPageState extends State<SnapshotsPage> {
   }
 
   Future<void> _viewSnapshot(ConfigSnapshotMeta meta, AppController ctrl) async {
-    final content = await ConfigSnapshotStore.loadContent(meta.id);
+    final content = await _loadSnapshotTextWithUnlock(meta);
     if (!mounted) return;
     if (content == null) {
-      showNotice(context, '快照正文读取失败');
+      showNotice(context, meta.encrypted ? '需解锁加密凭据库才能查看该快照' : '快照正文读取失败');
       return;
     }
     await showDialog<void>(
@@ -511,6 +525,34 @@ class _SnapshotsPageState extends State<SnapshotsPage> {
               message: '快照以 gzip 压缩保存在本机，单份上限 512 KB；同一设备连续相同内容（SHA-256 一致）会自动去重。提示：网络设备配置可能含加密口令，导出或分享报告前请先确认。',
             ),
             const SizedBox(height: 12),
+            ValueListenableBuilder<int>(
+              valueListenable: CredentialVault.instance.revision,
+              builder: (context, _, _) {
+                final unlocked = CredentialVault.instance.isUnlocked;
+                return Padding(
+                  padding: const EdgeInsets.only(bottom: 12),
+                  child: NpBanner(
+                    tone: unlocked ? NpTone.ok : NpTone.warn,
+                    title: unlocked ? '加密凭据库已解锁 · 快照将完整 AES-256-GCM 加密保存' : '加密凭据库未解锁 · 新快照将自动脱敏口令与团体字',
+                    message: unlocked
+                        ? '锁定凭据库后，已加密快照在重新输入主密码前不可读取。'
+                        : '如需加密保存完整配置原文（含明文段），可先创建或解锁本地加密凭据库。',
+                    action: NpGhostButton(
+                      label: unlocked ? '锁定' : '解锁 / 创建',
+                      height: 30,
+                      onPressed: () async {
+                        if (unlocked) {
+                          CredentialVault.instance.lock();
+                          if (mounted) showNotice(context, '加密凭据库已锁定');
+                        } else {
+                          await showVaultUnlockDialog(context);
+                        }
+                      },
+                    ),
+                  ),
+                );
+              },
+            ),
             NpCard(
               padding: const EdgeInsets.all(14),
               child: Column(
@@ -638,6 +680,10 @@ class _SnapshotsPageState extends State<SnapshotsPage> {
                                     Text(displayHost, style: kMonoStyle.copyWith(fontSize: 12, color: t.muted)),
                                   NpPill(assetVendorLabel(m.vendor), tone: NpTone.violet),
                                   NpPill(m.sourceLabel, tone: NpTone.ok),
+                                  if (m.encrypted)
+                                    const NpPill('AES 加密', tone: NpTone.ok)
+                                  else if (m.redacted)
+                                    const NpPill('已自动脱敏', tone: NpTone.warn),
                                 ],
                               ),
                               const SizedBox(height: 5),

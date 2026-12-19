@@ -25,9 +25,24 @@ class _FileServerPageState extends State<FileServerPage> {
   final _httpPortCtrl = TextEditingController();
   final _tftpPortCtrl = TextEditingController();
   final _sampleFileCtrl = TextEditingController(text: 'firmware.bin');
-  List<String> _bindOptions = const ['0.0.0.0', '127.0.0.1'];
+  List<String> _bindOptions = const ['127.0.0.1', '0.0.0.0'];
   bool _initialized = false;
   Timer? _tickTimer;
+
+  static bool _isSensitiveShareDir(String path) {
+    final norm = path.trim().replaceAll('\\', '/').replaceAll(RegExp(r'/+$'), '').toLowerCase();
+    if (norm.isEmpty) return false;
+    final parts = norm.split('/').where((p) => p.isNotEmpty).toList();
+    if (parts.length <= 2) return true; // Root or /Users/<name> or C:/Users/<name>
+    final last = parts.last;
+    return last == 'desktop' ||
+        last == 'downloads' ||
+        last == 'documents' ||
+        last == '桌面' ||
+        last == '下载' ||
+        last == '文稿' ||
+        last == '.ssh';
+  }
 
   @override
   void didChangeDependencies() {
@@ -77,7 +92,7 @@ class _FileServerPageState extends State<FileServerPage> {
       if (!mounted) return;
       final srv = AppScope.of(context).fileServer;
       setState(() {
-        _bindOptions = <String>{'0.0.0.0', '127.0.0.1', ...ips, srv.bindIp}.toList();
+        _bindOptions = <String>{'127.0.0.1', ...ips, srv.bindIp, '0.0.0.0'}.toList();
       });
     } catch (_) {}
   }
@@ -151,6 +166,24 @@ class _FileServerPageState extends State<FileServerPage> {
                       ),
                     ),
                   ),
+                if (srv.bindIp == '0.0.0.0')
+                  const Padding(
+                    padding: EdgeInsets.only(bottom: 12),
+                    child: NpBanner(
+                      tone: NpTone.warn,
+                      title: '当前选择了全部网卡 (0.0.0.0)',
+                      message: '同一网络下所有可达设备均可访问共享目录；切勿在公共 Wi-Fi 使用，更推荐使用具体局域网网卡 IP。',
+                    ),
+                  ),
+                if (_isSensitiveShareDir(_dirCtrl.text))
+                  const Padding(
+                    padding: EdgeInsets.only(bottom: 12),
+                    child: NpBanner(
+                      tone: NpTone.err,
+                      title: '高敏感目录警告',
+                      message: '检测到共享目录为桌面/下载/文稿或用户主目录，建议新建专用空文件夹仅存放待传输固件或配置。',
+                    ),
+                  ),
                 if (srv.lastError != null)
                   Padding(
                     padding: const EdgeInsets.only(bottom: 12),
@@ -186,8 +219,10 @@ class _FileServerPageState extends State<FileServerPage> {
                                     try {
                                       final dir = await getDirectoryPath();
                                       if (dir != null && dir.isNotEmpty) {
-                                        _dirCtrl.text = dir;
-                                        srv.rootDir = dir;
+                                        setState(() {
+                                          _dirCtrl.text = dir;
+                                          srv.rootDir = dir;
+                                        });
                                       }
                                     } catch (e) {
                                       if (context.mounted) showNotice(context, '无法打开目录选择器：$e');
@@ -206,16 +241,26 @@ class _FileServerPageState extends State<FileServerPage> {
                             mainAxisSize: MainAxisSize.min,
                             children: [
                               Text('绑定地址 ', style: TextStyle(fontSize: 12.5, color: t.ink2)),
-                              SingleChildScrollView(
-                                scrollDirection: Axis.horizontal,
-                                child: NpDropdown<String>(
-                                  value: _bindOptions.contains(srv.bindIp) ? srv.bindIp : _bindOptions.first,
-                                  height: 36,
-                                  mono: true,
-                                  items: [for (final ip in _bindOptions) (ip, ip == '0.0.0.0' ? '0.0.0.0 (全部网卡)' : ip)],
-                                  onChanged: (v) {
-                                    if (!srv.isRunning) setState(() => srv.bindIp = v);
-                                  },
+                              Flexible(
+                                child: SingleChildScrollView(
+                                  scrollDirection: Axis.horizontal,
+                                  child: NpDropdown<String>(
+                                    value: _bindOptions.contains(srv.bindIp) ? srv.bindIp : _bindOptions.first,
+                                    height: 36,
+                                    mono: true,
+                                    items: [
+                                      for (final ip in _bindOptions)
+                                        (
+                                          ip,
+                                          ip == '127.0.0.1'
+                                              ? '127.0.0.1 (仅本机)'
+                                              : (ip == '0.0.0.0' ? '0.0.0.0 (全部网卡)' : ip),
+                                        ),
+                                    ],
+                                    onChanged: (v) {
+                                      if (!srv.isRunning) setState(() => srv.bindIp = v);
+                                    },
+                                  ),
                                 ),
                               ),
                             ],

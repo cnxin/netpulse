@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -44,6 +46,23 @@ class AppShell extends StatefulWidget {
 class _AppShellState extends State<AppShell> {
   DateTime? _lastBackAt;
   double _edgeDragDx = 0;
+  bool _startupUpdateChecked = false;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (!_startupUpdateChecked) {
+      _startupUpdateChecked = true;
+      final ctrl = AppScope.of(context);
+      if (!ctrl.offlineMode && ctrl.autoCheckUpdates && !PlatformInfo.isWeb) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted && !ctrl.offlineMode && ctrl.autoCheckUpdates) {
+            unawaited(ctrl.checkForUpdates(silent: true));
+          }
+        });
+      }
+    }
+  }
 
   int _indexFor(MainTab tab) => switch (tab) {
         MainTab.overview => 0,
@@ -398,6 +417,9 @@ class _DesktopSidebar extends StatelessWidget {
             icon: Icons.settings_outlined,
             label: '设置',
             active: ctrl.activeTab == MainTab.settings,
+            trailing: ctrl.hasAvailableUpdate
+                ? const NpPill('新版本', tone: NpTone.ok)
+                : null,
             onTap: () => ctrl.selectTab(MainTab.settings),
           ),
           const SizedBox(height: 6),
@@ -668,9 +690,9 @@ class _TopStatusBar extends StatelessWidget {
             const SizedBox(width: 4),
             _TopIconBtn(
               icon: Icons.settings_outlined,
-              tooltip: '设置',
+              tooltip: ctrl.hasAvailableUpdate ? '设置（发现新版本）' : '设置',
               active: ctrl.activeTab == MainTab.settings,
-              showDot: ctrl.privacyMode || ctrl.offlineMode,
+              showDot: ctrl.privacyMode || ctrl.offlineMode || ctrl.hasAvailableUpdate,
               onTap: () => ctrl.selectTab(MainTab.settings),
             ),
           ],

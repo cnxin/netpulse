@@ -103,11 +103,19 @@ class _IpGeoPageState extends State<IpGeoPage> {
                 subtitle: '共 ${_results.length} 条',
                 trailing: InkWell(
                   onTap: () {
+                    final priv = app.privacyMode;
                     final csv = [
                       '输入,IP,归属地,运营商,ASN,时区',
-                      ..._results.map((r) => [r.query, r.ip, r.locationText, r.isp ?? '', r.asn ?? '', r.timezone ?? ''].map(csvEscape).join(',')),
+                      ..._results.map((r) => [
+                            maskIp(r.query, priv),
+                            maskIp(r.ip, priv),
+                            r.locationText,
+                            r.isp ?? '',
+                            r.asn ?? '',
+                            r.timezone ?? '',
+                          ].map(csvEscape).join(',')),
                     ].join('\n');
-                    copyWithToast(context, csv, label: '已复制 CSV');
+                    copyWithToast(context, csv, label: priv ? '已复制脱敏 CSV' : '已复制 CSV');
                   },
                   child: Text('复制 CSV', style: TextStyle(fontSize: 12, color: t.accent)),
                 ),

@@ -448,7 +448,11 @@ class _SslPageState extends State<SslPage> {
                           NpGhostButton(
                             label: '复制 CSV',
                             height: 30,
-                            onPressed: () => copyWithToast(context, SslService.exportBatchCsv(sorted), label: '已复制 SSL CSV'),
+                            onPressed: () => copyWithToast(
+                              context,
+                              SslService.exportBatchCsv(sorted, privacyMode: ctrl.privacyMode),
+                              label: ctrl.privacyMode ? '已复制脱敏 SSL CSV' : '已复制 SSL CSV',
+                            ),
                           ),
                           NpGhostButton(
                             label: '复制 Markdown',

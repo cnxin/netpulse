@@ -18,7 +18,7 @@ class FileServerService extends ChangeNotifier {
   static const Duration autoStopDuration = Duration(minutes: 30);
 
   String rootDir = '';
-  String bindIp = '0.0.0.0';
+  String bindIp = '127.0.0.1';
   int httpPort = 8080;
   int tftpPort = PlatformInfo.isWindows ? 69 : 6969;
   bool allowUpload = false;

@@ -1,10 +1,17 @@
-import 'package:material_ui/material_ui.dart';
+import 'dart:async';
 
+import 'package:material_ui/material_ui.dart';
+import 'package:url_launcher/url_launcher.dart';
+
+import '../../core/services/credential_vault.dart';
+import '../../core/services/update_service.dart';
 import '../../core/state/app_controller.dart';
 import '../../core/theme/app_tokens.dart';
 import '../../core/utils/app_info.dart';
 import '../../core/utils/formatters.dart';
+import '../../core/utils/platform_info.dart';
 import '../../core/widgets/np_components.dart';
+import '../../core/widgets/vault_dialog.dart';
 
 class SettingsPage extends StatefulWidget {
   const SettingsPage({super.key});
@@ -22,22 +29,35 @@ class _SettingsPageState extends State<SettingsPage> {
   bool _includeSecretsExport = false;
   bool _initialized = false;
 
+  // In-app updater state
+  bool _downloading = false;
+  UpdateDownloadProgress? _dlProgress;
+  UpdateCancelToken? _dlCancel;
+  VerifiedUpdatePackage? _verifiedPkg;
+  String? _dlError;
+  bool _installing = false;
+
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
     if (!_initialized) {
       final ctrl = AppScope.of(context);
-      _icpUrlCtrl.text = ctrl.icpApiUrl;
-      _icpKeyCtrl.text = ctrl.icpApiKey;
-      _icpAuthCtrl.text = ctrl.icpAuthHeader;
-      _v6ProbeCtrl.text = ctrl.v6ProbeUrl;
-      _concurrency = ctrl.scanConcurrency.toDouble();
+      _syncFieldsFromController(ctrl);
       _initialized = true;
     }
   }
 
+  void _syncFieldsFromController(AppController ctrl) {
+    _icpUrlCtrl.text = ctrl.icpApiUrl;
+    _icpKeyCtrl.text = ctrl.icpApiKey;
+    _icpAuthCtrl.text = ctrl.icpAuthHeader;
+    _v6ProbeCtrl.text = ctrl.v6ProbeUrl;
+    _concurrency = ctrl.scanConcurrency.toDouble();
+  }
+
   @override
   void dispose() {
+    _dlCancel?.cancel();
     _icpUrlCtrl.dispose();
     _icpKeyCtrl.dispose();
     _icpAuthCtrl.dispose();
@@ -47,7 +67,7 @@ class _SettingsPageState extends State<SettingsPage> {
 
   Future<void> _showImportDialog(AppController ctrl) async {
     final input = TextEditingController();
-    await showDialog<void>(
+    final rawJson = await showDialog<String>(
       context: context,
       builder: (ctx) => AlertDialog(
         title: const Text('导入 JSON 配置'),
@@ -63,27 +83,385 @@ class _SettingsPageState extends State<SettingsPage> {
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
           NpCtaButton(
-            label: '导入',
+            label: '检查并导入',
             height: 36,
-            onPressed: () {
-              final err = ctrl.importConfigJson(input.text);
-              Navigator.pop(ctx);
-              showNotice(context, err ?? '配置已成功导入');
-              if (err == null) {
-                setState(() {
-                  _icpUrlCtrl.text = ctrl.icpApiUrl;
-                  _icpKeyCtrl.text = ctrl.icpApiKey;
-                  _icpAuthCtrl.text = ctrl.icpAuthHeader;
-                  _v6ProbeCtrl.text = ctrl.v6ProbeUrl;
-                  _concurrency = ctrl.scanConcurrency.toDouble();
-                });
-              }
-            },
+            onPressed: () => Navigator.pop(ctx, input.text),
           ),
         ],
       ),
     );
     input.dispose();
+    if (rawJson == null || rawJson.trim().isEmpty || !mounted) return;
+
+    final preview = ctrl.inspectConfigImport(rawJson);
+    if (preview.error != null) {
+      showNotice(context, preview.error!);
+      return;
+    }
+
+    var allowImportedSecrets = false;
+    final needsConfirm = preview.icpUrlChanged ||
+        preview.v6ProbeUrlChanged ||
+        preview.apiHosts.isNotEmpty ||
+        preview.containsSecrets;
+
+    if (needsConfirm) {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => StatefulBuilder(
+          builder: (ctx, setLocal) {
+            final t = NetPulseTokens.of(ctx);
+            return AlertDialog(
+              title: const Text('确认导入外部配置'),
+              content: SizedBox(
+                width: 460,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      '请核对以下外部地址与安全变更（切勿随意导入不可信来源的配置）：',
+                      style: TextStyle(fontSize: 12.5, color: t.ink2),
+                    ),
+                    const SizedBox(height: 10),
+                    if (preview.icpUrlChanged)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 6),
+                        child: Text(
+                          '• ICP 接口地址将变更为：${preview.newIcpApiUrl.isEmpty ? "（默认公开接口）" : preview.newIcpApiUrl}',
+                          style: TextStyle(fontSize: 12, color: t.warn, fontWeight: FontWeight.w600),
+                        ),
+                      ),
+                    if (preview.willClearExistingIcpCredentials)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 6),
+                        child: Text(
+                          '• 安全保护：因 ICP 接口变更，原本地保存的 API Key 与 Authorization 将自动清空。',
+                          style: TextStyle(fontSize: 12, color: t.ok),
+                        ),
+                      ),
+                    if (preview.v6ProbeUrlChanged)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 6),
+                        child: Text(
+                          '• IPv6 探针地址将变更为：${preview.newV6ProbeUrl}',
+                          style: TextStyle(fontSize: 12, color: t.ink2),
+                        ),
+                      ),
+                    if (preview.apiHosts.isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 6),
+                        child: Text(
+                          '• API 集合包含外部主机：${preview.apiHosts.join(", ")}',
+                          style: TextStyle(fontSize: 12, color: t.muted),
+                        ),
+                      ),
+                    if (preview.containsSecrets) ...[
+                      const SizedBox(height: 6),
+                      Row(
+                        children: [
+                          Checkbox(
+                            value: allowImportedSecrets,
+                            onChanged: (v) => setLocal(() => allowImportedSecrets = v ?? false),
+                          ),
+                          Expanded(
+                            child: Text(
+                              '导入该备份中包含的密钥 / 环境变量（默认剥离，仅导入本人备份时勾选）',
+                              style: TextStyle(fontSize: 12, color: t.ink2),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ],
+                  ],
+                ),
+              ),
+              actions: [
+                TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
+                NpCtaButton(
+                  label: '确认导入',
+                  height: 36,
+                  onPressed: () => Navigator.pop(ctx, true),
+                ),
+              ],
+            );
+          },
+        ),
+      );
+      if (confirmed != true || !mounted) return;
+    }
+
+    final err = ctrl.importConfigJson(rawJson, allowImportedSecrets: allowImportedSecrets);
+    showNotice(context, err ?? '配置已安全导入');
+    if (err == null) {
+      setState(() => _syncFieldsFromController(ctrl));
+    }
+  }
+
+  Future<void> _downloadUpdate(AppController ctrl, UpdateCheckResult rel) async {
+    if (_downloading) return;
+    final token = UpdateCancelToken();
+    setState(() {
+      _downloading = true;
+      _dlCancel = token;
+      _dlProgress = const UpdateDownloadProgress(receivedBytes: 0, totalBytes: 0, stage: 'checksums');
+      _dlError = null;
+      _verifiedPkg = null;
+    });
+    final res = await UpdateService.downloadAndVerify(
+      rel,
+      proxyMode: ctrl.dnsProxyMode,
+      proxyHost: ctrl.dnsProxyHost,
+      proxyPort: ctrl.dnsProxyPort,
+      cancelToken: token,
+      onProgress: (p) {
+        if (mounted) setState(() => _dlProgress = p);
+      },
+    );
+    if (!mounted) return;
+    setState(() {
+      _downloading = false;
+      _dlCancel = null;
+      _verifiedPkg = res.package;
+      _dlError = res.error;
+    });
+    if (res.package != null) {
+      showNotice(context, '下载完成且 SHA-256 校验通过，可立即安装');
+    } else if (res.error != null) {
+      showNotice(context, res.error!);
+    }
+  }
+
+  Future<void> _installUpdate(VerifiedUpdatePackage pkg, {bool openFolderOnly = false}) async {
+    if (_installing) return;
+    setState(() => _installing = true);
+    final res = await UpdateService.installVerifiedUpdate(pkg, openFolderOnly: openFolderOnly);
+    if (!mounted) return;
+    setState(() => _installing = false);
+    showNotice(context, res.message);
+  }
+
+  Future<void> _openExternalUrl(String rawUrl) async {
+    final uri = Uri.tryParse(rawUrl);
+    if (uri == null) return;
+    try {
+      if (!await launchUrl(uri, mode: LaunchMode.externalApplication)) {
+        if (mounted) await copyWithToast(context, rawUrl, label: '已复制下载链接');
+      }
+    } catch (_) {
+      if (mounted) await copyWithToast(context, rawUrl, label: '已复制下载链接');
+    }
+  }
+
+  Widget _buildUpdateCard(BuildContext context, NetPulseTokens t, AppController ctrl) {
+    final rel = ctrl.latestUpdate;
+    final hasUpdate = rel?.hasUpdate == true;
+
+    return NpCard(
+      padding: const EdgeInsets.all(20),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Wrap(
+            alignment: WrapAlignment.spaceBetween,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            spacing: 12,
+            runSpacing: 10,
+            children: [
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text('当前版本 $kAppShortVersion', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600, color: t.ink)),
+                      const SizedBox(width: 8),
+                      if (hasUpdate && rel?.latestVersion != null)
+                        NpPill('有新版 v${rel!.latestVersion}', tone: NpTone.ok)
+                      else if (rel != null && rel.error == null)
+                        const NpPill('已是最新', tone: NpTone.accent),
+                    ],
+                  ),
+                  const SizedBox(height: 3),
+                  Text(
+                    '仅从官方 GitHub Releases（HTTPS 白名单）获取，强制比对 SHA256SUMS.txt 后再安装',
+                    style: TextStyle(fontSize: 12, color: t.muted),
+                  ),
+                ],
+              ),
+              NpCtaButton(
+                label: ctrl.checkingUpdate ? '检查中…' : '检查更新',
+                icon: Icons.system_update_alt_rounded,
+                height: 36,
+                onPressed: ctrl.checkingUpdate || _downloading
+                    ? null
+                    : () async {
+                        setState(() {
+                          _dlError = null;
+                          _verifiedPkg = null;
+                        });
+                        final res = await ctrl.checkForUpdates(silent: false);
+                        if (!context.mounted) return;
+                        if (res.error != null) {
+                          showNotice(context, res.error!);
+                        } else if (res.hasUpdate) {
+                          showNotice(context, '发现新版本 v${res.latestVersion}');
+                        } else {
+                          showNotice(context, '当前已是最新版本（$kAppShortVersion）');
+                        }
+                      },
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          SwitchListTile(
+            contentPadding: EdgeInsets.zero,
+            title: Text('启动时自动检查更新', style: TextStyle(fontSize: 13, color: t.ink)),
+            subtitle: Text('开启「纯离线模式」时自动禁用；遵循 DNS/网络代理设置', style: TextStyle(fontSize: 12, color: t.muted)),
+            value: ctrl.autoCheckUpdates,
+            onChanged: ctrl.setAutoCheckUpdates,
+          ),
+          if (rel?.error != null) ...[
+            const SizedBox(height: 8),
+            NpBanner(
+              tone: NpTone.warn,
+              message: rel!.error!,
+              action: NpGhostButton(
+                label: '打开 Releases',
+                height: 30,
+                onPressed: () => unawaited(_openExternalUrl(rel.releaseUrl ?? UpdateService.releasesPageUrl)),
+              ),
+            ),
+          ],
+          if (hasUpdate && rel != null) ...[
+            const SizedBox(height: 10),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                color: t.surface2,
+                borderRadius: BorderRadius.circular(12),
+                border: Border.all(color: t.border),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          'NetPulse v${rel.latestVersion} 更新说明',
+                          style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: t.ink),
+                        ),
+                      ),
+                      if (rel.asset != null)
+                        NpPill(formatBytes(rel.asset!.sizeBytes), mono: true),
+                    ],
+                  ),
+                  if (rel.releaseNotes.isNotEmpty) ...[
+                    const SizedBox(height: 8),
+                    ConstrainedBox(
+                      constraints: const BoxConstraints(maxHeight: 160),
+                      child: SingleChildScrollView(
+                        child: SelectableText(
+                          rel.releaseNotes,
+                          style: TextStyle(fontSize: 12, height: 1.45, color: t.ink2),
+                        ),
+                      ),
+                    ),
+                  ],
+                  const SizedBox(height: 12),
+                  if (_downloading && _dlProgress != null) ...[
+                    LinearProgressIndicator(value: _dlProgress!.fraction),
+                    const SizedBox(height: 6),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        Text(
+                          switch (_dlProgress!.stage) {
+                            'checksums' => '正在获取 SHA256SUMS.txt 校验清单…',
+                            'verifying' => '正在校验安装包 SHA-256 哈希…',
+                            _ =>
+                              '下载中 ${formatBytes(_dlProgress!.receivedBytes)}${_dlProgress!.totalBytes > 0 ? " / ${formatBytes(_dlProgress!.totalBytes)}" : ""}',
+                          },
+                          style: TextStyle(fontSize: 12, color: t.muted),
+                        ),
+                        NpGhostButton(
+                          label: '取消',
+                          height: 28,
+                          onPressed: () => _dlCancel?.cancel(),
+                        ),
+                      ],
+                    ),
+                  ] else if (_verifiedPkg != null) ...[
+                    NpBanner(
+                      tone: NpTone.ok,
+                      title: 'SHA-256 校验通过 · ${_verifiedPkg!.fileName}',
+                      message: 'SHA-256: ${_verifiedPkg!.sha256Hex.substring(0, 24)}…',
+                    ),
+                    const SizedBox(height: 10),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        if (PlatformInfo.isAndroid)
+                          NpCtaButton(
+                            label: _installing ? '调起安装器…' : '立即覆盖安装 APK',
+                            icon: Icons.install_mobile_rounded,
+                            height: 36,
+                            onPressed: _installing ? null : () => unawaited(_installUpdate(_verifiedPkg!)),
+                          )
+                        else if (PlatformInfo.isWindows || PlatformInfo.isMacOS) ...[
+                          NpCtaButton(
+                            label: _installing ? '正在应用更新…' : '立即替换并重启',
+                            icon: Icons.restart_alt_rounded,
+                            height: 36,
+                            onPressed: _installing ? null : () => unawaited(_installUpdate(_verifiedPkg!)),
+                          ),
+                          NpGhostButton(
+                            label: '仅打开更新包目录',
+                            icon: Icons.folder_open_rounded,
+                            height: 36,
+                            onPressed: _installing
+                                ? null
+                                : () => unawaited(_installUpdate(_verifiedPkg!, openFolderOnly: true)),
+                          ),
+                        ],
+                      ],
+                    ),
+                  ] else ...[
+                    if (_dlError != null)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 10),
+                        child: NpBanner(tone: NpTone.err, message: _dlError!),
+                      ),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      children: [
+                        if (rel.asset != null && !PlatformInfo.isIOS)
+                          NpCtaButton(
+                            label: '下载并校验 SHA-256',
+                            icon: Icons.download_rounded,
+                            height: 36,
+                            onPressed: () => unawaited(_downloadUpdate(ctrl, rel)),
+                          ),
+                        NpGhostButton(
+                          label: PlatformInfo.isIOS ? '打开 Release 下载 IPA 自签' : '在浏览器打开 Release',
+                          icon: Icons.open_in_new_rounded,
+                          height: 36,
+                          onPressed: () => unawaited(_openExternalUrl(rel.releaseUrl ?? UpdateService.releasesPageUrl)),
+                        ),
+                      ],
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
   }
 
   @override
@@ -98,16 +476,27 @@ class _SettingsPageState extends State<SettingsPage> {
           children: [
             const NpPageHeader(
               title: '设置',
-              subtitle: '管理外观主题、隐私脱敏、探测参数、ICP 备案 API 与配置备份',
+              subtitle: '管理外观主题、隐私脱敏、应用更新、加密凭据库、探测参数与配置备份',
               trailing: NpPill('v$kAppVersion', mono: true),
               compactOnMobile: true,
             ),
             const SizedBox(height: 24),
 
+            // In-app Updater
+            const NpSectionHeader(
+              title: '应用更新',
+              subtitle: '官方 GitHub Releases 安全检测、SHA-256 强制校验与应用内安装',
+              icon: Icons.system_update_alt_rounded,
+              tone: NpTone.ok,
+            ),
+            const SizedBox(height: 12),
+            _buildUpdateCard(context, t, ctrl),
+            const SizedBox(height: 28),
+
             // Appearance & Privacy
             const NpSectionHeader(
               title: '外观与隐私',
-              subtitle: '主题切换、敏感信息脱敏与纯离线模式',
+              subtitle: '主题切换、敏感信息脱敏、纯离线模式与本地加密凭据库',
               icon: Icons.palette_outlined,
               tone: NpTone.accent,
             ),
@@ -143,16 +532,76 @@ class _SettingsPageState extends State<SettingsPage> {
                   SwitchListTile(
                     contentPadding: EdgeInsets.zero,
                     title: Text('隐私脱敏模式', style: TextStyle(fontSize: 13, color: t.ink)),
-                    subtitle: Text('在界面与导出报告中遮蔽公网 IPv4、IPv6 前缀与 MAC 后段', style: TextStyle(fontSize: 12, color: t.muted)),
+                    subtitle: Text('在界面、路由追踪复制、HAR 与 CSV 导出中遮蔽 IP 与 MAC', style: TextStyle(fontSize: 12, color: t.muted)),
                     value: ctrl.privacyMode,
                     onChanged: ctrl.setPrivacyMode,
                   ),
                   SwitchListTile(
                     contentPadding: EdgeInsets.zero,
                     title: Text('纯离线模式', style: TextStyle(fontSize: 13, color: t.ink)),
-                    subtitle: Text('禁止首页自动发起公网 IP 与 IPv6 外部探针请求', style: TextStyle(fontSize: 12, color: t.muted)),
+                    subtitle: Text('禁止首页公网探针与启动检查更新等自动外部请求', style: TextStyle(fontSize: 12, color: t.muted)),
                     value: ctrl.offlineMode,
                     onChanged: ctrl.setOfflineMode,
+                  ),
+                  Divider(color: t.border),
+                  const SizedBox(height: 10),
+                  ValueListenableBuilder<int>(
+                    valueListenable: CredentialVault.instance.revision,
+                    builder: (context, _, _) {
+                      final unlocked = CredentialVault.instance.isUnlocked;
+                      return Wrap(
+                        alignment: WrapAlignment.spaceBetween,
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        spacing: 12,
+                        runSpacing: 8,
+                        children: [
+                          Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Row(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  Text('本地加密凭据库', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: t.ink)),
+                                  const SizedBox(width: 8),
+                                  NpPill(
+                                    unlocked ? '已解锁 · AES-256-GCM' : '未解锁 · 凭据仅存内存',
+                                    tone: unlocked ? NpTone.ok : NpTone.muted,
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                '用于加密保存终端密码、API/ICP 密钥与完整设备配置快照（未解锁时快照自动脱敏保存）',
+                                style: TextStyle(fontSize: 11.5, color: t.muted),
+                              ),
+                            ],
+                          ),
+                          if (unlocked)
+                            NpGhostButton(
+                              label: '立即锁定',
+                              icon: Icons.lock_outline_rounded,
+                              height: 34,
+                              onPressed: () {
+                                CredentialVault.instance.lock();
+                                setState(() => _syncFieldsFromController(ctrl));
+                                showNotice(context, '凭据库已锁定，内存密文已清除');
+                              },
+                            )
+                          else
+                            NpGhostButton(
+                              label: '创建 / 解锁凭据库',
+                              icon: Icons.lock_open_rounded,
+                              height: 34,
+                              onPressed: () async {
+                                final ok = await showVaultUnlockDialog(context);
+                                if (ok && mounted) {
+                                  setState(() => _syncFieldsFromController(ctrl));
+                                }
+                              },
+                            ),
+                        ],
+                      );
+                    },
                   ),
                 ],
               ),
@@ -200,11 +649,11 @@ class _SettingsPageState extends State<SettingsPage> {
                       label: '保存探测参数',
                       height: 36,
                       onPressed: () {
-                        ctrl.saveNetworkSettings(
+                        final err = ctrl.saveNetworkSettings(
                           v6ProbeUrl: _v6ProbeCtrl.text,
                           scanConcurrency: _concurrency.round(),
                         );
-                        showNotice(context, '已保存探测参数');
+                        showNotice(context, err ?? '已保存探测参数');
                       },
                     ),
                   ),
@@ -227,7 +676,7 @@ class _SettingsPageState extends State<SettingsPage> {
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
                   Text(
-                    '仅支持合法第三方/自建接口，所有凭证仅保存在本机。URL 模板支持 {domain} 与 {key} 占位符；清空保存即可恢复默认公开接口。',
+                    '仅支持合法 http/https 接口。URL 模板支持 {domain} 与 {key} 占位符；API Key 与 Authorization 绝不明文落盘（默认仅存当前会话内存，解锁本地加密凭据库后 AES-256-GCM 加密保存）。',
                     style: TextStyle(fontSize: 12.5, color: t.muted),
                   ),
                   const SizedBox(height: 12),
@@ -265,12 +714,18 @@ class _SettingsPageState extends State<SettingsPage> {
                       label: '保存 ICP 配置',
                       height: 36,
                       onPressed: () {
-                        ctrl.saveIcpConfig(
+                        final err = ctrl.saveIcpConfig(
                           url: _icpUrlCtrl.text,
                           key: _icpKeyCtrl.text,
                           authHeader: _icpAuthCtrl.text,
                         );
-                        showNotice(context, '已保存 ICP 备案接口配置');
+                        showNotice(
+                          context,
+                          err ??
+                              (CredentialVault.instance.isUnlocked
+                                  ? '已加密保存 ICP 备案接口配置'
+                                  : '已保存 ICP 接口地址（凭据仅存本次会话内存）'),
+                        );
                       },
                     ),
                   ),
@@ -282,7 +737,7 @@ class _SettingsPageState extends State<SettingsPage> {
             // Backup & Restore
             const NpSectionHeader(
               title: '配置备份与迁移',
-              subtitle: '导入导出备注、收藏、WOL、分组、监控目标与基础设置',
+              subtitle: '导入导出备注、收藏、WOL、分组、监控目标与基础设置（默认深度脱敏全部密钥）',
               icon: Icons.sync_alt_rounded,
               tone: NpTone.warn,
             ),
@@ -300,7 +755,7 @@ class _SettingsPageState extends State<SettingsPage> {
                         onChanged: (v) => setState(() => _includeSecretsExport = v ?? false),
                       ),
                       Expanded(
-                        child: Text('导出时包含 ICP API 密钥、Authorization 与 API 环境变量（请妥善保管）', style: TextStyle(fontSize: 12, color: t.ink2)),
+                        child: Text('导出时包含完整凭据（ICP 密钥、API Token/密码/Body/Query 与环境变量，切勿分享给他人）', style: TextStyle(fontSize: 12, color: t.ink2)),
                       ),
                     ],
                   ),
@@ -315,7 +770,7 @@ class _SettingsPageState extends State<SettingsPage> {
                         onPressed: () => copyWithToast(
                           context,
                           ctrl.exportConfigJson(includeSecrets: _includeSecretsExport),
-                          label: _includeSecretsExport ? '已复制完整配置 JSON（含密钥）' : '已复制配置 JSON（不含密钥）',
+                          label: _includeSecretsExport ? '已复制完整配置 JSON（含密钥）' : '已复制脱敏配置 JSON（不含密钥）',
                         ),
                       ),
                       NpGhostButton(

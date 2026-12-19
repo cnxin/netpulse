@@ -232,6 +232,16 @@ class _ApiDebugPageState extends State<ApiDebugPage> {
               child: Column(
                 mainAxisSize: MainAxisSize.min,
                 children: [
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: Padding(
+                      padding: const EdgeInsets.only(bottom: 10),
+                      child: Text(
+                        '含 token / key / secret / password 等敏感变量默认仅存当前会话内存；解锁加密凭据库后才会 AES-256-GCM 加密持久化。',
+                        style: TextStyle(fontSize: 11.5, color: NetPulseTokens.of(ctx).muted),
+                      ),
+                    ),
+                  ),
                   for (var i = 0; i < drafts.length; i++) ...[
                     Row(
                       children: [
@@ -428,16 +438,37 @@ class _ApiDebugPageState extends State<ApiDebugPage> {
               ),
             ),
             IconButton(
-              tooltip: '新建请求',
+              tooltip: _sidebarTab == 'history' ? '清空历史记录' : '新建请求',
               visualDensity: VisualDensity.compact,
-              icon: const Icon(Icons.add_rounded, size: 18),
+              icon: Icon(
+                _sidebarTab == 'history' ? Icons.delete_sweep_outlined : Icons.add_rounded,
+                size: 18,
+              ),
               onPressed: () {
-                _newRequest();
-                onChanged?.call();
+                if (_sidebarTab == 'history') {
+                  if (ctrl.apiHistory.isEmpty) {
+                    showNotice(context, '暂无历史记录');
+                    return;
+                  }
+                  ctrl.clearApiHistory();
+                  onChanged?.call();
+                  showNotice(context, '已彻底清空 API 请求历史');
+                } else {
+                  _newRequest();
+                  onChanged?.call();
+                }
               },
             ),
           ],
         ),
+        if (_sidebarTab == 'history')
+          Padding(
+            padding: const EdgeInsets.only(top: 6),
+            child: Text(
+              '历史记录已自动脱敏，不持久化 Token / 密码 / Cookie',
+              style: TextStyle(fontSize: 11, color: t.muted),
+            ),
+          ),
         const SizedBox(height: 8),
         if (items.isEmpty)
           Padding(

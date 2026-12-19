@@ -215,6 +215,8 @@ class ConfigSnapshotMeta {
     required this.rawBytes,
     required this.storedBytes,
     required this.capturedAtIso,
+    this.encrypted = false,
+    this.redacted = false,
   });
 
   final String id;
@@ -230,6 +232,8 @@ class ConfigSnapshotMeta {
   final int rawBytes;
   final int storedBytes;
   final String capturedAtIso;
+  final bool encrypted;
+  final bool redacted;
 
   String get shortHash => sha256Hex.length >= 8 ? sha256Hex.substring(0, 8) : sha256Hex;
   DateTime get capturedAt => DateTime.tryParse(capturedAtIso) ?? DateTime.now();
@@ -255,6 +259,8 @@ class ConfigSnapshotMeta {
         'rawBytes': rawBytes,
         'storedBytes': storedBytes,
         'capturedAt': capturedAtIso,
+        if (encrypted) 'encrypted': true,
+        if (redacted) 'redacted': true,
       };
 
   factory ConfigSnapshotMeta.fromJson(Map<String, dynamic> m) => ConfigSnapshotMeta(
@@ -271,6 +277,8 @@ class ConfigSnapshotMeta {
         rawBytes: (m['rawBytes'] is int) ? m['rawBytes'] as int : int.tryParse('${m['rawBytes']}') ?? 0,
         storedBytes: (m['storedBytes'] is int) ? m['storedBytes'] as int : int.tryParse('${m['storedBytes']}') ?? 0,
         capturedAtIso: m['capturedAt']?.toString() ?? DateTime.now().toIso8601String(),
+        encrypted: m['encrypted'] == true,
+        redacted: m['redacted'] == true,
       );
 }
 

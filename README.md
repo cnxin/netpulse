@@ -2,25 +2,27 @@
   <img src="assets/icon/netpulse_icon.png" width="84" height="84" alt="NetPulse Logo" />
 </p>
 
-<h1 align="center">NetPulse v2.7.0</h1>
+<h1 align="center">NetPulse v2.8.0</h1>
 
 <p align="center">
-  跨平台现代网络诊断、开发与网工运维工具箱，基于 <strong>Flutter</strong> 构建。<br />
+  跨平台现代网络诊断、开发与网工运维工具箱，基于 <strong>Flutter</strong> 构建（<strong>MIT 开源许可</strong>）。<br />
   面向 <strong>Android · Windows · iOS · macOS</strong>，同步支持 <strong>浅色极简</strong> 与 <strong>深色监控</strong> 双主题，内置 <strong>6 大模块 · 38 个实用工具</strong>。<br />
-  轻量在线 Web 版 v1.3.0（纯静态零后端 · 20 工具）：<a href="https://cnxin.github.io/netpulse-web/">cnxin.github.io/netpulse-web</a>
+  轻量在线 Web 版 v1.3.1（纯静态零后端 · 20 工具）：<a href="https://cnxin.github.io/netpulse-web/">cnxin.github.io/netpulse-web</a>
 </p>
 
-## 下载与安装（免登录）
+## 下载与安装（免登录 · 支持应用内校验自更新）
 
-前往 **[最新正式版 (Releases/latest)](https://github.com/cnxin/netpulse/releases/latest)** 下载对应平台安装包，或浏览 **[全部历史版本](https://github.com/cnxin/netpulse/releases)**（每次 `pubspec.yaml` 版本号升级并推送到 `main` 且 CI 全部通过后，会自动打 `v*` 标签并创建独立正式版 Release，旧版本与历史包永久保留，支持随时回退；未变更版本号的提交仅执行 CI 校验，不覆盖发行版）。
+前往 **[最新正式版 (Releases/latest)](https://github.com/cnxin/netpulse/releases/latest)** 下载对应平台安装包，或直接在应用内 **设置 → 应用更新** 一键检测、校验 SHA-256 并升级（`v2.8.0+` 支持）。也可以浏览 **[全部历史版本](https://github.com/cnxin/netpulse/releases)**（每次 `pubspec.yaml` 版本号升级并推送到 `main` 且 CI 全部通过后，会自动打 `v*` 标签、生成 GitHub Artifact Attestation 构建溯源证明并创建独立正式版 Release，旧版本与历史包永久保留）。
 
 | 平台 | 文件名格式 | 获取入口 | 说明 |
 | :--- | :--- | :--- | :--- |
-| **Android** | `NetPulse-v*-android.apk` | [下载最新版](https://github.com/cnxin/netpulse/releases/latest) | 使用固定 RSA-4096 正式签名；`v2.5.0+` 可直接覆盖升级并保留数据（`≤ v2.4.1` 升级需先卸载旧包） |
-| **Windows (x64)** | `NetPulse-v*-windows-x64.zip` | [下载最新版](https://github.com/cnxin/netpulse/releases/latest) | 绿色免安装包，解压后运行 `NetPulse/netpulse.exe` |
-| **macOS (Apple Silicon)** | `NetPulse-v*-macos-arm64.zip` | [下载最新版](https://github.com/cnxin/netpulse/releases/latest) | 解压运行 `netpulse.app`；未签名首次打开若提示无法验证，可执行 `xattr -cr netpulse.app` |
+| **Android** | `NetPulse-v*-android.apk` | [下载最新版](https://github.com/cnxin/netpulse/releases/latest) | 使用固定 RSA-4096 正式签名；`v2.5.0+` 可直接覆盖升级并支持应用内校验安装（`≤ v2.4.1` 升级需先卸载旧包） |
+| **Windows (x64)** | `NetPulse-v*-windows-x64.zip` | [下载最新版](https://github.com/cnxin/netpulse/releases/latest) | 绿色免安装包，解压后运行 `NetPulse/netpulse.exe`；支持应用内 SHA-256 校验后自动替换重启 |
+| **macOS (Apple Silicon)** | `NetPulse-v*-macos-arm64.zip` | [下载最新版](https://github.com/cnxin/netpulse/releases/latest) | 已启用 **Hardened Runtime** 并移除 `get-task-allow`；因无付费 Apple Developer ID 证书故为 Ad-hoc 签名（无公证）。安全起见建议先用下方命令校验源码溯源，或直接从源码自行构建 |
 | **iOS (无签名)** | `NetPulse-v*-ios-unsigned.ipa` | [下载最新版](https://github.com/cnxin/netpulse/releases/latest) | 需使用个人 Apple ID 通过 Sideloadly / AltStore / SideStore / Xcode 签名安装 |
 
+> **二进制溯源校验（推荐）**：每个正式版资产均附带 `SHA256SUMS.txt` 与 GitHub 构建溯源证明，可通过 GitHub CLI 验证二进制确由本仓库公开源码在 GitHub Actions 编译：`gh attestation verify NetPulse-v2.8.0-macos-arm64.zip --repo cnxin/netpulse`。
+>
 > 完整产品设计、四端平台权限矩阵与分批路线图见 [docs/design-plan.md](docs/design-plan.md)。Linux 服务器无界面打流伴侣脚本见 [tools/netpulse-bench.py](tools/netpulse-bench.py)（Python 3.8+）与 [tools/netpulse-bench.mjs](tools/netpulse-bench.mjs)（Node.js 18+）。
 
 ## 界面预览
@@ -73,7 +75,13 @@
 
 > 完整更新日志与 Release 自动提取说明见 [CHANGELOG.md](CHANGELOG.md)；各历史版本安装包与 `SHA256SUMS.txt` 请前往 [Releases 页面](https://github.com/cnxin/netpulse/releases)。
 
-### v2.7.0 — 离线配置体检、编解码配方管道、Socket Mock 与串口 X/Ymodem（当前版本 ✅）
+### v2.8.0 — 全面安全加固、应用内校验自更新与供应链治理（当前版本 ✅）
+- **应用内安全自更新（新）**：设置页支持一键检测官方 GitHub Releases（HTTPS 域名白名单 + 强制 `SHA256SUMS.txt` 校验 + ZIP 路径穿越检查），Android 直接调起系统覆盖安装，Windows / macOS 支持校验后一键替换重启，iOS 提供自签指引。
+- **凭据与导出安全修复**：API 集合/历史与环境变量绝不明文写入 `SharedPreferences`（敏感项仅存当前会话内存或加密凭据库），新增清空历史；Android 禁用系统云备份（`allowBackup="false"` + `dataExtractionRules`）；配置导出深度脱敏 URL/Query/自定义 Header/JSON & Form Body；导入变更 `icpApiUrl` 时自动清空旧 ICP 凭据并弹窗确认。
+- **快照、文件服务、隐私脱敏与体检修复**：配置快照在凭据库解锁时 AES-256-GCM 完整加密、未解锁时自动脱敏保存；临时 HTTP/TFTP 文件服务默认收敛为 `127.0.0.1` 并预警高敏感目录；HAR 导出默认脱敏、路由追踪与各模块 CSV 统一接入 `privacyMode`；修复配置体检 `SEC-002` Cisco 明文与 Type 7 口令漏报（同步至 Web `v1.3.1`）。
+- **macOS 与供应链治理**：macOS 正式版启用 **Hardened Runtime** 并移除 `get-task-allow`（CI 强制门禁校验），Release 资产接入 `attest-build-provenance` 构建溯源证明，双仓补齐 **MIT License** 并将全部第三方 GitHub Actions 锁定为 40 位 Commit SHA。
+
+### v2.7.0 — 离线配置体检、编解码配方管道、Socket Mock 与串口 X/Ymodem
 - **离线配置安全体检 Lint（新）**：17 项纯离线规则扫描华为/华三/思科/锐捷/Juniper 配置（默认 SNMP、弱口令、Telnet/HTTP、VTY ACL/超时、同 VRF 重复 IPv4、MTU 不一致等），支持快照直连、0–100 评分与默认脱敏的 Markdown / HTML 报告。
 - **编解码配方管道（升级 · 11 合一）**：CyberChef 风格 18 算子串联流水线（含 4 MB 防解压炸弹 Gzip）、逐步错误定位、5 套预设与自定义配方持久化。
 - **Socket 调试升级**：新增 TLS（默认校验证书）、可保存/导入导出的报文模板库，以及默认仅绑 `127.0.0.1` 的 TCP/UDP 规则自动应答 Mock 服务端。
@@ -193,9 +201,14 @@ flutter build macos --release
 flutter build ios --release --no-codesign
 ```
 
-## 平台与合规说明
+## 平台、安全与合规说明
 
-- **本地安全与脱敏边界**：终端凭据库默认关闭（仅在主动设置主密码后使用 PBKDF2-100k + AES-256-GCM 加密本地存储）；资产台账、终端会话、配置导出与安全体检报告默认严格脱敏口令与密钥；配置对比 Diff、配置安全体检 Lint 与编解码配方管道均 100% 纯离线本地计算，绝不上传任何设备配置。
-- **macOS 沙盒说明**：由于直接调用系统 `/sbin/ping`、`/usr/sbin/arp`、`/sbin/route`、`/usr/sbin/netstat`、`/usr/sbin/lsof`，`macos/Runner/*.entitlements` 默认关闭了 `com.apple.security.app-sandbox`（适用于直接分发）。
-- **抓包代理边界**：一期为纯 Dart 零证书模式，不解密 TLS/HTTPS 明文流量；开启「允许局域网接入」时请仅在可信 Wi-Fi 网络下使用，使用完毕后及时停止代理。
-- **ICP 备案查询说明**：本应用不内置任何绕过工信部官网验证码的逻辑。默认使用 [UApiPro (uapis.cn)](https://uapis.cn/) 正式 OpenAPI 文档提供的免 Key 公开接口实现一键按域名查询，并在页面内提供工信部官网、站长之家、BeianX、爱站备案一键直达链接；也可在「设置 → ICP 备案查询 API（可选）」中覆盖为自己的合法第三方或自建接口（凭证仅存本机）。
+- **本地安全与脱敏边界**：终端密码、API/ICP 密钥与敏感环境变量默认仅保存在当前会话内存，绝不明文写入 `SharedPreferences`（解锁本地加密凭据库后以 PBKDF2-100k + AES-256-GCM 加密存储）；Android 清单已显式关闭系统自动云备份（`allowBackup="false"` 与 `dataExtractionRules`）。设备配置快照在凭据库解锁时全量加密保存，未解锁时自动脱敏口令与团体字。配置导出、HAR 导出、配置对比 Diff、配置安全体检 Lint 与编解码配方管道默认脱敏且纯离线计算。
+- **主动联网说明（零隐藏遥测）**：本应用不含广告、统计或用户追踪 SDK，所有外联均对应明确功能（开启「纯离线模式」可禁用全部自动外联）：`4.ipw.cn` / `6.ipw.cn` / `ipify.org`（首页公网 IPv4/IPv6 探测）、`ipwho.is` / `freeipapi.com`（IP 归属地）、`uapis.cn`（ICP 备案）、Cloudflare / 阿里 / 腾讯 / Google（DNS 与测速）、`api.github.com`（可选应用更新检查，可在设置中关闭）。
+- **macOS 签名与沙盒说明**：由于直接调用系统 `/sbin/ping`、`/usr/sbin/arp`、`/sbin/route`、`/usr/sbin/netstat`、`/usr/sbin/lsof`，`macos/Runner/Release.entitlements` 关闭了 `app-sandbox`；`v2.8.0+` 正式版已启用 **Hardened Runtime** 并彻底移除 `get-task-allow`（CI 强门禁校验），但因无付费 Apple Developer ID 证书暂无法进行 Apple 官方公证，主力机高安全场景建议先用 `gh attestation verify` 核验源码溯源或本地 `flutter build macos --release` 自行构建。
+- **抓包代理与文件服务边界**：HTTP 抓包代理、Socket Mock 与临时 HTTP/TFTP 文件服务默认均仅监听 `127.0.0.1` 本机回环；仅当你在可信局域网显式切换网卡地址时才对外开放，使用完毕后请及时停止（临时文件服务自带 30 分钟自动关闭）。
+- **ICP 备案查询说明**：本应用不内置任何绕过工信部官网验证码的逻辑。默认使用 [UApiPro (uapis.cn)](https://uapis.cn/) 正式 OpenAPI 文档提供的免 Key 公开接口实现一键按域名查询，并在页面内提供工信部官网、站长之家、BeianX、爱站备案一键直达链接；也可在「设置 → ICP 备案查询 API（可选）」中覆盖为自己的合法第三方或自建接口（凭据绝不明文落盘，且导入配置变更接口地址时自动清空旧凭据）。
+
+## 开源许可
+
+本项目采用 [MIT License](LICENSE) 开源许可。

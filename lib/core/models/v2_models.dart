@@ -1,5 +1,7 @@
 import 'package:flutter/foundation.dart';
 
+import '../utils/secret_redactor.dart';
+
 /// Models for NetPulse v2: API Debugger, Traffic Capture / HAR, and Active Connections.
 
 enum ApiAuthType { none, bearer, apiKey, basic }
@@ -105,19 +107,34 @@ class ApiRequestItem {
     );
   }
 
-  /// Strips sensitive auth credentials and Authorization header values for safe sharing/export.
+  /// Deeply strips all sensitive credentials (auth fields, URL userinfo/query secrets,
+  /// Params secrets, sensitive headers, and JSON/form/text body secrets) for safe
+  /// local persistence and secret-free sharing/export (v2.8.0).
   ApiRequestItem redacted() {
     return copyWith(
+      url: SecretRedactor.redactUrl(url),
+      params: SecretRedactor.redactQueryParams(params),
+      headers: SecretRedactor.redactHeaders(headers),
+      body: SecretRedactor.redactBody(body, bodyType: bodyType),
       authToken: '',
       authPassword: '',
-      headers: headers
-          .map((h) => h.key.toLowerCase() == 'authorization' ||
-                  h.key.toLowerCase().contains('api-key') ||
-                  h.key.toLowerCase() == 'cookie'
-              ? h.copyWith(value: '')
-              : h)
-          .toList(),
+      authUsername: authType == ApiAuthType.basic ? '' : authUsername,
     );
+  }
+
+  /// Returns true if this request currently holds any sensitive field that differs
+  /// from its [redacted] form.
+  bool get containsSensitiveData {
+    if (authToken.isNotEmpty || authPassword.isNotEmpty) return true;
+    final r = redacted();
+    if (r.url != url || r.body != body) return true;
+    for (var i = 0; i < params.length; i++) {
+      if (params[i].value != r.params[i].value) return true;
+    }
+    for (var i = 0; i < headers.length; i++) {
+      if (headers[i].value != r.headers[i].value) return true;
+    }
+    return false;
   }
 
   Map<String, dynamic> toJson() => {

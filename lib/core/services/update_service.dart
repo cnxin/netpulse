@@ -1,0 +1,826 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:crypto/crypto.dart';
+import 'package:flutter/foundation.dart' show kIsWeb, immutable;
+import 'package:flutter/services.dart';
+
+import '../utils/app_info.dart';
+import '../utils/platform_info.dart';
+
+/// Strict HTTPS host allowlist for official GitHub Releases metadata and assets.
+const Set<String> kAllowedUpdateHosts = {
+  'api.github.com',
+  'github.com',
+  'objects.githubusercontent.com',
+  'release-assets.githubusercontent.com',
+  'github-releases.githubusercontent.com',
+};
+
+@immutable
+class UpdateAssetInfo {
+  const UpdateAssetInfo({
+    required this.name,
+    required this.downloadUrl,
+    required this.sizeBytes,
+  });
+
+  final String name;
+  final String downloadUrl;
+  final int sizeBytes;
+}
+
+@immutable
+class UpdateCheckResult {
+  const UpdateCheckResult({
+    required this.currentVersion,
+    this.latestVersion,
+    this.tagName,
+    this.releaseUrl,
+    this.releaseNotes = '',
+    this.publishedAt,
+    this.asset,
+    this.checksumsAsset,
+    this.hasUpdate = false,
+    this.error,
+  });
+
+  final String currentVersion;
+  final String? latestVersion;
+  final String? tagName;
+  final String? releaseUrl;
+  final String releaseNotes;
+  final DateTime? publishedAt;
+  final UpdateAssetInfo? asset;
+  final UpdateAssetInfo? checksumsAsset;
+  final bool hasUpdate;
+  final String? error;
+}
+
+@immutable
+class UpdateDownloadProgress {
+  const UpdateDownloadProgress({
+    required this.receivedBytes,
+    required this.totalBytes,
+    this.stage = 'downloading', // checksums | downloading | verifying
+  });
+
+  final int receivedBytes;
+  final int totalBytes;
+  final String stage;
+
+  double? get fraction => totalBytes > 0 ? (receivedBytes / totalBytes).clamp(0.0, 1.0) : null;
+}
+
+@immutable
+class VerifiedUpdatePackage {
+  const VerifiedUpdatePackage({
+    required this.version,
+    required this.filePath,
+    required this.fileName,
+    required this.sha256Hex,
+    required this.sizeBytes,
+  });
+
+  final String version;
+  final String filePath;
+  final String fileName;
+  final String sha256Hex;
+  final int sizeBytes;
+}
+
+@immutable
+class UpdateInstallResult {
+  const UpdateInstallResult({
+    required this.status, // launched | restarting | opened_folder | permission_required | unsupported | error
+    required this.message,
+  });
+
+  final String status;
+  final String message;
+
+  bool get ok => status == 'launched' || status == 'restarting' || status == 'opened_folder';
+}
+
+class UpdateCancelToken {
+  bool _cancelled = false;
+  bool get isCancelled => _cancelled;
+  void cancel() => _cancelled = true;
+}
+
+/// Secure in-app self-updater backed exclusively by official GitHub Releases
+/// with mandatory HTTPS host allowlisting, SHA-256 verification against `SHA256SUMS.txt`,
+/// ZIP path-traversal validation, and platform-native safe installation (v2.8.0).
+class UpdateService {
+  static const String latestReleaseApiUrl = 'https://api.github.com/repos/cnxin/netpulse/releases/latest';
+  static const String releasesPageUrl = 'https://github.com/cnxin/netpulse/releases/latest';
+  static const MethodChannel _androidChannel = MethodChannel('com.cnxin.netpulse/updater');
+  static const int _maxChecksumsBytes = 128 * 1024;
+  static const int _maxAssetBytes = 250 * 1024 * 1024; // 250 MB safety cap
+
+  static final RegExp _safeAssetNameRe = RegExp(r'^NetPulse-v[0-9A-Za-z._-]+\.(?:apk|zip|ipa)$');
+
+  /// Validates that [rawUrl] uses `https://` and targets an official GitHub Releases host.
+  static bool isAllowedOfficialUrl(String rawUrl) {
+    final uri = Uri.tryParse(rawUrl.trim());
+    if (uri == null) return false;
+    if (uri.scheme.toLowerCase() != 'https') return false;
+    final host = uri.host.toLowerCase();
+    return kAllowedUpdateHosts.contains(host);
+  }
+
+  /// Compares two semantic versions (`v2.8.0+14`, `2.9.0`, etc.).
+  /// Returns negative if [a] < [b], 0 if equal, positive if [a] > [b].
+  static int compareSemVer(String a, String b) {
+    final pa = _parseSemVer(a);
+    final pb = _parseSemVer(b);
+    for (var i = 0; i < 3; i++) {
+      final diff = pa.$1[i].compareTo(pb.$1[i]);
+      if (diff != 0) return diff;
+    }
+    // Stable release > prerelease
+    if (pa.$2.isEmpty && pb.$2.isNotEmpty) return 1;
+    if (pa.$2.isNotEmpty && pb.$2.isEmpty) return -1;
+    return pa.$2.compareTo(pb.$2);
+  }
+
+  static (List<int>, String) _parseSemVer(String raw) {
+    var s = raw.trim();
+    if (s.startsWith('v') || s.startsWith('V')) s = s.substring(1);
+    final plusIdx = s.indexOf('+');
+    if (plusIdx >= 0) s = s.substring(0, plusIdx);
+    var pre = '';
+    final dashIdx = s.indexOf('-');
+    if (dashIdx >= 0) {
+      pre = s.substring(dashIdx + 1);
+      s = s.substring(0, dashIdx);
+    }
+    final parts = s.split('.').map((p) => int.tryParse(p) ?? 0).toList();
+    while (parts.length < 3) {
+      parts.add(0);
+    }
+    return (parts.take(3).toList(), pre);
+  }
+
+  /// Parses `SHA256SUMS.txt` (`<64-hex>  <filename>`) into lowercase filename -> sha256 map.
+  static Map<String, String> parseSha256Sums(String raw) {
+    final out = <String, String>{};
+    final lineRe = RegExp(r'^([0-9a-fA-F]{64})\s+\*?([^\s/\\]+)\s*$');
+    for (final line in raw.split(RegExp(r'\r?\n'))) {
+      final m = lineRe.firstMatch(line.trim());
+      if (m != null) {
+        out[m.group(2)!.toLowerCase()] = m.group(1)!.toLowerCase();
+      }
+    }
+    return out;
+  }
+
+  /// Selects the official asset matching the current OS platform.
+  static UpdateAssetInfo? selectAssetForPlatform(
+    List<UpdateAssetInfo> assets, {
+    String? platformOverride,
+  }) {
+    final plat = platformOverride ??
+        (PlatformInfo.isAndroid
+            ? 'android'
+            : PlatformInfo.isWindows
+                ? 'windows'
+                : PlatformInfo.isMacOS
+                    ? 'macos'
+                    : PlatformInfo.isIOS
+                        ? 'ios'
+                        : 'other');
+    final suffix = switch (plat) {
+      'android' => '-android.apk',
+      'windows' => '-windows-x64.zip',
+      'macos' => '-macos-arm64.zip',
+      'ios' => '-ios-unsigned.ipa',
+      _ => '',
+    };
+    if (suffix.isEmpty) return null;
+    for (final a in assets) {
+      if (a.name.toLowerCase().endsWith(suffix) && _safeAssetNameRe.hasMatch(a.name)) {
+        return a;
+      }
+    }
+    return null;
+  }
+
+  /// Parses a GitHub `/releases/latest` JSON payload into an [UpdateCheckResult].
+  static UpdateCheckResult parseReleaseJson(
+    String rawJson, {
+    String currentVersion = kAppVersion,
+    String? platformOverride,
+  }) {
+    final decoded = jsonDecode(rawJson);
+    if (decoded is! Map<String, dynamic>) {
+      return UpdateCheckResult(
+        currentVersion: currentVersion,
+        error: 'GitHub Releases 返回数据格式异常',
+      );
+    }
+    final tag = decoded['tag_name']?.toString().trim() ?? '';
+    if (tag.isEmpty) {
+      return UpdateCheckResult(
+        currentVersion: currentVersion,
+        error: '未在 Release 响应中找到版本标签',
+      );
+    }
+    final cleanVer = tag.startsWith('v') || tag.startsWith('V') ? tag.substring(1) : tag;
+    final htmlUrl = decoded['html_url']?.toString().trim() ?? releasesPageUrl;
+    final body = decoded['body']?.toString().trim() ?? '';
+    final publishedAt = DateTime.tryParse(decoded['published_at']?.toString() ?? '');
+
+    final assetsRaw = decoded['assets'];
+    final assets = <UpdateAssetInfo>[];
+    UpdateAssetInfo? checksums;
+    if (assetsRaw is List) {
+      for (final item in assetsRaw.whereType<Map<String, dynamic>>()) {
+        final name = item['name']?.toString().trim() ?? '';
+        final url = item['browser_download_url']?.toString().trim() ?? '';
+        final size = (item['size'] as num?)?.toInt() ?? 0;
+        if (name.isEmpty || !isAllowedOfficialUrl(url)) continue;
+        final info = UpdateAssetInfo(name: name, downloadUrl: url, sizeBytes: size);
+        if (name.toUpperCase() == 'SHA256SUMS.TXT') {
+          checksums = info;
+        } else {
+          assets.add(info);
+        }
+      }
+    }
+
+    final matched = selectAssetForPlatform(assets, platformOverride: platformOverride);
+    final hasUpdate = compareSemVer(currentVersion, cleanVer) < 0;
+
+    return UpdateCheckResult(
+      currentVersion: currentVersion,
+      latestVersion: cleanVer,
+      tagName: tag,
+      releaseUrl: isAllowedOfficialUrl(htmlUrl) ? htmlUrl : releasesPageUrl,
+      releaseNotes: body,
+      publishedAt: publishedAt,
+      asset: matched,
+      checksumsAsset: checksums,
+      hasUpdate: hasUpdate,
+    );
+  }
+
+  static HttpClient _buildHttpClient({
+    String proxyMode = 'system',
+    String proxyHost = '127.0.0.1',
+    int proxyPort = 7890,
+  }) {
+    final client = HttpClient()
+      ..connectionTimeout = const Duration(seconds: 15)
+      ..userAgent = kAppUserAgent;
+    if (proxyMode == 'direct') {
+      client.findProxy = (_) => 'DIRECT';
+    } else if (proxyMode == 'http' && proxyHost.trim().isNotEmpty && proxyPort > 0) {
+      final h = proxyHost.trim();
+      client.findProxy = (_) => 'PROXY $h:$proxyPort';
+    } else {
+      client.findProxy = HttpClient.findProxyFromEnvironment;
+    }
+    return client;
+  }
+
+  /// Performs a manual-redirect HTTPS GET while re-checking [isAllowedOfficialUrl] on every hop.
+  static Future<HttpClientResponse> _getAllowlisted(
+    HttpClient client,
+    String initialUrl, {
+    Map<String, String> headers = const {},
+    int maxRedirects = 5,
+  }) async {
+    var currentUrl = initialUrl;
+    for (var hop = 0; hop <= maxRedirects; hop++) {
+      if (!isAllowedOfficialUrl(currentUrl)) {
+        throw StateError('拦截到非官方更新域名：$currentUrl');
+      }
+      final uri = Uri.parse(currentUrl);
+      final req = await client.getUrl(uri);
+      req.followRedirects = false;
+      headers.forEach((k, v) => req.headers.set(k, v));
+      final res = await req.close();
+      if (res.statusCode == 301 ||
+          res.statusCode == 302 ||
+          res.statusCode == 303 ||
+          res.statusCode == 307 ||
+          res.statusCode == 308) {
+        final loc = res.headers.value(HttpHeaders.locationHeader);
+        await res.drain<void>();
+        if (loc == null || loc.trim().isEmpty) {
+          throw StateError('更新服务器返回空重定向地址');
+        }
+        currentUrl = uri.resolve(loc.trim()).toString();
+        continue;
+      }
+      return res;
+    }
+    throw StateError('更新下载重定向次数过多');
+  }
+
+  /// Checks GitHub Releases for the latest stable version.
+  static Future<UpdateCheckResult> checkLatest({
+    String currentVersion = kAppVersion,
+    String proxyMode = 'system',
+    String proxyHost = '127.0.0.1',
+    int proxyPort = 7890,
+    String apiUrl = latestReleaseApiUrl,
+  }) async {
+    if (kIsWeb) {
+      return UpdateCheckResult(
+        currentVersion: currentVersion,
+        error: '网页版刷新页面即可获取最新版本',
+      );
+    }
+    final client = _buildHttpClient(
+      proxyMode: proxyMode,
+      proxyHost: proxyHost,
+      proxyPort: proxyPort,
+    );
+    try {
+      final res = await _getAllowlisted(
+        client,
+        apiUrl,
+        headers: const {
+          'Accept': 'application/vnd.github+json',
+          'X-GitHub-Api-Version': '2022-11-28',
+        },
+      ).timeout(const Duration(seconds: 20));
+      final body = await res.transform(utf8.decoder).join();
+      if (res.statusCode == 403 || res.statusCode == 429) {
+        return UpdateCheckResult(
+          currentVersion: currentVersion,
+          releaseUrl: releasesPageUrl,
+          error: 'GitHub API 触发频率限制（HTTP ${res.statusCode}），请稍后重试或配置代理',
+        );
+      }
+      if (res.statusCode != 200) {
+        return UpdateCheckResult(
+          currentVersion: currentVersion,
+          releaseUrl: releasesPageUrl,
+          error: '检查更新失败（HTTP ${res.statusCode}）',
+        );
+      }
+      return parseReleaseJson(body, currentVersion: currentVersion);
+    } catch (e) {
+      return UpdateCheckResult(
+        currentVersion: currentVersion,
+        releaseUrl: releasesPageUrl,
+        error: '无法连接 GitHub 检查更新：$e',
+      );
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  /// Resolves the platform-safe staging directory for downloaded updates.
+  static Future<Directory> resolveUpdateCacheDir() async {
+    if (PlatformInfo.isAndroid) {
+      try {
+        final nativeDir = await _androidChannel.invokeMethod<String>('getUpdateCacheDir');
+        if (nativeDir != null && nativeDir.trim().isNotEmpty) {
+          final d = Directory(nativeDir.trim());
+          await d.create(recursive: true);
+          return d;
+        }
+      } catch (_) {}
+    }
+    final d = Directory('${Directory.systemTemp.path}${Platform.pathSeparator}netpulse_updates');
+    await d.create(recursive: true);
+    return d;
+  }
+
+  /// Downloads [release]'s platform asset and verifies its SHA-256 against `SHA256SUMS.txt`.
+  /// Deletes any partial or mismatched file immediately.
+  static Future<({VerifiedUpdatePackage? package, String? error})> downloadAndVerify(
+    UpdateCheckResult release, {
+    String proxyMode = 'system',
+    String proxyHost = '127.0.0.1',
+    int proxyPort = 7890,
+    void Function(UpdateDownloadProgress progress)? onProgress,
+    UpdateCancelToken? cancelToken,
+  }) async {
+    final asset = release.asset;
+    final checksumsAsset = release.checksumsAsset;
+    if (asset == null) {
+      return (package: null, error: '当前平台未匹配到可下载的安装包');
+    }
+    if (!_safeAssetNameRe.hasMatch(asset.name)) {
+      return (package: null, error: '安装包文件名不符合安全格式规范：${asset.name}');
+    }
+    if (checksumsAsset == null) {
+      return (package: null, error: '该 Release 缺少 SHA256SUMS.txt 校验文件，为保障安全已拒绝自动下载');
+    }
+    if (asset.sizeBytes > _maxAssetBytes) {
+      return (package: null, error: '安装包体积超过安全上限（250 MB）');
+    }
+
+    final client = _buildHttpClient(
+      proxyMode: proxyMode,
+      proxyHost: proxyHost,
+      proxyPort: proxyPort,
+    );
+    File? targetFile;
+    try {
+      // 1. Download SHA256SUMS.txt first
+      onProgress?.call(const UpdateDownloadProgress(
+        receivedBytes: 0,
+        totalBytes: 0,
+        stage: 'checksums',
+      ));
+      final sumRes = await _getAllowlisted(client, checksumsAsset.downloadUrl)
+          .timeout(const Duration(seconds: 20));
+      if (sumRes.statusCode != 200) {
+        return (package: null, error: '下载 SHA256SUMS.txt 失败（HTTP ${sumRes.statusCode}）');
+      }
+      final sumBuilder = BytesBuilder(copy: false);
+      await for (final chunk in sumRes) {
+        if (cancelToken?.isCancelled ?? false) {
+          return (package: null, error: '已取消下载');
+        }
+        if (sumBuilder.length + chunk.length > _maxChecksumsBytes) {
+          return (package: null, error: 'SHA256SUMS.txt 体积异常，已中止');
+        }
+        sumBuilder.add(chunk);
+      }
+      final sums = parseSha256Sums(utf8.decode(sumBuilder.toBytes(), allowMalformed: true));
+      final expectedSha = sums[asset.name.toLowerCase()];
+      if (expectedSha == null) {
+        return (package: null, error: 'SHA256SUMS.txt 中未包含 ${asset.name} 的校验值，已拒绝下载');
+      }
+
+      // 2. Stream asset to safe directory while computing incremental SHA-256
+      final cacheDir = await resolveUpdateCacheDir();
+      targetFile = File('${cacheDir.path}${Platform.pathSeparator}${asset.name}');
+      if (await targetFile.exists()) {
+        await targetFile.delete();
+      }
+
+      final res = await _getAllowlisted(client, asset.downloadUrl)
+          .timeout(const Duration(seconds: 30));
+      if (res.statusCode != 200) {
+        return (package: null, error: '下载安装包失败（HTTP ${res.statusCode}）');
+      }
+      final total = res.contentLength > 0 ? res.contentLength : asset.sizeBytes;
+      if (total > _maxAssetBytes) {
+        await res.drain<void>();
+        return (package: null, error: '安装包响应体积超过安全上限（250 MB）');
+      }
+
+      Digest? digest;
+      final digestSink = _SingleDigestSink((d) => digest = d);
+      final hashInput = sha256.startChunkedConversion(digestSink);
+      final sink = targetFile.openWrite();
+      var received = 0;
+
+      try {
+        await for (final chunk in res) {
+          if (cancelToken?.isCancelled ?? false) {
+            await sink.close();
+            if (await targetFile.exists()) await targetFile.delete();
+            return (package: null, error: '已取消下载');
+          }
+          received += chunk.length;
+          if (received > _maxAssetBytes) {
+            await sink.close();
+            if (await targetFile.exists()) await targetFile.delete();
+            return (package: null, error: '下载体积超过 250 MB 上限，已中止');
+          }
+          sink.add(chunk);
+          hashInput.add(chunk);
+          onProgress?.call(UpdateDownloadProgress(
+            receivedBytes: received,
+            totalBytes: total,
+            stage: 'downloading',
+          ));
+        }
+        await sink.flush();
+        await sink.close();
+        hashInput.close();
+      } catch (e) {
+        await sink.close();
+        if (await targetFile.exists()) await targetFile.delete();
+        rethrow;
+      }
+
+      // 3. Enforce strict SHA-256 integrity match
+      onProgress?.call(UpdateDownloadProgress(
+        receivedBytes: received,
+        totalBytes: total,
+        stage: 'verifying',
+      ));
+      final actualSha = digest?.toString().toLowerCase() ?? '';
+      if (actualSha != expectedSha) {
+        if (await targetFile.exists()) await targetFile.delete();
+        return (
+          package: null,
+          error: 'SHA-256 校验失败，已自动删除安装包！（期望 ${expectedSha.substring(0, 12)}…，实际 ${actualSha.isEmpty ? '空' : '${actualSha.substring(0, 12)}…'}）',
+        );
+      }
+
+      // 4. For desktop ZIP archives, validate zero Zip-Slip paths before returning
+      if (asset.name.toLowerCase().endsWith('.zip')) {
+        final zipErr = await validateZipArchiveSafety(targetFile);
+        if (zipErr != null) {
+          if (await targetFile.exists()) await targetFile.delete();
+          return (package: null, error: zipErr);
+        }
+      }
+
+      return (
+        package: VerifiedUpdatePackage(
+          version: release.latestVersion ?? '',
+          filePath: targetFile.path,
+          fileName: asset.name,
+          sha256Hex: actualSha,
+          sizeBytes: received,
+        ),
+        error: null,
+      );
+    } catch (e) {
+      if (targetFile != null && await targetFile.exists()) {
+        try {
+          await targetFile.delete();
+        } catch (_) {}
+      }
+      return (package: null, error: '下载或校验失败：$e');
+    } finally {
+      client.close(force: true);
+    }
+  }
+
+  /// Inspects a ZIP archive's Central Directory in pure Dart to reject any entry
+  /// containing `..`, leading `/` or `\`, drive letters, or NUL bytes (Zip-Slip guard).
+  static Future<String?> validateZipArchiveSafety(File zipFile) async {
+    final bytes = await zipFile.readAsBytes();
+    return validateZipBytesSafety(bytes);
+  }
+
+  /// Pure-Dart Zip-Slip validator over raw ZIP bytes. Returns `null` when safe.
+  static String? validateZipBytesSafety(Uint8List bytes) {
+    if (bytes.length < 22) return '压缩包结构不完整';
+    // Find End of Central Directory record (PK\x05\x06) searching from end (max 64KB comment)
+    final minStart = (bytes.length - 65557).clamp(0, bytes.length - 22);
+    var eocdOffset = -1;
+    for (var i = bytes.length - 22; i >= minStart; i--) {
+      if (bytes[i] == 0x50 &&
+          bytes[i + 1] == 0x4B &&
+          bytes[i + 2] == 0x05 &&
+          bytes[i + 3] == 0x06) {
+        eocdOffset = i;
+        break;
+      }
+    }
+    if (eocdOffset < 0) return '无效的 ZIP 压缩包（未找到中央目录）';
+
+    final bd = ByteData.sublistView(bytes);
+    final totalEntries = bd.getUint16(eocdOffset + 10, Endian.little);
+    final cdOffset = bd.getUint32(eocdOffset + 16, Endian.little);
+    if (cdOffset >= bytes.length) return '压缩包中央目录偏移越界';
+
+    var cursor = cdOffset;
+    for (var i = 0; i < totalEntries; i++) {
+      if (cursor + 46 > bytes.length) return '压缩包中央目录截断';
+      if (bytes[cursor] != 0x50 ||
+          bytes[cursor + 1] != 0x4B ||
+          bytes[cursor + 2] != 0x01 ||
+          bytes[cursor + 3] != 0x02) {
+        return '压缩包中央目录签名异常';
+      }
+      final nameLen = bd.getUint16(cursor + 28, Endian.little);
+      final extraLen = bd.getUint16(cursor + 30, Endian.little);
+      final commentLen = bd.getUint16(cursor + 32, Endian.little);
+      final nameStart = cursor + 46;
+      final nameEnd = nameStart + nameLen;
+      if (nameEnd > bytes.length) return '压缩包文件名越界';
+
+      final entryName = utf8.decode(bytes.sublist(nameStart, nameEnd), allowMalformed: true);
+      if (entryName.contains('\x00') ||
+          entryName.startsWith('/') ||
+          entryName.startsWith('\\') ||
+          RegExp(r'^[a-zA-Z]:').hasMatch(entryName)) {
+        return '检测到不安全的压缩包绝对路径：$entryName';
+      }
+      final segs = entryName.split(RegExp(r'[/\\]'));
+      if (segs.any((s) => s == '..')) {
+        return '检测到压缩包路径穿越条目：$entryName';
+      }
+      cursor = nameEnd + extraLen + commentLen;
+    }
+    return null;
+  }
+
+  /// Launches the platform-appropriate installer for a SHA-256-verified package.
+  ///
+  /// When [openFolderOnly] is true on desktop, reveals the verified archive in Finder / Explorer
+  /// without replacing the running binary.
+  static Future<UpdateInstallResult> installVerifiedUpdate(
+    VerifiedUpdatePackage pkg, {
+    bool openFolderOnly = false,
+  }) async {
+    final file = File(pkg.filePath);
+    if (!await file.exists()) {
+      return const UpdateInstallResult(status: 'error', message: '已校验的安装包文件不存在，请重新下载');
+    }
+
+    if (PlatformInfo.isAndroid) {
+      try {
+        final raw = await _androidChannel.invokeMapMethod<String, dynamic>(
+          'installApk',
+          {'path': pkg.filePath},
+        );
+        final status = raw?['status']?.toString() ?? 'error';
+        final msg = raw?['message']?.toString() ?? '无法调起系统安装器';
+        return UpdateInstallResult(status: status, message: msg);
+      } catch (e) {
+        return UpdateInstallResult(status: 'error', message: '调起 Android 安装器失败：$e');
+      }
+    }
+
+    if (PlatformInfo.isMacOS) {
+      if (openFolderOnly) {
+        await Process.start('/usr/bin/open', ['-R', pkg.filePath], mode: ProcessStartMode.detached);
+        return const UpdateInstallResult(status: 'opened_folder', message: '已在访达中定位校验通过的安装包');
+      }
+      return _installMacOsZip(pkg);
+    }
+
+    if (PlatformInfo.isWindows) {
+      if (openFolderOnly) {
+        await Process.start('explorer.exe', ['/select,${pkg.filePath}'], mode: ProcessStartMode.detached);
+        return const UpdateInstallResult(status: 'opened_folder', message: '已在资源管理器中定位校验通过的更新包');
+      }
+      return _installWindowsZip(pkg);
+    }
+
+    return const UpdateInstallResult(
+      status: 'unsupported',
+      message: '当前平台受沙盒限制，不支持应用内自动覆盖安装，请使用上方链接手动签名或解压安装。',
+    );
+  }
+
+  static Future<bool> _isDirectoryWritable(Directory dir) async {
+    try {
+      final probe = File('${dir.path}${Platform.pathSeparator}.np_write_probe_${DateTime.now().microsecondsSinceEpoch}');
+      await probe.writeAsString('ok');
+      await probe.delete();
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Future<UpdateInstallResult> _installMacOsZip(VerifiedUpdatePackage pkg) async {
+    final stageDir = Directory(
+      '${Directory.systemTemp.path}/netpulse_updates/stage_${pkg.version}_${DateTime.now().millisecondsSinceEpoch}',
+    );
+    await stageDir.create(recursive: true);
+
+    final unpack = await Process.run('/usr/bin/ditto', ['-x', '-k', pkg.filePath, stageDir.path]);
+    if (unpack.exitCode != 0) {
+      return UpdateInstallResult(status: 'error', message: '解压 macOS 更新包失败：${unpack.stderr}');
+    }
+    final stagedApp = Directory('${stageDir.path}/netpulse.app');
+    if (!await stagedApp.exists()) {
+      return const UpdateInstallResult(status: 'error', message: '更新包中未找到 netpulse.app');
+    }
+
+    // Detect if currently running from a writable `.app` bundle
+    final exePath = Platform.resolvedExecutable;
+    final appMarker = '.app/Contents/MacOS/';
+    final idx = exePath.indexOf(appMarker);
+    if (idx <= 0) {
+      await Process.start('/usr/bin/open', ['-R', stagedApp.path], mode: ProcessStartMode.detached);
+      return const UpdateInstallResult(
+        status: 'opened_folder',
+        message: '已解压新版 netpulse.app（当前非标准 .app 启动路径），已在访达中打开，请手动替换。',
+      );
+    }
+
+    final currentAppPath = '${exePath.substring(0, idx)}.app';
+    final parentDir = Directory(currentAppPath).parent;
+    if (!await _isDirectoryWritable(parentDir)) {
+      await Process.start('/usr/bin/open', ['-R', stagedApp.path], mode: ProcessStartMode.detached);
+      return const UpdateInstallResult(
+        status: 'opened_folder',
+        message: '当前应用目录无写入权限，已在访达中打开已校验的新版 netpulse.app，请手动拖入「应用程序」。',
+      );
+    }
+
+    final scriptFile = File('${stageDir.path}/apply_update.sh');
+    final curPid = pid;
+    String shQuote(String s) => "'${s.replaceAll("'", "'\\''")}'";
+    final script = '''#!/bin/sh
+set -e
+CUR_PID=$curPid
+TARGET=${shQuote(currentAppPath)}
+STAGED=${shQuote(stagedApp.path)}
+BACKUP="${currentAppPath.replaceAll('"', '\\"')}.bak.\$\$"
+STAGE_ROOT=${shQuote(stageDir.path)}
+ZIP_FILE=${shQuote(pkg.filePath)}
+
+i=0
+while kill -0 "\$CUR_PID" 2>/dev/null && [ "\$i" -lt 60 ]; do
+  sleep 0.5
+  i=\$((i + 1))
+done
+
+mv "\$TARGET" "\$BACKUP"
+if mv "\$STAGED" "\$TARGET"; then
+  rm -rf "\$BACKUP"
+  /usr/bin/open -n "\$TARGET" || true
+else
+  mv "\$BACKUP" "\$TARGET" || true
+  exit 1
+fi
+rm -rf "\$STAGE_ROOT" "\$ZIP_FILE" || true
+''';
+    await scriptFile.writeAsString(script);
+    await Process.run('/bin/chmod', ['700', scriptFile.path]);
+    await Process.start('/bin/sh', [scriptFile.path], mode: ProcessStartMode.detached);
+    Timer(const Duration(milliseconds: 350), () => exit(0));
+    return const UpdateInstallResult(
+      status: 'restarting',
+      message: '已校验 SHA-256，正在替换应用并自动重启…',
+    );
+  }
+
+  static Future<UpdateInstallResult> _installWindowsZip(VerifiedUpdatePackage pkg) async {
+    final stageDir = Directory(
+      '${Directory.systemTemp.path}\\netpulse_updates\\stage_${pkg.version}_${DateTime.now().millisecondsSinceEpoch}',
+    );
+    await stageDir.create(recursive: true);
+
+    String psQuote(String s) => "'${s.replaceAll("'", "''")}'";
+    final expand = await Process.run('powershell', [
+      '-NoProfile',
+      '-NonInteractive',
+      '-Command',
+      'Expand-Archive -LiteralPath ${psQuote(pkg.filePath)} -DestinationPath ${psQuote(stageDir.path)} -Force',
+    ]);
+    if (expand.exitCode != 0) {
+      return UpdateInstallResult(status: 'error', message: '解压 Windows 更新包失败：${expand.stderr}');
+    }
+
+    var payloadDir = Directory('${stageDir.path}\\NetPulse');
+    if (!await File('${payloadDir.path}\\netpulse.exe').exists()) {
+      payloadDir = stageDir;
+    }
+    if (!await File('${payloadDir.path}\\netpulse.exe').exists()) {
+      return const UpdateInstallResult(status: 'error', message: '更新包中未找到 netpulse.exe');
+    }
+
+    final currentDir = File(Platform.resolvedExecutable).parent;
+    final hasCurrentExe = await File('${currentDir.path}\\netpulse.exe').exists();
+    if (!hasCurrentExe || !await _isDirectoryWritable(currentDir)) {
+      await Process.start('explorer.exe', [payloadDir.path], mode: ProcessStartMode.detached);
+      return const UpdateInstallResult(
+        status: 'opened_folder',
+        message: '当前安装目录无写入权限，已在资源管理器中打开已校验的新版目录，请退出后覆盖。',
+      );
+    }
+
+    final scriptFile = File('${stageDir.path}\\apply_update.ps1');
+    final curPid = pid;
+    final script = '''\$ErrorActionPreference = 'Stop'
+\$curPid = $curPid
+\$payload = ${psQuote(payloadDir.path)}
+\$target = ${psQuote(currentDir.path)}
+\$stageRoot = ${psQuote(stageDir.path)}
+\$zipFile = ${psQuote(pkg.filePath)}
+
+try { Wait-Process -Id \$curPid -Timeout 30 -ErrorAction SilentlyContinue } catch {}
+Start-Sleep -Milliseconds 400
+Copy-Item -Path (Join-Path \$payload '*') -Destination \$target -Recurse -Force
+Start-Process -FilePath (Join-Path \$target 'netpulse.exe')
+Start-Sleep -Milliseconds 500
+Remove-Item -LiteralPath \$stageRoot -Recurse -Force -ErrorAction SilentlyContinue
+Remove-Item -LiteralPath \$zipFile -Force -ErrorAction SilentlyContinue
+''';
+    await scriptFile.writeAsString(script, encoding: utf8);
+    await Process.start(
+      'powershell',
+      ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', scriptFile.path],
+      mode: ProcessStartMode.detached,
+    );
+    Timer(const Duration(milliseconds: 350), () => exit(0));
+    return const UpdateInstallResult(
+      status: 'restarting',
+      message: '已校验 SHA-256，正在更新文件并自动重启 NetPulse…',
+    );
+  }
+}
+
+class _SingleDigestSink implements Sink<Digest> {
+  _SingleDigestSink(this._onValue);
+  final void Function(Digest) _onValue;
+
+  @override
+  void add(Digest data) => _onValue(data);
+
+  @override
+  void close() {}
+}

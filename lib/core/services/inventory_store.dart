@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io' show gzip;
+import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart' show kIsWeb;
@@ -8,6 +9,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../models/inventory_models.dart';
 import '../models/network_models.dart';
 import '../models/terminal_models.dart';
+import '../utils/secret_redactor.dart';
+import 'credential_vault.dart';
 
 /// Persistence for v2.6.0 Device Assets (secret-free).
 class DeviceAssetStore {
@@ -146,16 +149,34 @@ class ConfigSnapshotStore {
     await prefs.setString(_indexKey, jsonEncode(index.map((m) => m.toJson()).toList()));
   }
 
-  static String _encodeBody(List<int> utf8Bytes) {
-    if (kIsWeb) {
-      return 'raw:${base64Encode(utf8Bytes)}';
+  static String _encodeBody(List<int> utf8Bytes, {required bool encrypt}) {
+    final payloadBytes = kIsWeb
+        ? Uint8List.fromList(utf8Bytes)
+        : Uint8List.fromList(gzip.encode(utf8Bytes));
+    if (encrypt && CredentialVault.instance.isUnlocked) {
+      final env = CredentialVault.instance.encryptBytes(payloadBytes);
+      return kIsWeb ? 'encraw:$env' : 'encgz:$env';
     }
-    final compressed = gzip.encode(utf8Bytes);
-    return 'gz:${base64Encode(compressed)}';
+    if (kIsWeb) {
+      return 'raw:${base64Encode(payloadBytes)}';
+    }
+    return 'gz:${base64Encode(payloadBytes)}';
   }
 
   static String? _decodeBody(String encoded) {
     try {
+      if (encoded.startsWith('encgz:')) {
+        if (kIsWeb) return null;
+        final decrypted = CredentialVault.instance.decryptBytes(encoded.substring(6));
+        if (decrypted == null) return null;
+        final raw = gzip.decode(decrypted);
+        return utf8.decode(raw, allowMalformed: true);
+      }
+      if (encoded.startsWith('encraw:')) {
+        final decrypted = CredentialVault.instance.decryptBytes(encoded.substring(7));
+        if (decrypted == null) return null;
+        return utf8.decode(decrypted, allowMalformed: true);
+      }
       if (encoded.startsWith('gz:')) {
         if (kIsWeb) return null;
         final raw = gzip.decode(base64Decode(encoded.substring(3)));
@@ -167,6 +188,18 @@ class ConfigSnapshotStore {
       return encoded;
     } catch (_) {
       return null;
+    }
+  }
+
+  /// Returns true if the stored body for [id] is encrypted with [CredentialVault].
+  static Future<bool> isEncryptedSnapshot(String id) async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final encoded = prefs.getString('$_bodyPrefix$id');
+      if (encoded == null) return false;
+      return encoded.startsWith('encgz:') || encoded.startsWith('encraw:');
+    } catch (_) {
+      return false;
     }
   }
 
@@ -193,7 +226,14 @@ class ConfigSnapshotStore {
       );
     }
 
-    final rawBytes = utf8.encode(normalized);
+    // Security policy (v2.8.0):
+    // - When CredentialVault is unlocked -> store full original config AES-256-GCM encrypted.
+    // - When CredentialVault is locked -> automatically redact secrets before plaintext storage.
+    final useEncryption = CredentialVault.instance.isUnlocked;
+    final storedText = useEncryption ? normalized : SecretRedactor.redactConfigContent(normalized);
+    final wasRedacted = !useEncryption;
+
+    final rawBytes = utf8.encode(storedText);
     if (rawBytes.length > maxRawBytes) {
       final kb = (rawBytes.length / 1024).toStringAsFixed(1);
       return SnapshotSaveResult(
@@ -213,9 +253,11 @@ class ConfigSnapshotStore {
     final prefs = await SharedPreferences.getInstance();
     final index = List<ConfigSnapshotMeta>.from(await loadIndex());
 
-    // Deduplicate against the latest snapshot for the same device.
+    // Deduplicate against the latest snapshot for the same device (with same protection mode).
     final latestForDevice = index.where((m) => m.deviceKey == key).firstOrNull;
-    if (latestForDevice != null && latestForDevice.sha256Hex == hash) {
+    if (latestForDevice != null &&
+        latestForDevice.sha256Hex == hash &&
+        latestForDevice.encrypted == useEncryption) {
       return SnapshotSaveResult(
         saved: false,
         deduplicated: true,
@@ -223,10 +265,10 @@ class ConfigSnapshotStore {
       );
     }
 
-    final encoded = _encodeBody(rawBytes);
+    final encoded = _encodeBody(rawBytes, encrypt: useEncryption);
     final ts = capturedAt ?? DateTime.now();
     final id = 'snap_${ts.microsecondsSinceEpoch}_${hash.substring(0, 6)}';
-    final lineCount = '\n'.allMatches(normalized).length + 1;
+    final lineCount = '\n'.allMatches(storedText).length + 1;
     final meta = ConfigSnapshotMeta(
       id: id,
       deviceKey: key,
@@ -241,6 +283,8 @@ class ConfigSnapshotStore {
       rawBytes: rawBytes.length,
       storedBytes: encoded.length,
       capturedAtIso: ts.toIso8601String(),
+      encrypted: useEncryption,
+      redacted: wasRedacted,
     );
 
     await prefs.setString('$_bodyPrefix$id', encoded);

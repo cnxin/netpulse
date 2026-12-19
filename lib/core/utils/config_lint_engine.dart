@@ -1,5 +1,7 @@
 import 'package:flutter/foundation.dart';
 
+import 'secret_redactor.dart';
+
 /// Pure-Dart offline network configuration security & hygiene lint engine (v2.7.0).
 ///
 /// Covers Huawei VRP, H3C Comware, Cisco IOS/IOS-XE, Ruijie RGOS, and basic Juniper Junos.
@@ -197,32 +199,67 @@ class ConfigLintEngine {
   }
 
   /// Redacts likely credentials, hashes, and SNMP community strings for safe report sharing.
-  static String redactEvidence(String line) {
-    var out = line.trim();
-    out = out.replaceAllMapped(
-      RegExp(
-        r'\b(password|passphrase|secret|pre-shared-key|key|cipher|hash)\s+(?:(simple|cipher|irreversible-cipher|hash|md5|sha256|0|5|7|8|9)\s+)?(\S+)',
-        caseSensitive: false,
-      ),
-      (m) {
-        final kw = m.group(1)!;
-        final mode = m.group(2);
-        final val = m.group(3)!;
-        if (val.toLowerCase() == 'encryption' || val.toLowerCase() == 'type' || val.toLowerCase() == 'control') {
-          return m.group(0)!;
-        }
-        return mode != null ? '$kw $mode <REDACTED>' : '$kw <REDACTED>';
-      },
-    );
-    out = out.replaceAllMapped(
-      RegExp(r'\b(snmp-agent\s+community\s+(?:read|write)\s+(?:(?:cipher|simple)\s+)?)(\S+)', caseSensitive: false),
-      (m) => '${m.group(1)}<REDACTED>',
-    );
-    out = out.replaceAllMapped(
-      RegExp(r'\b(snmp-server\s+community\s+)(\S+)', caseSensitive: false),
-      (m) => '${m.group(1)}<REDACTED>',
-    );
-    return out;
+  static String redactEvidence(String line) => SecretRedactor.redactConfigLine(line.trim());
+
+  static final RegExp _safePasswordTokenRe = RegExp(
+    r'^(?:cipher|irreversible-cipher|hash|md5|sha256|4|5|8|9|encryption|policy|aging|expire|control|level|min-length|type|lifetime|history)$',
+    caseSensitive: false,
+  );
+
+  /// Detects plaintext or weak reversible passwords across Huawei VRP, H3C Comware,
+  /// Cisco IOS/IOS-XE/NX-OS, Ruijie RGOS, and Juniper Junos (v2.8.0).
+  static bool hasWeakOrPlaintextPassword(String t) {
+    // 1. VRP / Comware explicit `simple` plaintext
+    if (RegExp(
+      r'\b(?:password|super\s+password(?:\s+level\s+\d+)?|set\s+authentication\s+password|pre-shared-key|authentication-mode|key)\s+simple\s+\S+',
+      caseSensitive: false,
+    ).hasMatch(t)) {
+      return true;
+    }
+    if (RegExp(r'\bsnmp-agent\s+community\s+(?:read|write)\s+simple\s+\S+', caseSensitive: false).hasMatch(t)) {
+      return true;
+    }
+    // 2. Explicit Type 0 (plaintext) or Type 7 (weak reversible Vigenere)
+    if (RegExp(r'\b(?:password|key-string|key)\s+(?:0|7)\s+\S+', caseSensitive: false).hasMatch(t)) {
+      return true;
+    }
+    // 3. Cisco `enable password` (always weak/plaintext even without 0/7)
+    if (RegExp(r'^enable\s+password\s+(?:level\s+\d+\s+)?\S+', caseSensitive: false).hasMatch(t)) {
+      return true;
+    }
+    // 4. `secret 0 <val>` or `secret <plaintext>` (without Cisco type 4/5/8/9 hash prefix or modular crypt $n$)
+    if (RegExp(r'\bsecret\s+0\s+\S+', caseSensitive: false).hasMatch(t)) {
+      return true;
+    }
+    final secretMatch = RegExp(
+      r'^(?:enable|username\s+\S+(?:\s+.*)?)\s+secret\s+(\S+)(?:\s+(\S+))?',
+      caseSensitive: false,
+    ).firstMatch(t);
+    if (secretMatch != null) {
+      final first = secretMatch.group(1)!;
+      final second = secretMatch.group(2) ?? '';
+      final isTypedHash = RegExp(r'^(?:4|5|8|9)$').hasMatch(first) && second.isNotEmpty;
+      final isModularCrypt = RegExp(r'^\$[145689]\$').hasMatch(first);
+      if (!isTypedHash && !isModularCrypt) return true;
+    }
+    // 5. `username <user> ... password <plaintext>` (without 0/7/simple or safe cipher keyword)
+    final userPwd = RegExp(
+      r'^username\s+\S+(?:\s+.*)?\s+password\s+(\S+)',
+      caseSensitive: false,
+    ).firstMatch(t);
+    if (userPwd != null && !_safePasswordTokenRe.hasMatch(userPwd.group(1)!)) {
+      return true;
+    }
+    // 6. Standalone `password <plaintext>` inside line con/vty/aux blocks
+    final linePwd = RegExp(r'^password\s+(\S+)', caseSensitive: false).firstMatch(t);
+    if (linePwd != null && !_safePasswordTokenRe.hasMatch(linePwd.group(1)!)) {
+      return true;
+    }
+    // 7. Juniper explicit plain-text-password
+    if (RegExp(r'\bplain-text-password\s+\S+', caseSensitive: false).hasMatch(t)) {
+      return true;
+    }
+    return false;
   }
 
   static int _indentOf(String s) {
@@ -387,10 +424,7 @@ class ConfigLintEngine {
       }
 
       // SEC-002: Plaintext / weak password
-      if (RegExp(
-        r'\b(?:password\s+simple|super\s+password(?:\s+level\s+\d+)?\s+simple|set\s+authentication\s+password\s+simple|password\s+(?:0|7)\s+\S|enable\s+password\s+(?:(?:0|7)\s+)?\S|secret\s+0\s+\S|snmp-agent\s+community\s+(?:read|write)\s+simple)\b',
-        caseSensitive: false,
-      ).hasMatch(t)) {
+      if (hasWeakOrPlaintextPassword(t)) {
         add(
           ruleId: 'SEC-002',
           title: '存在明文或弱可逆加密口令',

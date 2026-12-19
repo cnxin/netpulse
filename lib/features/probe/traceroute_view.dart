@@ -28,6 +28,30 @@ class TracerouteView extends StatefulWidget {
 
   @override
   State<TracerouteView> createState() => _TracerouteViewState();
+
+  /// Formats traceroute hops into a TSV table, masking IPs when [privacyMode] is enabled.
+  static String formatResultsTable(
+    List<TraceHop> hops, {
+    required bool zh,
+    bool privacyMode = false,
+  }) {
+    String fmt(double? v) => v == null ? '—' : v.toStringAsFixed(1);
+    final header = zh
+        ? '#\t节点\t丢包率\t发送\t最近\t平均\t最快\t最慢\tP95\t抖动\tECMP\t归属地'
+        : '#\tHost\tLoss%\tSnt\tLast\tAvg\tBest\tWrst\tP95\tStDev\tECMP\tGeo';
+    final rows = hops.map((h) {
+      final geo = [h.geo, h.asn].where((e) => e != null && e.isNotEmpty).join(' ');
+      final displayIp = h.ip == null ? null : maskIp(h.ip!, privacyMode);
+      final hostText = displayIp == null
+          ? '*'
+          : (h.flag != null && h.flag!.isNotEmpty ? '$displayIp ${h.flag}' : displayIp);
+      final ecmp = h.alternateIps.map((ip) => maskIp(ip, privacyMode)).join(',');
+      return '${h.hop}\t$hostText\t${h.lossPercent.toStringAsFixed(0)}%\t${h.sent}\t'
+          '${fmt(h.lastMs)}\t${fmt(h.avgMs)}\t${fmt(h.bestMs)}\t'
+          '${fmt(h.worstMs)}\t${fmt(h.p95Ms)}\t${fmt(h.stdevMs)}\t$ecmp\t$geo';
+    });
+    return [header, ...rows].join('\n');
+  }
 }
 
 class _TracerouteViewState extends State<TracerouteView> {
@@ -152,21 +176,13 @@ class _TracerouteViewState extends State<TracerouteView> {
 
   String _fmtMs(double? v) => v == null ? '—' : v.toStringAsFixed(1);
 
-  void _copyResults(bool zh) {
-    final header = zh
-        ? '#\t节点\t丢包率\t发送\t最近\t平均\t最快\t最慢\tP95\t抖动\tECMP\t归属地'
-        : '#\tHost\tLoss%\tSnt\tLast\tAvg\tBest\tWrst\tP95\tStDev\tECMP\tGeo';
-    final rows = _hops.map((h) {
-      final geo = [h.geo, h.asn].where((e) => e != null && e.isNotEmpty).join(' ');
-      final hostText = h.ip == null
-          ? '*'
-          : (h.flag != null && h.flag!.isNotEmpty ? '${h.ip} ${h.flag}' : h.ip!);
-      final ecmp = h.alternateIps.join(',');
-      return '${h.hop}\t$hostText\t${h.lossPercent.toStringAsFixed(0)}%\t${h.sent}\t'
-          '${_fmtMs(h.lastMs)}\t${_fmtMs(h.avgMs)}\t${_fmtMs(h.bestMs)}\t'
-          '${_fmtMs(h.worstMs)}\t${_fmtMs(h.p95Ms)}\t${_fmtMs(h.stdevMs)}\t$ecmp\t$geo';
-    });
-    copyWithToast(context, [header, ...rows].join('\n'), label: '已复制路由追踪结果');
+  void _copyResults(bool zh, bool privacyMode) {
+    final text = TracerouteView.formatResultsTable(_hops, zh: zh, privacyMode: privacyMode);
+    copyWithToast(
+      context,
+      text,
+      label: privacyMode ? '已复制脱敏路由追踪结果' : '已复制路由追踪结果',
+    );
   }
 
   @override
@@ -323,7 +339,7 @@ class _TracerouteViewState extends State<TracerouteView> {
                 )
               else if (_hops.isNotEmpty)
                 InkWell(
-                  onTap: () => _copyResults(zh),
+                  onTap: () => _copyResults(zh, ctrl.privacyMode),
                   borderRadius: BorderRadius.circular(6),
                   child: Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),

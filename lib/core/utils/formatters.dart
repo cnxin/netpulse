@@ -20,6 +20,18 @@ String maskMac(String value, bool enabled) {
   return '${value.substring(0, 9)}**:**:**';
 }
 
+final RegExp _ipv4LiteralRe = RegExp(r'^(?:\d{1,3}\.){3}\d{1,3}$');
+
+/// Masks IPv4 or IPv6 literals when [enabled] is true; preserves hostnames untouched.
+String maskIp(String value, bool enabled) {
+  if (!enabled) return value;
+  final trimmed = value.trim();
+  if (trimmed.isEmpty) return value;
+  if (_ipv4LiteralRe.hasMatch(trimmed)) return maskIpv4(trimmed, true);
+  if (trimmed.contains(':')) return maskIpv6(trimmed, true);
+  return value;
+}
+
 String formatTimeHms(DateTime dt) {
   String two(int n) => n.toString().padLeft(2, '0');
   return '${two(dt.hour)}:${two(dt.minute)}:${two(dt.second)}';

@@ -2,31 +2,66 @@ import 'dart:convert';
 
 import '../models/v2_models.dart';
 import '../utils/app_info.dart';
+import '../utils/formatters.dart';
+import '../utils/secret_redactor.dart';
 
 /// HAR 1.2 export and traffic analysis service (compatible with Chrome / Charles / Reqable).
 class HarService {
-  static String exportHarJson(List<CaptureEntry> entries) {
+  /// Exports captured entries to HAR 1.2 JSON.
+  ///
+  /// Defaults to [redactSecrets] = `true` (v2.8.0) so Authorization, Cookie, Set-Cookie,
+  /// custom auth headers, URL/query secrets, and sensitive request/response bodies are
+  /// safely scrubbed before leaving the app.
+  static String exportHarJson(
+    List<CaptureEntry> entries, {
+    bool redactSecrets = true,
+    bool privacyMode = false,
+  }) {
+    String maskUrlHost(String raw) {
+      if (!privacyMode) return raw;
+      final uri = Uri.tryParse(raw);
+      if (uri == null || uri.host.isEmpty) return raw;
+      final masked = maskIp(uri.host, true);
+      if (masked == uri.host) return raw;
+      return raw.replaceFirst(uri.host, masked);
+    }
+
     final harEntries = entries.map((e) {
+      final rawUrl = redactSecrets ? SecretRedactor.redactUrl(e.fullUrl) : e.fullUrl;
+      final outUrl = maskUrlHost(rawUrl);
+      final reqHeaders = redactSecrets
+          ? SecretRedactor.redactHeaderMap(e.requestHeaders)
+          : e.requestHeaders;
+      final resHeaders = redactSecrets
+          ? SecretRedactor.redactHeaderMap(e.responseHeaders)
+          : e.responseHeaders;
+      final reqBody = redactSecrets
+          ? SecretRedactor.redactBody(e.requestBody)
+          : e.requestBody;
+      final resBody = redactSecrets
+          ? SecretRedactor.redactBody(e.responseBody)
+          : e.responseBody;
+
       return {
         'startedDateTime': e.timestamp.toUtc().toIso8601String(),
         'time': e.elapsedMs,
         'request': {
           'method': e.method,
-          'url': e.fullUrl,
+          'url': outUrl,
           'httpVersion': 'HTTP/1.1',
           'cookies': const [],
-          'headers': e.requestHeaders.entries
+          'headers': reqHeaders.entries
               .map((h) => {'name': h.key, 'value': h.value})
               .toList(),
           'queryString': const [],
           'headersSize': -1,
           'bodySize': e.txBytes,
-          if (e.requestBody.isNotEmpty)
+          if (reqBody.isNotEmpty)
             'postData': {
-              'mimeType': e.requestHeaders['content-type'] ??
-                  e.requestHeaders['Content-Type'] ??
+              'mimeType': reqHeaders['content-type'] ??
+                  reqHeaders['Content-Type'] ??
                   'text/plain',
-              'text': e.requestBody,
+              'text': reqBody,
             },
         },
         'response': {
@@ -34,13 +69,13 @@ class HarService {
           'statusText': e.isTunnel ? 'Connection Established' : '',
           'httpVersion': 'HTTP/1.1',
           'cookies': const [],
-          'headers': e.responseHeaders.entries
+          'headers': resHeaders.entries
               .map((h) => {'name': h.key, 'value': h.value})
               .toList(),
           'content': {
             'size': e.rxBytes,
             'mimeType': e.contentType.isEmpty ? 'application/octet-stream' : e.contentType,
-            if (!e.isTunnel && e.responseBody.isNotEmpty) 'text': e.responseBody,
+            if (!e.isTunnel && resBody.isNotEmpty) 'text': resBody,
           },
           'redirectURL': '',
           'headersSize': -1,

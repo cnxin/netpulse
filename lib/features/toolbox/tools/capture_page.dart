@@ -86,7 +86,12 @@ class _CapturePageState extends State<CapturePage> {
       showNotice(context, '暂无可导出的抓包记录');
       return;
     }
-    final jsonStr = HarService.exportHarJson(entries);
+    final ctrl = AppScope.of(context);
+    final jsonStr = HarService.exportHarJson(
+      entries,
+      redactSecrets: true,
+      privacyMode: ctrl.privacyMode,
+    );
     if (PlatformInfo.isDesktop) {
       try {
         final loc = await getSaveLocation(
@@ -102,14 +107,14 @@ class _CapturePageState extends State<CapturePage> {
           name: 'netpulse-capture.har',
         );
         await file.saveTo(loc.path);
-        if (mounted) showNotice(context, '已导出 HAR 到 ${loc.path}');
+        if (mounted) showNotice(context, '已导出脱敏 HAR 到 ${loc.path}');
         return;
       } catch (_) {
         // Fallback to clipboard
       }
     }
     if (mounted) {
-      await copyWithToast(context, jsonStr, label: '已复制 HAR 1.2 JSON（共 ${entries.length} 条）');
+      await copyWithToast(context, jsonStr, label: '已复制脱敏 HAR 1.2 JSON（共 ${entries.length} 条）');
     }
   }
 

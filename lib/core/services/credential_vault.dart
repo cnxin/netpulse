@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:math' as math;
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show ValueNotifier;
 import 'package:pointycastle/export.dart' as pc;
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -11,20 +12,28 @@ import '../models/terminal_models.dart';
 ///
 /// Reuses `pointycastle` (no extra native keychain entitlements needed on unsigned macOS/iOS).
 /// By default the vault is NEVER created until the user explicitly sets a master password.
+/// Since v2.8.0, the unlocked vault also encrypts local config snapshots and app secrets
+/// (API tokens/env secrets and ICP API keys).
 class CredentialVault {
   CredentialVault._();
   static final CredentialVault instance = CredentialVault._();
 
   static const String _vaultKey = 'np_term_vault_v1';
+  static const String _appSecretsSlot = '__netpulse_app_secrets__';
+  static const String _textEnvelopePrefix = 'enc:v1:';
   static const int _iterations = 100000;
   static const int _keyBytes = 32;
   static const int _saltBytes = 16;
   static const int _ivBytes = 12;
 
+  /// Increments whenever the vault is unlocked, locked, or reset so UI/controllers can react.
+  final ValueNotifier<int> revision = ValueNotifier<int>(0);
+
   Uint8List? _derivedKey;
   Uint8List? _salt;
   int _activeIterations = _iterations;
   Map<String, TerminalSecret> _secrets = {};
+  Map<String, String> _appSecrets = {};
 
   bool get isUnlocked => _derivedKey != null;
 
@@ -69,7 +78,9 @@ class CredentialVault {
       _derivedKey = key;
       _activeIterations = iterations;
       _secrets = {};
+      _appSecrets = {};
       await _persist();
+      revision.value++;
       return true;
     }
     try {
@@ -82,8 +93,13 @@ class CredentialVault {
       final pt = decryptAesGcm(key, iv, ct);
       final map = jsonDecode(utf8.decode(pt)) as Map<String, dynamic>;
       final loaded = <String, TerminalSecret>{};
+      final loadedApp = <String, String>{};
       for (final e in map.entries) {
-        if (e.value is Map<String, dynamic>) {
+        if (e.key == _appSecretsSlot && e.value is Map) {
+          for (final ae in (e.value as Map).entries) {
+            loadedApp[ae.key.toString()] = ae.value?.toString() ?? '';
+          }
+        } else if (e.value is Map<String, dynamic>) {
           loaded[e.key] = TerminalSecret.fromJson(e.value as Map<String, dynamic>);
         }
       }
@@ -91,6 +107,8 @@ class CredentialVault {
       _derivedKey = key;
       _activeIterations = iter;
       _secrets = loaded;
+      _appSecrets = loadedApp;
+      revision.value++;
       return true;
     } catch (_) {
       return false;
@@ -105,6 +123,8 @@ class CredentialVault {
     _salt = null;
     _activeIterations = _iterations;
     _secrets = {};
+    _appSecrets = {};
+    revision.value++;
   }
 
   TerminalSecret? getSecret(String profileId) => isUnlocked ? _secrets[profileId] : null;
@@ -126,6 +146,52 @@ class CredentialVault {
     }
   }
 
+  /// Reads an encrypted application secret (e.g., API request credentials, ICP keys).
+  String? getAppSecret(String key) => isUnlocked ? _appSecrets[key] : null;
+
+  /// Stores an application secret inside the AES-256-GCM encrypted vault.
+  Future<void> putAppSecret(String key, String value) async {
+    if (!isUnlocked) throw StateError('凭据库未解锁');
+    if (value.isEmpty) {
+      _appSecrets.remove(key);
+    } else {
+      _appSecrets[key] = value;
+    }
+    await _persist();
+  }
+
+  Future<void> removeAppSecret(String key) async {
+    if (!isUnlocked) return;
+    if (_appSecrets.remove(key) != null) {
+      await _persist();
+    }
+  }
+
+  /// Encrypts arbitrary UTF-8 text (e.g. compressed config snapshot) with the unlocked vault key.
+  String encryptBytes(Uint8List plaintext) {
+    final key = _derivedKey;
+    if (key == null) throw StateError('凭据库未解锁');
+    final iv = _randomBytes(_ivBytes);
+    final ct = encryptAesGcm(key, iv, plaintext);
+    return '$_textEnvelopePrefix${base64Encode(iv)}:${base64Encode(ct)}';
+  }
+
+  /// Decrypts an envelope created by [encryptBytes]. Returns `null` if locked or tampered.
+  Uint8List? decryptBytes(String envelope) {
+    final key = _derivedKey;
+    if (key == null || !envelope.startsWith(_textEnvelopePrefix)) return null;
+    try {
+      final body = envelope.substring(_textEnvelopePrefix.length);
+      final sep = body.indexOf(':');
+      if (sep <= 0) return null;
+      final iv = base64Decode(body.substring(0, sep));
+      final ct = base64Decode(body.substring(sep + 1));
+      return decryptAesGcm(key, iv, ct);
+    } catch (_) {
+      return null;
+    }
+  }
+
   Future<void> resetVault() async {
     lock();
     final prefs = await SharedPreferences.getInstance();
@@ -139,6 +205,7 @@ class CredentialVault {
     final iv = _randomBytes(_ivBytes);
     final payload = <String, dynamic>{
       for (final e in _secrets.entries) e.key: e.value.toJson(),
+      if (_appSecrets.isNotEmpty) _appSecretsSlot: _appSecrets,
     };
     final ct = encryptAesGcm(key, iv, Uint8List.fromList(utf8.encode(jsonEncode(payload))));
     final env = {

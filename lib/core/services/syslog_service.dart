@@ -338,14 +338,14 @@ class SyslogServer {
 }
 
 class SyslogService {
-  static String exportCsv(List<SyslogEntry> entries) {
+  static String exportCsv(List<SyslogEntry> entries, {bool privacyMode = false}) {
     final buf = StringBuffer('id,received_at,transport,source,severity,facility,format,hostname,app,message\n');
     for (final e in entries) {
       buf.writeln([
         '${e.id}',
         csvEscape(formatDateTime(e.receivedAt)),
         e.transport,
-        csvEscape('${e.sourceIp}:${e.sourcePort}'),
+        csvEscape('${maskIp(e.sourceIp, privacyMode)}:${e.sourcePort}'),
         e.severityLabel,
         e.facilityLabel,
         e.format,

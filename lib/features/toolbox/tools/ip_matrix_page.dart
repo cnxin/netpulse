@@ -325,7 +325,11 @@ class _IpMatrixPageState extends State<IpMatrixPage> {
                     NpGhostButton(
                       label: '复制 CSV',
                       height: 32,
-                      onPressed: () => copyWithToast(context, IpMatrixService.exportEntriesCsv(_entries), label: '已复制矩阵 CSV'),
+                      onPressed: () => copyWithToast(
+                        context,
+                        IpMatrixService.exportEntriesCsv(_entries, privacyMode: ctrl.privacyMode),
+                        label: ctrl.privacyMode ? '已复制脱敏矩阵 CSV' : '已复制矩阵 CSV',
+                      ),
                     ),
                   ],
                 ),
@@ -706,7 +710,14 @@ class _IpMatrixPageState extends State<IpMatrixPage> {
                         NpGhostButton(
                           label: '复制 Diff CSV',
                           height: 30,
-                          onPressed: () => copyWithToast(context, IpMatrixService.exportDiffCsv(diff.rows), label: '已复制 Diff CSV'),
+                          onPressed: () {
+                            final priv = AppScope.of(context).privacyMode;
+                            copyWithToast(
+                              context,
+                              IpMatrixService.exportDiffCsv(diff.rows, privacyMode: priv),
+                              label: priv ? '已复制脱敏 Diff CSV' : '已复制 Diff CSV',
+                            );
+                          },
                         ),
                     ],
                   ),

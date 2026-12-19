@@ -207,13 +207,14 @@ class SslService {
     await prefs.setString(_watchlistKey, text);
   }
 
-  static String exportBatchCsv(List<SslBatchItem> items) {
+  static String exportBatchCsv(List<SslBatchItem> items, {bool privacyMode = false}) {
     final buf = StringBuffer('target,connect_ip,label,status,days_remaining,trusted,common_name,issuer,valid_to,rtt_ms,error\n');
     for (final it in items) {
       final c = it.cert;
+      final rawIp = it.target.connectIp ?? c?.connectedIp ?? '';
       buf.writeln([
-        csvEscape(it.target.displayTarget),
-        csvEscape(it.target.connectIp ?? c?.connectedIp ?? ''),
+        csvEscape(maskIp(it.target.displayTarget, privacyMode)),
+        csvEscape(rawIp.isEmpty ? '' : maskIp(rawIp, privacyMode)),
         csvEscape(it.target.label ?? ''),
         it.status,
         '${c?.daysRemaining ?? ""}',

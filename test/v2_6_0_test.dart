@@ -26,11 +26,11 @@ import 'package:netpulse/features/toolbox/tools/terminal_page.dart';
 
 void main() {
   group('v2.6.0 registry & cross-tool navigation', () {
-    test('registers assets and snapshots under ops (13 ops tools, 37 total)', () {
+    test('registers assets and snapshots under ops (14 ops tools, 38 total)', () {
       expect(findToolMeta(ToolIds.assets)?.category, ToolModuleIds.ops);
       expect(findToolMeta(ToolIds.snapshots)?.category, ToolModuleIds.ops);
-      expect(toolsInModule(ToolModuleIds.ops).length, 13);
-      expect(kAllTools.length, 37);
+      expect(toolsInModule(ToolModuleIds.ops).length, 14);
+      expect(kAllTools.length, 38);
     });
 
     test('AppController jumpToTraceroute, openTerminalTarget, openSnapshotsForDevice', () async {

@@ -668,4 +668,5 @@ class ToolIds {
   static const fileServer = 'file_server';
   static const assets = 'assets';
   static const snapshots = 'snapshots';
+  static const configLint = 'config_lint';
 }

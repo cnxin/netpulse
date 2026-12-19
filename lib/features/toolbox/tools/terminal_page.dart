@@ -26,6 +26,7 @@ import 'terminal_advanced_dialogs.dart';
 import 'terminal_dialogs.dart';
 import 'terminal_input.dart';
 import 'terminal_v26_dialogs.dart';
+import 'terminal_xmodem_dialog.dart';
 
 /// Unified Terminal Workbench (v2.3.0):
 /// SSH + Telnet + Serial Console, FinalShell-style Linux monitor & SFTP,
@@ -102,6 +103,7 @@ class _TermTab {
   bool slowPasting = false;
   bool slowPasteCancel = false;
   String slowPasteProgress = '';
+  bool fileTransferActive = false;
 
   String status = 'idle'; // idle | connecting | connected | disconnected | error
   String statusMessage = '未连接';
@@ -360,7 +362,7 @@ class _TerminalPageState extends State<TerminalPage> {
   void _bindTerminalCallbacks(_TermTab tab) {
     tab.terminal.onOutput = (String text) {
       final tr = tab.transport;
-      if (tr == null || !tr.isConnected) return;
+      if (tr == null || !tr.isConnected || tab.fileTransferActive) return;
       var out = text;
       if (out == '\x7f' && tab.profile.backspaceAsBs) {
         out = '\x08';
@@ -455,6 +457,32 @@ class _TerminalPageState extends State<TerminalPage> {
     });
     await TerminalStore.saveHighlightRules(updated);
     if (mounted) showNotice(context, '已保存 ${updated.length} 条高亮规则');
+  }
+
+  Future<void> _openXmodem(_TermTab tab) async {
+    final tr = tab.transport;
+    if (tr == null || !tab.isConnected) return;
+    setState(() => tab.fileTransferActive = true);
+    try {
+      final res = await showXmodemSendDialog(
+        context,
+        transport: tr,
+        baudRate: tab.profile.baudRate,
+      );
+      if (res != null && mounted) {
+        tab.terminal.write(
+          res.success
+              ? '\r\n\x1B[32m[NetPulse] X/Ymodem 发送完成：${formatBytes(res.bytesSent)}（${res.totalBlocks} 块）。\x1B[0m\r\n'
+              : '\r\n\x1B[33m[NetPulse] X/Ymodem 未完成：${res.error ?? "已中止"}\x1B[0m\r\n',
+        );
+      }
+    } finally {
+      if (mounted) {
+        setState(() => tab.fileTransferActive = false);
+      } else {
+        tab.fileTransferActive = false;
+      }
+    }
   }
 
   Future<void> _captureSnapshot(_TermTab tab) async {
@@ -684,7 +712,7 @@ class _TerminalPageState extends State<TerminalPage> {
       tab.recentPlainTail = '';
       tab.awaitingSecretPrompt = false;
       tab.outSub = tr.output.listen((bytes) {
-        if (bytes.isEmpty) return;
+        if (bytes.isEmpty || tab.fileTransferActive) return;
         if (tab.hexMode) {
           final hex = '${AnsiUtils.formatHexDump(bytes)} ';
           tab.terminal.write(hex);
@@ -1896,6 +1924,10 @@ class _TerminalPageState extends State<TerminalPage> {
                   if (tab.profile.protocol == TerminalProtocol.serial) ...[
                     const SizedBox(width: 4),
                     _miniToggle(t, 'Hex', tab.hexMode, () => setState(() => tab.hexMode = !tab.hexMode)),
+                    if (tab.isConnected && tab.transport != null) ...[
+                      const SizedBox(width: 4),
+                      _miniToggle(t, 'X/Ymodem', tab.fileTransferActive, () => unawaited(_openXmodem(tab))),
+                    ],
                   ],
                   if (tab.caps.supportsBreak) ...[
                     const SizedBox(width: 4),

@@ -2,7 +2,7 @@
   <img src="assets/icon/netpulse_icon.png" width="84" height="84" alt="NetPulse Logo" />
 </p>
 
-<h1 align="center">NetPulse v2.6.0</h1>
+<h1 align="center">NetPulse v2.7.0</h1>
 
 <p align="center">
   跨平台现代网络诊断与开发工具箱，基于 <strong>Flutter</strong> 构建。<br />
@@ -54,7 +54,7 @@
 - **5 主入口 + 智能命令面板**：`概览` · `局域网` · `诊断` · `本机与路由` · `工具箱`，配合 `Ctrl / ⌘ + K` 智能意图命令面板（输入域名、IP、CIDR、MAC、时间戳或 `md5` / `aes` / `uuid` / `正则` 等关键词直达）与一键隐私脱敏。
 - **跨平台优雅降级**：默认免 root / 免管理员运行；在 Windows / macOS 上提供完整底层网络能力，在 Android 11+ 与 iOS 上基于系统合法 API 最大化实现并对受限字段给出清晰提示。
 
-## 工具箱全览（6 大模块 · 37 个工具）
+## 工具箱全览（6 大模块 · 38 个工具）
 
 | 模块 | 包含工具 |
 | :--- | :--- |
@@ -63,13 +63,21 @@
 | **域名与站长 (5)** | ICP 备案查询（免 Key 一键查）、DNS 多源并发对比（含 DoH）、**SSL / TLS 证书检测（升级 · 支持批量巡检）**、WHOIS / RDAP、IP 归属地与 ASN |
 | **开发与抓包 (5)** | API 调试台、抓包与流量分析、正则测试器、Socket 调试助手（TCP/UDP/WS）、端口与协议速查 |
 | **计算与加密 (4)** | 编码与加密（10 合一）、子网掩码计算（IPv4/IPv6 CIDR/VLSM/聚合）、IP / MAC 换算（含离线 OUI）、带宽与 MTU 计算 |
-| **网工运维 (13)** | **设备资产台账（新 · 零明文凭据/一键联动）**、**配置快照库（新 · gzip 压缩/SHA-256 去重/Diff & HTML）**、**全协议终端（升级 · SSH/Telnet/串口/桌面本地 Shell/高亮规则/历史/快照/SFTP 批量上传）**、临时 TFTP / HTTP 服务、SNMP v1/v2c 监控、Syslog 日志接收器、IP 资产矩阵与 Diff、TWAMP-Light 探测、路径 MTU / 巨帧探测、配置对比 Diff、多厂商 CLI 速查、Cron 与配置转换、光功率与链路预算 |
+| **网工运维 (14)** | **配置安全体检 Lint（新 · 17 项离线基线/脱敏报告）**、**设备资产台账（零明文凭据/一键联动）**、**配置快照库（gzip 压缩/SHA-256 去重/Diff & HTML）**、**全协议终端（升级 · SSH/Telnet/串口/桌面本地 Shell/Xmodem & Ymodem）**、临时 TFTP / HTTP 服务、SNMP v1/v2c 监控、Syslog 日志接收器、IP 资产矩阵与 Diff、TWAMP-Light 探测、路径 MTU / 巨帧探测、配置对比 Diff、多厂商 CLI 速查、Cron 与配置转换、光功率与链路预算 |
 
 ## 版本更新记录
 
 > 完整更新日志与 Release 自动提取说明见 [CHANGELOG.md](CHANGELOG.md)；各历史版本安装包与 `SHA256SUMS.txt` 请前往 [Releases 页面](https://github.com/cnxin/netpulse/releases)。
 
-### v2.6.0 — 设备资产台账、配置快照库、终端打磨与 MTR / DoT 升级（当前版本 ✅）
+### v2.7.0 — 离线配置体检、编解码配方管道、Socket Mock 与串口 X/Ymodem（当前版本 ✅）
+- **离线配置安全体检 Lint（新）**：17 项纯离线规则扫描华为/华三/思科/锐捷/Juniper 配置（默认 SNMP、弱口令、Telnet/HTTP、VTY ACL/超时、同 VRF 重复 IPv4、MTU 不一致等），支持快照直连、0–100 评分与默认脱敏的 Markdown / HTML 报告。
+- **编解码配方管道（升级 · 11 合一）**：CyberChef 风格 18 算子串联流水线（含 4 MB 防解压炸弹 Gzip）、逐步错误定位、5 套预设与自定义配方持久化。
+- **Socket 调试升级**：新增 TLS（默认校验证书）、可保存/导入导出的报文模板库，以及默认仅绑 `127.0.0.1` 的 TCP/UDP 规则自动应答 Mock 服务端。
+- **串口 Xmodem / Ymodem**：纯 Dart 串口文件发送（Checksum / CRC-16 / 1K / Ymodem-Batch），传输期间自动暂停终端回显。
+- **Web 同步**：同步「配置安全体检 Lint」与「编解码配方管道」至 [NetPulse Web](https://cnxin.github.io/netpulse-web/) `v1.3.0`。
+- **Android 覆盖升级**：延续 `v2.5.0` 固定 RSA-4096 签名（`versionCode` `12 → 13`），`v2.5.0+` 用户可直接覆盖安装。
+
+### v2.6.0 — 设备资产台账、配置快照库、终端打磨与 MTR / DoT 升级
 - **统一设备资产台账（新）**：登记交换机、路由器、防火墙与服务器（零明文凭据），支持从终端会话与 WOL 一键同步、无凭据 JSON 导入导出，以及一键联动 `SSH / Telnet / SFTP / Ping / MTR / SNMP / 打流 / 快照 / WOL / mstsc`。
 - **本地配置快照库（新）**：`gzip + base64` 本地压缩存储（单份 ≤ 512 KB、每设备 ≤ 10 份、全局 ≤ 60 份，SHA-256 自动去重），支持 SSH 远程拉取与终端缓冲保存，任选 2 份一键送入配置 Diff 或导出离线 HTML 报告。
 - **终端体验打磨**：持久化高亮规则编辑器、实时行时间戳（自动跳过全屏 TUI）、内存命令历史（自动跳过密码提示）、断线重试、`Alt+1..9` / `Cmd+1..9` 切标签、SFTP 多选批量上传与桌面端轻量本地 Shell（macOS/Linux `/usr/bin/script` PTY；Windows stdio 管道模式）。

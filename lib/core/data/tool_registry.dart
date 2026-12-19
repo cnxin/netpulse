@@ -76,7 +76,7 @@ const List<ToolModule> kToolModules = [
     id: ToolModuleIds.ops,
     title: '网工运维',
     shortTitle: '网工运维',
-    subtitle: '设备资产台账、配置快照库、全协议终端（SSH/Telnet/串口/本地）、TFTP/HTTP、SNMP、Syslog 与配置 Diff',
+    subtitle: '设备资产台账、配置快照库、配置安全体检、全协议终端、TFTP/HTTP、SNMP、Syslog 与配置 Diff',
     icon: Icons.engineering_rounded,
     tone: NpTone.violet,
   ),
@@ -201,9 +201,16 @@ const List<CodecSubItem> kCodecSubItems = [
     icon: Icons.key_rounded,
     keywords: ['jwt', 'punycode', 'idn', 'bearer', 'token', '令牌', '中文域名'],
   ),
+  CodecSubItem(
+    id: 'recipe',
+    label: '配方管道',
+    subtitle: 'CyberChef 风格多步骤串联：Base64 / URL / Hex / Gzip / JSON / 正则 / 哈希',
+    icon: Icons.account_tree_outlined,
+    keywords: ['recipe', 'pipeline', 'cyberchef', 'chain', 'gzip', 'hex', '配方', '管道', '流水线', '串联'],
+  ),
 ];
 
-/// Ordered by functional module ([kToolModules]) — 37 tools total.
+/// Ordered by functional module ([kToolModules]) — 38 tools total.
 const List<ToolMeta> kBatch1Tools = [
   // ==================== 连通与测速 (6) ====================
   ToolMeta(
@@ -428,12 +435,13 @@ const List<ToolMeta> kBatch1Tools = [
     id: ToolIds.socketDebug,
     title: 'Socket 调试助手',
     shortTitle: 'Socket',
-    subtitle: 'TCP / UDP / WebSocket 收发调试，支持 UTF-8 与 Hex 模式',
+    subtitle: 'TCP / TLS / UDP / WebSocket 收发、可保存报文模板库与本地规则自动应答 Mock',
     category: ToolModuleIds.dev,
     icon: Icons.terminal_rounded,
     tone: NpTone.accent,
     offline: true,
-    keywords: ['tcp', 'udp', 'websocket', 'ws', 'socket', 'hex', '调试', '报文'],
+    badge: '升级',
+    keywords: ['tcp', 'tls', 'udp', 'websocket', 'ws', 'socket', 'hex', 'mock', 'template', 'packetsender', '调试', '报文', '模板', '应答'],
   ),
   ToolMeta(
     id: ToolIds.reference,
@@ -452,7 +460,7 @@ const List<ToolMeta> kBatch1Tools = [
     id: ToolIds.codec,
     title: '编码与加密',
     shortTitle: '编码加密',
-    subtitle: '时间 / UUID / 哈希 / HMAC / AES / Base64 / URL / 进制 / JWT',
+    subtitle: '配方管道（CyberChef 风格）+ 时间 / UUID / 哈希 / HMAC / AES / Base64 / URL / 进制 / JWT',
     category: ToolModuleIds.calc,
     icon: Icons.code_rounded,
     tone: NpTone.warn,
@@ -498,7 +506,7 @@ const List<ToolMeta> kBatch1Tools = [
     keywords: ['bandwidth', 'mbps', 'mtu', 'mss', 'wireguard', 'pppoe', '带宽', '网速', '传输'],
   ),
 
-  // ==================== 网工运维 (13) ====================
+  // ==================== 网工运维 (14) ====================
   ToolMeta(
     id: ToolIds.terminal,
     title: '全协议终端',
@@ -580,6 +588,21 @@ const List<ToolMeta> kBatch1Tools = [
     offline: true,
     badge: '升级',
     keywords: ['diff', 'compare', 'config', 'patch', 'unified', 'switch', 'rollback', 'html', '对比', '配置', '变更', '割接', '回滚'],
+  ),
+  ToolMeta(
+    id: ToolIds.configLint,
+    title: '配置安全体检 Lint',
+    shortTitle: '配置体检',
+    subtitle: '纯离线扫描华为/华三/思科/锐捷配置：Telnet/默认 SNMP/弱口令/VTY ACL/MTU 不一致/重复 IP 等 17 项',
+    category: ToolModuleIds.ops,
+    icon: Icons.health_and_safety_outlined,
+    tone: NpTone.err,
+    offline: true,
+    badge: '新',
+    keywords: [
+      'lint', 'audit', 'batfish', 'security', 'check', 'config', 'compliance', 'hardening',
+      'telnet', 'snmp', 'vty', 'acl', 'mtu', 'ntp', 'syslog', '体检', '合规', '安全', '基线', '审计',
+    ],
   ),
   ToolMeta(
     id: ToolIds.vendorCli,

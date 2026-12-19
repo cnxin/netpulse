@@ -423,6 +423,13 @@ class _SnapshotsPageState extends State<SnapshotsPage> {
           TextButton(
             onPressed: () {
               Navigator.pop(ctx);
+              ctrl.openTool(ToolIds.configLint, initialInput: content);
+            },
+            child: const Text('安全体检'),
+          ),
+          TextButton(
+            onPressed: () {
+              Navigator.pop(ctx);
               ctrl.sendToConfigDiff(asBefore: true, text: content);
             },
             child: const Text('送入 Diff (A)'),

@@ -14,6 +14,7 @@ import 'tools/bench_page.dart';
 import 'tools/capture_page.dart';
 import 'tools/codec_page.dart';
 import 'tools/config_diff_page.dart';
+import 'tools/config_lint_page.dart';
 import 'tools/dns_page.dart';
 import 'tools/file_server_page.dart';
 import 'tools/http_diag_page.dart';
@@ -88,6 +89,7 @@ class _ToolboxPageState extends State<ToolboxPage> {
       ToolIds.regex => const RegexPage(),
       ToolIds.pmtud => const PmtudPage(),
       ToolIds.configDiff => const ConfigDiffPage(),
+      ToolIds.configLint => const ConfigLintPage(),
       ToolIds.vendorCli => const VendorCliPage(),
       ToolIds.opsCalc => const OpsCalcPage(),
       ToolIds.optical => const OpticalPage(),

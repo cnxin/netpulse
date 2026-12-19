@@ -8,6 +8,7 @@ import '../../../core/utils/crypto_codec_utils.dart';
 import '../../../core/utils/formatters.dart';
 import '../../../core/utils/platform_info.dart';
 import '../../../core/widgets/np_components.dart';
+import 'codec_recipe_view.dart';
 
 class CodecPage extends StatefulWidget {
   const CodecPage({super.key});
@@ -64,6 +65,7 @@ class _CodecPageState extends State<CodecPage> {
         'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIiwibmFtZSI6Ik5ldFB1bHNlIiwiaWF0IjoxNzAwMDAwMDAwfQ.signature',
   );
   final _punyCtrl = TextEditingController(text: '中国.cn');
+  String? _recipeInitialInput;
 
   @override
   void initState() {
@@ -103,6 +105,8 @@ class _CodecPageState extends State<CodecPage> {
             _jwtCtrl.text = input;
           case 'aes':
             _aesPlainCtrl.text = input;
+          case 'recipe':
+            _recipeInitialInput = input;
           default:
             _hashCtrl.text = input;
         }
@@ -188,6 +192,7 @@ class _CodecPageState extends State<CodecPage> {
             'unicode' => _buildUnicodeTab(context),
             'html' => _buildHtmlTab(context),
             'radix' => _buildRadixTab(context),
+            'recipe' => CodecRecipeView(initialInput: _recipeInitialInput),
             _ => _buildJwtPunyTab(context),
           },
         );
@@ -197,9 +202,9 @@ class _CodecPageState extends State<CodecPage> {
           children: [
             NpPageHeader(
               title: '编码与加密工作台',
-              subtitle: '纯本地离线：哈希 / HMAC、AES-GCM/CBC、时间戳、UUID、Base64、URL、Unicode、HTML、进制与 JWT',
+              subtitle: '纯本地离线：哈希 / HMAC、AES-GCM/CBC、时间戳、UUID、Base64、URL、Unicode、HTML、进制、JWT 与配方管道',
               onBack: ctrl.closeActiveTool,
-              trailing: const NpPill('纯离线 · 10 合一', tone: NpTone.ok),
+              trailing: const NpPill('纯离线 · 11 合一', tone: NpTone.ok),
             ),
             const SizedBox(height: 18),
             if (wide)

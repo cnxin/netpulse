@@ -2,6 +2,24 @@
 
 本文件记录 **NetPulse** 每个正式版本的变更内容；GitHub Actions 在检测到 `pubspec.yaml` 版本号升级（对应 `vX.Y.Z` 标签尚未存在）时，会自动提取此处对应 `## vX.Y.Z` 小节作为 GitHub Release 更新说明，并永久保留该版本的各平台安装包与校验文件。
 
+## v2.7.0 — 2026-12-19
+
+### 新增与升级（零新增第三方依赖 · 6 大模块 38 个工具）
+- **离线配置安全与规范体检 Lint（`ToolIds.configLint` · 网工运维）**：
+  - 轻量级 `Batfish` 风格纯离线规则引擎（绝不上传配置），支持自动识别或指定 **华为 VRP / 华三 Comware / 思科 IOS / 锐捷 RGOS / Juniper Junos**，内置 **17 项**安全与运维基线规则：默认 SNMP `public`/`private`、明文或弱可逆口令（`simple` / Type 0 / Type 7）、明文 HTTP 管理口、SNMP 读写/只读团体字未绑 ACL、明文 Telnet、VTY 缺 ACL、VTY 缺超时或设为 `0`、Console/线路禁用认证、缺失 `service password-encryption`、兼容 SSHv1、同 VRF 活跃接口重复 IPv4、活跃接口显式 MTU 不一致、缺 NTP / Syslog、默认主机名、活跃物理/聚合口缺 `description`。
+  - 提供 0–100 综合健康评分、按严重级别筛选（`严重 / 高危 / 中危 / 建议`）、一键载入本地文件（≤ 2 MB）或「配置快照库」快照（快照查看弹窗亦新增「安全体检」入口），并支持 **默认脱敏敏感口令** 的 **Markdown 整改清单** 与 **单文件离线 HTML 体检报告** 导出。
+- **编解码「配方管道」（轻量版 `CyberChef` · 升级 `ToolIds.codec`，11 合一）**：
+  - 新增「配方管道」子页签，内置 **18 个**可自由组合的离线算子（Base64/Base64URL、URL、Hex、Gzip+Base64 压缩/解压含 **4 MB 防解压炸弹上限**、JSON 美化/压缩、JWT Payload 提取、正则提取/替换、MD5/SHA-1/SHA-256/SHA-512 哈希、大小写/反转/去空白、行去重/排序/计数、Unicode 转义/反转义）。
+  - 支持上移/下移排序、单步启停、行内参数配置、逐步字节数与精确报错定位、结果回填输入、5 套内置常用预设，以及自定义配方持久化保存。
+- **Socket 调试助手升级（轻量版 `PacketSender` · `ToolIds.socketDebug`）**：
+  - 客户端新增 **TLS** 协议支持（默认强制校验证书链与主机名）。
+  - 新增 **报文模板库**（内置 HTTP HEAD / Redis PING / Modbus TCP Hex / Syslog UDP 4 套示例），支持一键将当前报文存为模板、载入发送与 JSON 导入导出。
+  - 新增 **本地规则自动应答 Mock 服务端**（支持 TCP / UDP，**默认仅绑定 `127.0.0.1` 回环**，可选显式开启局域网 `0.0.0.0` 并带告警提示；内建每秒 64 条应答速率上限与 32 并发连接上限），支持 `contains / exact / regex / hex / any` 匹配规则与实时收发日志。
+- **纯 Dart 串口 Xmodem / Ymodem 文件发送（全协议终端 · Serial）**：
+  - 串口连接后在工具栏新增 `X/Ymodem` 入口，面向 BootROM 无网络救砖场景，支持 **Xmodem（自动 CRC/校验和）、Xmodem-CRC16（128B）、Xmodem-Checksum（128B）、Xmodem-1K（1024B）、Ymodem（含 Block 0 文件名/大小与空块结束）**；内置波特率耗时估算、低波特率大文件提醒、NAK 自动重传与 `CAN` 中止，传输期间自动暂停终端回显与键盘转发。
+- **同步 `NetPulse Web v1.3.0`**：将纯离线「配置安全体检 Lint」与「编解码配方管道」同步至纯静态 Web 版。
+- **Android 签名与覆盖升级**：沿用 `v2.5.0` / `v2.6.0` 的同一 RSA-4096 正式发布签名（`versionCode` `12 → 13`，SHA-256 指纹：`AA:7D:F0:FD:55:3E:75:33:F0:9F:BD:78:A3:33:AD:96:1D:9A:4A:74:81:A7:13:3B:E8:70:88:A9:52:8F:62:48`）。`v2.5.0+` 用户可直接覆盖升级并保留数据。
+
 ## v2.6.0 — 2026-12-19
 
 ### 新增与升级（零新增第三方依赖 · 6 大模块 37 个工具）

@@ -27,7 +27,7 @@
 
 ## 界面预览
 
-> 以下截图均由 NetPulse `v2.7.0` Flutter 实际界面渲染（IP、设备资产、配置与接口响应均为脱敏演示样例数据）。
+> 以下截图均由 NetPulse `v2.8.0` Flutter 实际界面渲染（IP、设备资产、配置与接口响应均为脱敏演示样例数据）。
 
 ### 桌面端
 
@@ -46,6 +46,10 @@
 | 设备资产台账 · 零明文凭据与一键联动（浅色） | API 调试台 · 双栏请求/响应与环境变量（深色） |
 | :---: | :---: |
 | <img src="docs/screenshots/desktop_assets_light.png" alt="设备资产台账浅色模式" width="100%" /> | <img src="docs/screenshots/desktop_api_dark.png" alt="API 调试台深色模式" width="100%" /> |
+
+| 安全设置与应用内自更新 · SHA-256 校验与加密凭据库（浅色） | 配置快照库 · AES-256-GCM 加密与自动脱敏归档（深色） |
+| :---: | :---: |
+| <img src="docs/screenshots/desktop_settings_light.png" alt="安全设置与应用内自更新浅色模式" width="100%" /> | <img src="docs/screenshots/desktop_snapshots_dark.png" alt="配置快照库深色模式" width="100%" /> |
 
 ### 移动端（支持宫格 / 列表 / 卡片一键切换与一体化底栏）
 

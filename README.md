@@ -5,9 +5,9 @@
 <h1 align="center">NetPulse v2.7.0</h1>
 
 <p align="center">
-  跨平台现代网络诊断与开发工具箱，基于 <strong>Flutter</strong> 构建。<br />
-  面向 <strong>Android · Windows · iOS · macOS</strong>，同步支持 <strong>浅色极简</strong> 与 <strong>深色监控</strong> 双主题，内置 <strong>6 大模块 · 34 个实用工具</strong>。<br />
-  轻量在线 Web 版（纯静态零后端）：<a href="https://cnxin.github.io/netpulse-web/">cnxin.github.io/netpulse-web</a>
+  跨平台现代网络诊断、开发与网工运维工具箱，基于 <strong>Flutter</strong> 构建。<br />
+  面向 <strong>Android · Windows · iOS · macOS</strong>，同步支持 <strong>浅色极简</strong> 与 <strong>深色监控</strong> 双主题，内置 <strong>6 大模块 · 38 个实用工具</strong>。<br />
+  轻量在线 Web 版 v1.3.0（纯静态零后端 · 20 工具）：<a href="https://cnxin.github.io/netpulse-web/">cnxin.github.io/netpulse-web</a>
 </p>
 
 ## 下载与安装（免登录）
@@ -16,7 +16,7 @@
 
 | 平台 | 文件名格式 | 获取入口 | 说明 |
 | :--- | :--- | :--- | :--- |
-| **Android** | `NetPulse-v*-android.apk` | [下载最新版](https://github.com/cnxin/netpulse/releases/latest) | 安装包，下载后直接安装（如提示未知来源请允许） |
+| **Android** | `NetPulse-v*-android.apk` | [下载最新版](https://github.com/cnxin/netpulse/releases/latest) | 使用固定 RSA-4096 正式签名；`v2.5.0+` 可直接覆盖升级并保留数据（`≤ v2.4.1` 升级需先卸载旧包） |
 | **Windows (x64)** | `NetPulse-v*-windows-x64.zip` | [下载最新版](https://github.com/cnxin/netpulse/releases/latest) | 绿色免安装包，解压后运行 `NetPulse/netpulse.exe` |
 | **macOS (Apple Silicon)** | `NetPulse-v*-macos-arm64.zip` | [下载最新版](https://github.com/cnxin/netpulse/releases/latest) | 解压运行 `netpulse.app`；未签名首次打开若提示无法验证，可执行 `xattr -cr netpulse.app` |
 | **iOS (无签名)** | `NetPulse-v*-ios-unsigned.ipa` | [下载最新版](https://github.com/cnxin/netpulse/releases/latest) | 需使用个人 Apple ID 通过 Sideloadly / AltStore / SideStore / Xcode 签名安装 |
@@ -25,34 +25,38 @@
 
 ## 界面预览
 
-> 以下截图均由 NetPulse Flutter 实际界面渲染（IP、抓包与响应内容为演示样例数据）。
+> 以下截图均由 NetPulse `v2.7.0` Flutter 实际界面渲染（IP、设备资产、配置与接口响应均为脱敏演示样例数据）。
 
 ### 桌面端
 
-| 工具箱 · 紧凑卡片视图（浅色） | 编码与加密 · 10 合一工作台（深色） |
+| 工具箱全览 · 6 大模块 38 个工具（浅色） | 全协议终端工作台 · SSH / Telnet / 串口 / 本地 Shell（深色） |
 | :---: | :---: |
-| <img src="docs/screenshots/desktop_toolbox_light.png" alt="桌面端工具箱浅色模式" width="100%" /> | <img src="docs/screenshots/desktop_codec_dark.png" alt="编码与加密工作台深色模式" width="100%" /> |
+| <img src="docs/screenshots/desktop_toolbox_light.png" alt="桌面端工具箱全览浅色模式" width="100%" /> | <img src="docs/screenshots/desktop_terminal_dark.png" alt="全协议终端工作台深色模式" width="100%" /> |
 
-| API 调试台 · 双栏请求/响应（深色） | 抓包与流量分析 · HTTP 代理与隧道（深色） |
+| 专业配置对比 Diff · 并排词级高亮与 Minimap（深色） | 配置安全体检 Lint · 17 项离线基线与脱敏整改（浅色） |
 | :---: | :---: |
-| <img src="docs/screenshots/desktop_api_dark.png" alt="API 调试台深色模式" width="100%" /> | <img src="docs/screenshots/desktop_capture_dark.png" alt="抓包与流量分析深色模式" width="100%" /> |
+| <img src="docs/screenshots/desktop_config_diff_dark.png" alt="配置对比 Diff 深色模式" width="100%" /> | <img src="docs/screenshots/desktop_config_lint_light.png" alt="配置安全体检 Lint 浅色模式" width="100%" /> |
 
-| 正则表达式测试器 · 实时高亮与替换（浅色） |
-| :---: |
-| <img src="docs/screenshots/desktop_regex_light.png" alt="正则测试器浅色模式" width="88%" /> |
-
-### 移动端（支持宫格 / 列表 / 卡片一键切换）
-
-| 4 列紧凑宫格（默认） | 紧凑分组列表 |
+| 多厂商 CLI 速查 · 10 大厂商 156 条命令（浅色） | 编码与加密 · 11 合一与 CyberChef 风格配方管道（深色） |
 | :---: | :---: |
-| <img src="docs/screenshots/mobile_toolbox_grid.png" alt="移动端工具箱宫格视图" width="290" /> | <img src="docs/screenshots/mobile_toolbox_list.png" alt="移动端工具箱列表视图" width="290" /> |
+| <img src="docs/screenshots/desktop_vendor_cli_light.png" alt="多厂商 CLI 速查浅色模式" width="100%" /> | <img src="docs/screenshots/desktop_codec_recipe_dark.png" alt="编码与加密配方管道深色模式" width="100%" /> |
+
+| 设备资产台账 · 零明文凭据与一键联动（浅色） | API 调试台 · 双栏请求/响应与环境变量（深色） |
+| :---: | :---: |
+| <img src="docs/screenshots/desktop_assets_light.png" alt="设备资产台账浅色模式" width="100%" /> | <img src="docs/screenshots/desktop_api_dark.png" alt="API 调试台深色模式" width="100%" /> |
+
+### 移动端（支持宫格 / 列表 / 卡片一键切换与一体化底栏）
+
+| 4 列紧凑宫格 · 浅色（默认） | 紧凑分组列表 · 深色 |
+| :---: | :---: |
+| <img src="docs/screenshots/mobile_toolbox_grid.png" alt="移动端工具箱宫格视图浅色" width="290" /> | <img src="docs/screenshots/mobile_toolbox_list.png" alt="移动端工具箱列表视图深色" width="290" /> |
 
 ## 核心特性与设计风格
 
-- **极简浅色 + 专业深色**：融合清爽留白与高对比胶囊操作，同时提供适合长时间挂机监控的深海青绿深色主题。
+- **极简浅色 + 专业深色**：融合清爽留白与高对比胶囊操作，同时提供适合长时间运维值守与监控的深海青绿深色主题。
 - **工具箱三视图切换**：手机端默认 **4 列紧凑宫格**、桌面端默认 **4 列紧凑卡片**，右上角可随时切换 **宫格 / 列表 / 卡片** 并分别记住偏好。
-- **5 主入口 + 智能命令面板**：`概览` · `局域网` · `诊断` · `本机与路由` · `工具箱`，配合 `Ctrl / ⌘ + K` 智能意图命令面板（输入域名、IP、CIDR、MAC、时间戳或 `md5` / `aes` / `uuid` / `正则` 等关键词直达）与一键隐私脱敏。
-- **跨平台优雅降级**：默认免 root / 免管理员运行；在 Windows / macOS 上提供完整底层网络能力，在 Android 11+ 与 iOS 上基于系统合法 API 最大化实现并对受限字段给出清晰提示。
+- **5 主入口 + 智能命令面板**：`概览` · `局域网` · `诊断` · `本机与路由` · `工具箱`，配合 `Ctrl / ⌘ + K` 智能意图命令面板（输入域名、IP、CIDR、MAC、时间戳或 `md5` / `aes` / `配方` / `lint` / `ssh` / `正则` 等关键词直达）与一键隐私脱敏。
+- **跨平台优雅降级**：默认免 root / 免管理员运行；在 Windows / macOS 上提供完整底层网络、串口与本地 Shell 能力，在 Android 11+ 与 iOS 上基于系统合法 API 最大化实现并对受限字段给出清晰提示。
 
 ## 工具箱全览（6 大模块 · 38 个工具）
 
@@ -60,10 +64,10 @@
 | :--- | :--- |
 | **连通与测速 (6)** | 站点 / AI 连通性测试（内置 Google/YouTube/Gemini/ChatGPT/Grok 等 12 预设，支持自定义与代理）、**网络测速**（LibreSpeed 风格四宫格、多节点延迟优选与独立历史）、**专业打流**（双端 TCP 多流/UDP/双向/阶梯 NDR、iperf3 图形封装与历史对比）、定时掉线监控、代理连通测试（HTTP/SOCKS5）、HTTP 耗时诊断 |
 | **局域网与无线 (4)** | 独立端口扫描、mDNS / SSDP 服务发现、WOL 网络唤醒、Wi-Fi 扫描与分析（当前链路 / 周边扫描 / 2.4·5·6G 信道频谱图与推荐信道） |
-| **域名与站长 (5)** | ICP 备案查询（免 Key 一键查）、DNS 多源并发对比（含 DoH）、**SSL / TLS 证书检测（升级 · 支持批量巡检）**、WHOIS / RDAP、IP 归属地与 ASN |
-| **开发与抓包 (5)** | API 调试台、抓包与流量分析、正则测试器、Socket 调试助手（TCP/UDP/WS）、端口与协议速查 |
-| **计算与加密 (4)** | 编码与加密（10 合一）、子网掩码计算（IPv4/IPv6 CIDR/VLSM/聚合）、IP / MAC 换算（含离线 OUI）、带宽与 MTU 计算 |
-| **网工运维 (14)** | **配置安全体检 Lint（新 · 17 项离线基线/脱敏报告）**、**设备资产台账（零明文凭据/一键联动）**、**配置快照库（gzip 压缩/SHA-256 去重/Diff & HTML）**、**全协议终端（升级 · SSH/Telnet/串口/桌面本地 Shell/Xmodem & Ymodem）**、临时 TFTP / HTTP 服务、SNMP v1/v2c 监控、Syslog 日志接收器、IP 资产矩阵与 Diff、TWAMP-Light 探测、路径 MTU / 巨帧探测、配置对比 Diff、多厂商 CLI 速查、Cron 与配置转换、光功率与链路预算 |
+| **域名与站长 (5)** | ICP 备案查询（免 Key 一键查）、**DNS 多源并发对比（含 DoH / DoT TCP 853 / DNSSEC AD & RRSIG）**、**SSL / TLS 证书检测（支持批量巡检）**、WHOIS / RDAP、IP 归属地与 ASN |
+| **开发与抓包 (5)** | API 调试台、抓包与流量分析（HTTP 代理 + HAR 分析 + 活跃连接）、正则测试器、**Socket 调试助手（TCP / TLS / UDP / WS · 报文模板库 · `127.0.0.1` 规则 Mock 服务端）**、端口与协议速查 |
+| **计算与加密 (4)** | **编码与加密（11 合一 · 含 CyberChef 风格 18 算子配方管道）**、子网掩码计算（IPv4/IPv6 CIDR/VLSM/聚合）、IP / MAC 换算（含离线 OUI）、带宽与 MTU 计算 |
+| **网工运维 (14)** | **配置安全体检 Lint（17 项离线基线/脱敏报告）**、**设备资产台账（零明文凭据/一键联动）**、**配置快照库（gzip 压缩/SHA-256 去重/Diff & HTML）**、**全协议终端（SSH/Telnet/串口/桌面本地 Shell/Xmodem & Ymodem）**、临时 TFTP / HTTP 服务、SNMP v1/v2c 监控、Syslog 日志接收器、IP 资产矩阵与 Diff、TWAMP-Light 探测、路径 MTU / 巨帧探测、专业配置对比 Diff、10 厂商 156 条 CLI 速查、Cron 与配置转换、光功率与链路预算 |
 
 ## 版本更新记录
 
@@ -82,7 +86,7 @@
 - **本地配置快照库（新）**：`gzip + base64` 本地压缩存储（单份 ≤ 512 KB、每设备 ≤ 10 份、全局 ≤ 60 份，SHA-256 自动去重），支持 SSH 远程拉取与终端缓冲保存，任选 2 份一键送入配置 Diff 或导出离线 HTML 报告。
 - **终端体验打磨**：持久化高亮规则编辑器、实时行时间戳（自动跳过全屏 TUI）、内存命令历史（自动跳过密码提示）、断线重试、`Alt+1..9` / `Cmd+1..9` 切标签、SFTP 多选批量上传与桌面端轻量本地 Shell（macOS/Linux `/usr/bin/script` PTY；Windows stdio 管道模式）。
 - **MTR 与 DNS DoT 升级**：MTR 新增每跳迷你延迟火花线、ECMP `+N` 多路径徽章与 `P50 / P95 / P99` 统计；DNS 多源对比新增可选纯 Dart DoT（TCP 853 直连）并展示 `DNSSEC AD`、`RRSIG` 与响应字节数。
-- **Android 覆盖升级**：延续 `v2.5.0` 固定 RSA-4096 签名（`versionCode` `11 → 12`），`v2.5.0` 用户可直接覆盖安装。
+- **Android 覆盖升级**：延续 `v2.5.0` 固定 RSA-4096 签名（`versionCode` `11 → 12`），`v2.5.0+` 用户可直接覆盖安装。
 
 ### v2.5.0 — 拆分测速与打流、10 厂商 156 条 CLI、专业配置 Diff 与 Android 固定签名
 
@@ -191,6 +195,7 @@ flutter build ios --release --no-codesign
 
 ## 平台与合规说明
 
+- **本地安全与脱敏边界**：终端凭据库默认关闭（仅在主动设置主密码后使用 PBKDF2-100k + AES-256-GCM 加密本地存储）；资产台账、终端会话、配置导出与安全体检报告默认严格脱敏口令与密钥；配置对比 Diff、配置安全体检 Lint 与编解码配方管道均 100% 纯离线本地计算，绝不上传任何设备配置。
 - **macOS 沙盒说明**：由于直接调用系统 `/sbin/ping`、`/usr/sbin/arp`、`/sbin/route`、`/usr/sbin/netstat`、`/usr/sbin/lsof`，`macos/Runner/*.entitlements` 默认关闭了 `com.apple.security.app-sandbox`（适用于直接分发）。
 - **抓包代理边界**：一期为纯 Dart 零证书模式，不解密 TLS/HTTPS 明文流量；开启「允许局域网接入」时请仅在可信 Wi-Fi 网络下使用，使用完毕后及时停止代理。
 - **ICP 备案查询说明**：本应用不内置任何绕过工信部官网验证码的逻辑。默认使用 [UApiPro (uapis.cn)](https://uapis.cn/) 正式 OpenAPI 文档提供的免 Key 公开接口实现一键按域名查询，并在页面内提供工信部官网、站长之家、BeianX、爱站备案一键直达链接；也可在「设置 → ICP 备案查询 API（可选）」中覆盖为自己的合法第三方或自建接口（凭证仅存本机）。

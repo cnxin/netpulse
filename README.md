@@ -2,7 +2,7 @@
   <img src="assets/icon/netpulse_icon.png" width="84" height="84" alt="NetPulse Logo" />
 </p>
 
-<h1 align="center">NetPulse v2.5.0</h1>
+<h1 align="center">NetPulse v2.6.0</h1>
 
 <p align="center">
   跨平台现代网络诊断与开发工具箱，基于 <strong>Flutter</strong> 构建。<br />
@@ -54,7 +54,7 @@
 - **5 主入口 + 智能命令面板**：`概览` · `局域网` · `诊断` · `本机与路由` · `工具箱`，配合 `Ctrl / ⌘ + K` 智能意图命令面板（输入域名、IP、CIDR、MAC、时间戳或 `md5` / `aes` / `uuid` / `正则` 等关键词直达）与一键隐私脱敏。
 - **跨平台优雅降级**：默认免 root / 免管理员运行；在 Windows / macOS 上提供完整底层网络能力，在 Android 11+ 与 iOS 上基于系统合法 API 最大化实现并对受限字段给出清晰提示。
 
-## 工具箱全览（6 大模块 · 35 个工具）
+## 工具箱全览（6 大模块 · 37 个工具）
 
 | 模块 | 包含工具 |
 | :--- | :--- |
@@ -63,13 +63,20 @@
 | **域名与站长 (5)** | ICP 备案查询（免 Key 一键查）、DNS 多源并发对比（含 DoH）、**SSL / TLS 证书检测（升级 · 支持批量巡检）**、WHOIS / RDAP、IP 归属地与 ASN |
 | **开发与抓包 (5)** | API 调试台、抓包与流量分析、正则测试器、Socket 调试助手（TCP/UDP/WS）、端口与协议速查 |
 | **计算与加密 (4)** | 编码与加密（10 合一）、子网掩码计算（IPv4/IPv6 CIDR/VLSM/聚合）、IP / MAC 换算（含离线 OUI）、带宽与 MTU 计算 |
-| **网工运维 (11)** | **全协议终端（升级 · SSH/Telnet/串口/跳板/转发/SFTP 编辑/分屏/广播/一键打流）**、**临时 TFTP / HTTP 服务（新 · 刷固件/备份配置/30 分钟自动关闭）**、SNMP v1/v2c 监控、Syslog 日志接收器、IP 资产矩阵与 Diff、TWAMP-Light 探测、路径 MTU / 巨帧探测、配置对比 Diff、多厂商 CLI 速查、Cron 与配置转换、光功率与链路预算 |
+| **网工运维 (13)** | **设备资产台账（新 · 零明文凭据/一键联动）**、**配置快照库（新 · gzip 压缩/SHA-256 去重/Diff & HTML）**、**全协议终端（升级 · SSH/Telnet/串口/桌面本地 Shell/高亮规则/历史/快照/SFTP 批量上传）**、临时 TFTP / HTTP 服务、SNMP v1/v2c 监控、Syslog 日志接收器、IP 资产矩阵与 Diff、TWAMP-Light 探测、路径 MTU / 巨帧探测、配置对比 Diff、多厂商 CLI 速查、Cron 与配置转换、光功率与链路预算 |
 
 ## 版本更新记录
 
 > 完整更新日志与 Release 自动提取说明见 [CHANGELOG.md](CHANGELOG.md)；各历史版本安装包与 `SHA256SUMS.txt` 请前往 [Releases 页面](https://github.com/cnxin/netpulse/releases)。
 
-### v2.5.0 — 拆分测速与打流、10 厂商 156 条 CLI、专业配置 Diff 与 Android 固定签名（当前版本 ✅）
+### v2.6.0 — 设备资产台账、配置快照库、终端打磨与 MTR / DoT 升级（当前版本 ✅）
+- **统一设备资产台账（新）**：登记交换机、路由器、防火墙与服务器（零明文凭据），支持从终端会话与 WOL 一键同步、无凭据 JSON 导入导出，以及一键联动 `SSH / Telnet / SFTP / Ping / MTR / SNMP / 打流 / 快照 / WOL / mstsc`。
+- **本地配置快照库（新）**：`gzip + base64` 本地压缩存储（单份 ≤ 512 KB、每设备 ≤ 10 份、全局 ≤ 60 份，SHA-256 自动去重），支持 SSH 远程拉取与终端缓冲保存，任选 2 份一键送入配置 Diff 或导出离线 HTML 报告。
+- **终端体验打磨**：持久化高亮规则编辑器、实时行时间戳（自动跳过全屏 TUI）、内存命令历史（自动跳过密码提示）、断线重试、`Alt+1..9` / `Cmd+1..9` 切标签、SFTP 多选批量上传与桌面端轻量本地 Shell（macOS/Linux `/usr/bin/script` PTY；Windows stdio 管道模式）。
+- **MTR 与 DNS DoT 升级**：MTR 新增每跳迷你延迟火花线、ECMP `+N` 多路径徽章与 `P50 / P95 / P99` 统计；DNS 多源对比新增可选纯 Dart DoT（TCP 853 直连）并展示 `DNSSEC AD`、`RRSIG` 与响应字节数。
+- **Android 覆盖升级**：延续 `v2.5.0` 固定 RSA-4096 签名（`versionCode` `11 → 12`），`v2.5.0` 用户可直接覆盖安装。
+
+### v2.5.0 — 拆分测速与打流、10 厂商 156 条 CLI、专业配置 Diff 与 Android 固定签名
 
 - **Android 持久化正式签名**：接入固定 RSA-4096 Release Keystore（SHA-256：`AA:7D:F0:FD:55:3E:75:33:F0:9F:BD:78:A3:33:AD:96:1D:9A:4A:74:81:A7:13:3B:E8:70:88:A9:52:8F:62:48`）。从 `≤ v2.4.1` 升级至 `v2.5.0` 需最后一次卸载重装，之后所有版本均可直接覆盖安装并保留数据。
 - **拆分「网络测速」与「专业打流」**：公网 HTTP 测速独立为「网络测速」（四宫格卡片 + 节点延迟优选 + 独立历史），双端打流 / iperf3 / NDR 独立为「专业打流」。

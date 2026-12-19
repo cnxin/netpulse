@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
+import '../../../core/models/network_models.dart';
 import '../../../core/models/ops_models.dart';
 import '../../../core/services/snmp_service.dart';
 import '../../../core/state/app_controller.dart';
@@ -43,6 +44,19 @@ class _SnmpPageState extends State<SnmpPage> {
   List<SnmpVarBind> _oidResults = const [];
   String? _oidError;
   String _vendorFilter = '全部';
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final ctrl = AppScope.of(context);
+    final pending = ctrl.pending;
+    if (ctrl.activeToolId == ToolIds.snmp && pending != null && pending.toolInput != null) {
+      final consumed = ctrl.consumePending()!;
+      if (consumed.toolInput != null && consumed.toolInput!.isNotEmpty) {
+        _hostCtrl.text = consumed.toolInput!;
+      }
+    }
+  }
 
   @override
   void dispose() {

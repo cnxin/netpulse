@@ -76,7 +76,7 @@ const List<ToolModule> kToolModules = [
     id: ToolModuleIds.ops,
     title: '网工运维',
     shortTitle: '网工运维',
-    subtitle: '全协议终端（SSH/Telnet/串口）、临时 TFTP/HTTP、SNMP、Syslog、IP 矩阵、TWAMP 与配置 Diff',
+    subtitle: '设备资产台账、配置快照库、全协议终端（SSH/Telnet/串口/本地）、TFTP/HTTP、SNMP、Syslog 与配置 Diff',
     icon: Icons.engineering_rounded,
     tone: NpTone.violet,
   ),
@@ -203,7 +203,7 @@ const List<CodecSubItem> kCodecSubItems = [
   ),
 ];
 
-/// Ordered by functional module ([kToolModules]) — 35 tools total.
+/// Ordered by functional module ([kToolModules]) — 37 tools total.
 const List<ToolMeta> kBatch1Tools = [
   // ==================== 连通与测速 (6) ====================
   ToolMeta(
@@ -498,21 +498,51 @@ const List<ToolMeta> kBatch1Tools = [
     keywords: ['bandwidth', 'mbps', 'mtu', 'mss', 'wireguard', 'pppoe', '带宽', '网速', '传输'],
   ),
 
-  // ==================== 网工运维 (11) ====================
+  // ==================== 网工运维 (13) ====================
   ToolMeta(
     id: ToolIds.terminal,
     title: '全协议终端',
     shortTitle: '终端工作台',
-    subtitle: 'SSH/Telnet/串口、跳板机与 -L/-R 转发、SFTP 编辑/Diff、分屏广播、批量巡检与一键远端打流',
+    subtitle: 'SSH/Telnet/串口/桌面本地 Shell、高亮规则、命令历史、快照拉取、SFTP 批量上传与分屏广播',
     category: ToolModuleIds.ops,
     icon: Icons.terminal_rounded,
     tone: NpTone.accent,
     offline: true,
     badge: '升级',
     keywords: [
-      'ssh', 'sftp', 'telnet', 'serial', 'console', 'com', 'uart', 'tty', 'proxyjump',
-      'tunnel', 'forward', 'mstsc', 'rdp', 'split', 'broadcast', 'finalshell', 'securecrt',
-      'xterm', 'putty', '终端', '串口', '文件传输', '跳板', '端口转发', '分屏', '广播',
+      'ssh', 'sftp', 'telnet', 'serial', 'console', 'com', 'uart', 'tty', 'shell', 'local',
+      'proxyjump', 'tunnel', 'forward', 'mstsc', 'rdp', 'split', 'broadcast', 'finalshell',
+      'securecrt', 'xterm', 'putty', '终端', '串口', '本地终端', '文件传输', '跳板', '端口转发', '分屏', '广播',
+    ],
+  ),
+  ToolMeta(
+    id: ToolIds.assets,
+    title: '设备资产台账',
+    shortTitle: '资产台账',
+    subtitle: '统一管理交换机、路由器、防火墙与服务器（零明文凭据），一键联动 SSH / MTR / SNMP / 打流 / 快照 / WOL',
+    category: ToolModuleIds.ops,
+    icon: Icons.inventory_2_outlined,
+    tone: NpTone.violet,
+    offline: true,
+    badge: '新',
+    keywords: [
+      'asset', 'assets', 'inventory', 'cmdb', 'device', 'host', 'networkmanager', 'mstsc',
+      '资产', '台账', '设备', '清册', '主机', '交换机', '路由器', '防火墙', '服务器',
+    ],
+  ),
+  ToolMeta(
+    id: ToolIds.snapshots,
+    title: '配置快照库',
+    shortTitle: '配置快照',
+    subtitle: '本地压缩归档设备配置（SHA-256 去重），支持终端拉取/导入，任选两份直达配置 Diff 或 HTML 报告',
+    category: ToolModuleIds.ops,
+    icon: Icons.history_edu_rounded,
+    tone: NpTone.ok,
+    offline: true,
+    badge: '新',
+    keywords: [
+      'snapshot', 'snapshots', 'backup', 'oxidized', 'config', 'archive', 'diff', 'running-config',
+      '快照', '备份', '配置库', '归档', '版本', '对比', '审计',
     ],
   ),
   ToolMeta(

@@ -11,6 +11,8 @@ class TraceHop {
     this.ip,
     this.hostname,
     this.rttsMs = const [],
+    this.recentSamples = const [],
+    this.alternateIps = const [],
     this.sent = 0,
     this.lost = 0,
     this.geo,
@@ -23,6 +25,12 @@ class TraceHop {
   final String? ip;
   final String? hostname;
   final List<double> rttsMs;
+
+  /// Ordered recent probe outcomes (capped at 30); `null` indicates packet loss.
+  final List<double?> recentSamples;
+
+  /// Distinct alternate responder IPs observed at this same hop TTL (ECMP).
+  final List<String> alternateIps;
   final int sent;
   final int lost;
   final String? geo;
@@ -39,6 +47,24 @@ class TraceHop {
       rttsMs.isEmpty ? null : rttsMs.reduce((a, b) => a < b ? a : b);
   double? get worstMs =>
       rttsMs.isEmpty ? null : rttsMs.reduce((a, b) => a > b ? a : b);
+  double? get p50Ms => percentile(50);
+  double? get p95Ms => percentile(95);
+  double? get p99Ms => percentile(99);
+
+  /// Linearly interpolated percentile over [rttsMs] where [p] is in `[0, 100]`.
+  double? percentile(double p) {
+    if (rttsMs.isEmpty) return null;
+    if (rttsMs.length == 1) return rttsMs.first;
+    final sorted = List<double>.from(rttsMs)..sort();
+    final clamped = p.clamp(0.0, 100.0);
+    final pos = (clamped / 100.0) * (sorted.length - 1);
+    final lo = pos.floor();
+    final hi = pos.ceil();
+    if (lo == hi) return sorted[lo];
+    final frac = pos - lo;
+    return sorted[lo] + (sorted[hi] - sorted[lo]) * frac;
+  }
+
   double? get stdevMs {
     if (rttsMs.isEmpty) return null;
     if (rttsMs.length == 1) return 0.0;
@@ -55,6 +81,8 @@ class TraceHop {
     String? ip,
     String? hostname,
     List<double>? rttsMs,
+    List<double?>? recentSamples,
+    List<String>? alternateIps,
     int? sent,
     int? lost,
     String? geo,
@@ -68,6 +96,8 @@ class TraceHop {
       ip: ip ?? this.ip,
       hostname: hostname ?? this.hostname,
       rttsMs: rttsMs ?? this.rttsMs,
+      recentSamples: recentSamples ?? this.recentSamples,
+      alternateIps: alternateIps ?? this.alternateIps,
       sent: sent ?? this.sent,
       lost: lost ?? this.lost,
       geo: geo ?? this.geo,

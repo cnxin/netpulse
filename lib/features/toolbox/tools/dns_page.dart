@@ -8,7 +8,9 @@ import '../../../core/utils/formatters.dart';
 import '../../../core/widgets/np_components.dart';
 
 class DnsPage extends StatefulWidget {
-  const DnsPage({super.key});
+  const DnsPage({super.key, @visibleForTesting this.initialResults});
+
+  final List<DnsResolverResult>? initialResults;
 
   @override
   State<DnsPage> createState() => _DnsPageState();
@@ -22,7 +24,16 @@ class _DnsPageState extends State<DnsPage> {
   bool _loading = false;
   bool _initialized = false;
   DnsProxySpec? _detectedSysProxy;
+  final Set<String> _enabledDot = {};
   List<DnsResolverResult> _results = const [];
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.initialResults != null) {
+      _results = List<DnsResolverResult>.from(widget.initialResults!);
+    }
+  }
 
   @override
   void didChangeDependencies() {
@@ -32,7 +43,9 @@ class _DnsPageState extends State<DnsPage> {
       _initialized = true;
       _proxyHostCtrl.text = ctrl.dnsProxyHost;
       _proxyPortCtrl.text = '${ctrl.dnsProxyPort}';
-      _refreshSystemProxy();
+      if (ctrl.dnsProxyMode == 'system') {
+        _refreshSystemProxy();
+      }
     }
     final pending = ctrl.pending;
     if (pending?.toolInput != null) {
@@ -85,6 +98,7 @@ class _DnsPageState extends State<DnsPage> {
       proxyHost: _proxyHostCtrl.text.trim(),
       proxyPort: port,
       proxyOverseasOnly: ctrl.dnsProxyOverseasOnly,
+      enabledDotNames: _enabledDot,
     );
     if (!mounted) return;
     setState(() {
@@ -126,7 +140,7 @@ class _DnsPageState extends State<DnsPage> {
           children: [
             NpPageHeader(
               title: 'DNS 多源解析对比',
-              subtitle: '并发查询系统默认 DNS 与阿里 / 腾讯 / Cloudflare / Google DoH，快速发现分流或差异',
+              subtitle: '并发对比系统 DNS、DoH 与可选 DoT (TCP 853)，展示 DNSSEC AD 状态与响应体积',
               onBack: ctrl.closeActiveTool,
               trailing: const NpPill('联网'),
             ),
@@ -250,6 +264,29 @@ class _DnsPageState extends State<DnsPage> {
                         ),
                     ],
                   ),
+                  const SizedBox(height: 10),
+                  Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      Text('DoT (853)', style: TextStyle(fontSize: 12, color: t.muted)),
+                      for (final dot in DnsService.defaultDotResolvers)
+                        NpFilterChip(
+                          label: dot.name,
+                          selected: _enabledDot.contains(dot.name),
+                          onTap: () => setState(() {
+                            if (!_enabledDot.add(dot.name)) {
+                              _enabledDot.remove(dot.name);
+                            }
+                          }),
+                        ),
+                      Text(
+                        '直连 TLS 853（不经过 HTTP 代理）',
+                        style: TextStyle(fontSize: 11, color: t.muted),
+                      ),
+                    ],
+                  ),
                 ],
               ),
             ),
@@ -279,20 +316,48 @@ class _DnsPageState extends State<DnsPage> {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Row(
-                            children: [
-                              Expanded(
-                                child: Text(r.resolverName, style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: t.ink)),
-                              ),
-                              if (r.routeLabel != null) ...[
-                                NpPill(
-                                  r.routeLabel!,
-                                  tone: r.routeLabel == '直连' ? NpTone.muted : NpTone.violet,
+                          SizedBox(
+                            width: double.infinity,
+                            child: Wrap(
+                              alignment: WrapAlignment.spaceBetween,
+                              crossAxisAlignment: WrapCrossAlignment.center,
+                              spacing: 8,
+                              runSpacing: 6,
+                              children: [
+                                Text(
+                                  r.resolverName,
+                                  style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: t.ink),
                                 ),
-                                const SizedBox(width: 6),
+                                Wrap(
+                                  spacing: 6,
+                                  runSpacing: 4,
+                                  crossAxisAlignment: WrapCrossAlignment.center,
+                                  children: [
+                                    if (r.dnssecAd == true)
+                                      const NpPill(
+                                        'DNSSEC AD',
+                                        tone: NpTone.ok,
+                                        tooltip: '上游解析器已通过 DNSSEC 校验 (AD=1)',
+                                      ),
+                                    if (r.hasRrsig == true)
+                                      const NpPill('RRSIG', tone: NpTone.accent, mono: true),
+                                    if (r.responseBytes != null && r.responseBytes! > 0)
+                                      NpPill('${r.responseBytes} B', mono: true),
+                                    if (r.routeLabel != null)
+                                      NpPill(
+                                        r.routeLabel!,
+                                        tone: r.routeLabel == '直连' ? NpTone.muted : NpTone.violet,
+                                      ),
+                                    NpPill(
+                                      '${r.elapsedMs} ms',
+                                      mono: true,
+                                      rounded: false,
+                                      tone: r.error == null ? NpTone.ok : NpTone.err,
+                                    ),
+                                  ],
+                                ),
                               ],
-                              NpPill('${r.elapsedMs} ms', mono: true, rounded: false, tone: r.error == null ? NpTone.ok : NpTone.err),
-                            ],
+                            ),
                           ),
                           const SizedBox(height: 8),
                           if (r.error != null)

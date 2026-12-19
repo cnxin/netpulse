@@ -423,7 +423,9 @@ Future<TerminalSessionProfile?> showSaveSessionDialog(
     text: initial.name.isEmpty || initial.name == '新会话'
         ? (initial.protocol == TerminalProtocol.serial
             ? (initial.serialPath.isEmpty ? '串口会话' : initial.serialPath.split('/').last)
-            : (initial.host.isEmpty ? '新会话' : initial.host))
+            : initial.protocol == TerminalProtocol.local
+                ? (initial.serialPath.isEmpty ? '本地 Shell' : initial.serialPath.split(RegExp(r'[/\\]')).last)
+                : (initial.host.isEmpty ? '新会话' : initial.host))
         : initial.name,
   );
   final groupCtrl = TextEditingController(text: initial.group.isEmpty ? '默认分组' : initial.group);

@@ -113,6 +113,27 @@ class TerminalHighlighter {
   bool _inAltScreen = false;
   List<(RegExp, String)> _compiled = const [];
 
+  bool get inAltScreen => _inAltScreen;
+
+  /// Updates ANSI color and alt-screen state without modifying [chunk].
+  void observe(String chunk) {
+    if (chunk.isEmpty) return;
+    for (final m in AnsiUtils.ansiRe.allMatches(chunk)) {
+      _trackSeq(m.group(0)!);
+    }
+  }
+
+  void _trackSeq(String seq) {
+    if (seq == '\x1B[?1049h' || seq == '\x1B[?47h') {
+      _inAltScreen = true;
+    } else if (seq == '\x1B[?1049l' || seq == '\x1B[?47l') {
+      _inAltScreen = false;
+    } else if (seq.startsWith('\x1B[') && seq.endsWith('m')) {
+      final body = seq.substring(2, seq.length - 1);
+      _inColor = body.isNotEmpty && body != '0';
+    }
+  }
+
   void setRules(List<HighlightRule> rules) {
     final next = <(RegExp, String)>[];
     for (final r in rules) {
@@ -125,7 +146,11 @@ class TerminalHighlighter {
   }
 
   String apply(String chunk) {
-    if (chunk.isEmpty || _compiled.isEmpty) return chunk;
+    if (chunk.isEmpty) return chunk;
+    if (_compiled.isEmpty) {
+      observe(chunk);
+      return chunk;
+    }
     final out = StringBuffer();
     var cursor = 0;
     for (final m in AnsiUtils.ansiRe.allMatches(chunk)) {
@@ -134,14 +159,7 @@ class TerminalHighlighter {
         out.write((!_inAltScreen && !_inColor) ? _highlightPlain(plain) : plain);
       }
       final seq = m.group(0)!;
-      if (seq == '\x1B[?1049h' || seq == '\x1B[?47h') {
-        _inAltScreen = true;
-      } else if (seq == '\x1B[?1049l' || seq == '\x1B[?47l') {
-        _inAltScreen = false;
-      } else if (seq.startsWith('\x1B[') && seq.endsWith('m')) {
-        final body = seq.substring(2, seq.length - 1);
-        _inColor = body.isNotEmpty && body != '0';
-      }
+      _trackSeq(seq);
       out.write(seq);
       cursor = m.end;
     }
@@ -173,6 +191,40 @@ class TerminalHighlighter {
     }
     if (pos < text.length) buf.write(text.substring(pos));
     return buf.toString();
+  }
+}
+
+/// Prefixes non-empty incoming terminal lines with dim `[HH:mm:ss] ` timestamps.
+/// Automatically skips stamping when [skip] is true (e.g. inside alt-screen TUIs).
+class TerminalLineTimestamper {
+  bool _atLineStart = true;
+
+  void reset() => _atLineStart = true;
+
+  String apply(String chunk, {bool skip = false, DateTime? now}) {
+    if (chunk.isEmpty) return chunk;
+    if (skip) {
+      _atLineStart = chunk.endsWith('\n');
+      return chunk;
+    }
+    final dt = now ?? DateTime.now();
+    String p2(int n) => n.toString().padLeft(2, '0');
+    final stamp = '\x1B[90m[${p2(dt.hour)}:${p2(dt.minute)}:${p2(dt.second)}]\x1B[0m ';
+    final lines = chunk.split('\n');
+    final out = StringBuffer();
+    for (var i = 0; i < lines.length; i++) {
+      final line = lines[i];
+      if (_atLineStart && line.replaceAll('\r', '').isNotEmpty) {
+        out.write(stamp);
+        _atLineStart = false;
+      }
+      out.write(line);
+      if (i < lines.length - 1) {
+        out.write('\n');
+        _atLineStart = true;
+      }
+    }
+    return out.toString();
   }
 }
 

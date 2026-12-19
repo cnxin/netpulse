@@ -158,6 +158,7 @@ class TerminalStore {
   static const String _profilesKey = 'np_term_profiles_v1';
   static const String _knownHostsKey = 'np_term_known_hosts_v1';
   static const String _buttonsKey = 'np_term_buttons_v1';
+  static const String _highlightsKey = 'np_term_highlights_v1';
 
   static Future<List<TerminalSessionProfile>> loadProfiles() async {
     try {
@@ -243,5 +244,27 @@ class TerminalStore {
   static Future<void> saveQuickButtons(List<QuickButton> buttons) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_buttonsKey, jsonEncode(buttons.map((b) => b.toJson()).toList()));
+  }
+
+  static Future<List<HighlightRule>> loadHighlightRules() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString(_highlightsKey);
+      if (raw == null || raw.isEmpty) return List<HighlightRule>.from(kDefaultHighlightRules);
+      final list = jsonDecode(raw);
+      if (list is! List) return List<HighlightRule>.from(kDefaultHighlightRules);
+      return list
+          .whereType<Map<String, dynamic>>()
+          .map(HighlightRule.fromJson)
+          .where((r) => r.name.isNotEmpty && r.pattern.isNotEmpty)
+          .toList();
+    } catch (_) {
+      return List<HighlightRule>.from(kDefaultHighlightRules);
+    }
+  }
+
+  static Future<void> saveHighlightRules(List<HighlightRule> rules) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString(_highlightsKey, jsonEncode(rules.map((r) => r.toJson()).toList()));
   }
 }

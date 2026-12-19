@@ -93,6 +93,7 @@ class NpTerminalInput extends StatefulWidget {
     this.terminalViewKey,
     this.autofocus = false,
     this.isConnected = false,
+    this.onSwitchTab,
   });
 
   final Terminal terminal;
@@ -103,6 +104,7 @@ class NpTerminalInput extends StatefulWidget {
   final GlobalKey<TerminalViewState>? terminalViewKey;
   final bool autofocus;
   final bool isConnected;
+  final ValueChanged<int>? onSwitchTab;
 
   @override
   State<NpTerminalInput> createState() => NpTerminalInputState();
@@ -290,6 +292,18 @@ class NpTerminalInputState extends State<NpTerminalInput> with TextInputClient {
       return KeyEventResult.handled;
     }
 
+    // Alt+1..9 (and Cmd+1..9 on Apple) switches terminal tabs when callback is wired.
+    if (widget.onSwitchTab != null &&
+        !ctrl &&
+        !shift &&
+        ((alt && !meta) || (isApple && meta && !alt))) {
+      final tabIdx = _digitTabIndex(key);
+      if (tabIdx != null) {
+        widget.onSwitchTab!(tabIdx);
+        return KeyEventResult.handled;
+      }
+    }
+
     // Let OS/app Meta shortcuts (Cmd+K/Q/W/H/M) and Alt+F4 propagate normally.
     if (meta || (alt && key == LogicalKeyboardKey.f4)) {
       return KeyEventResult.ignored;
@@ -349,6 +363,19 @@ class NpTerminalInputState extends State<NpTerminalInput> with TextInputClient {
     // Do not swallow printable keys (so platform TextInput / IME receives them),
     // but skip parent Flutter focus handlers (so Space doesn't trigger Activate/Scroll).
     return KeyEventResult.skipRemainingHandlers;
+  }
+
+  static int? _digitTabIndex(LogicalKeyboardKey key) {
+    if (key == LogicalKeyboardKey.digit1 || key == LogicalKeyboardKey.numpad1) return 0;
+    if (key == LogicalKeyboardKey.digit2 || key == LogicalKeyboardKey.numpad2) return 1;
+    if (key == LogicalKeyboardKey.digit3 || key == LogicalKeyboardKey.numpad3) return 2;
+    if (key == LogicalKeyboardKey.digit4 || key == LogicalKeyboardKey.numpad4) return 3;
+    if (key == LogicalKeyboardKey.digit5 || key == LogicalKeyboardKey.numpad5) return 4;
+    if (key == LogicalKeyboardKey.digit6 || key == LogicalKeyboardKey.numpad6) return 5;
+    if (key == LogicalKeyboardKey.digit7 || key == LogicalKeyboardKey.numpad7) return 6;
+    if (key == LogicalKeyboardKey.digit8 || key == LogicalKeyboardKey.numpad8) return 7;
+    if (key == LogicalKeyboardKey.digit9 || key == LogicalKeyboardKey.numpad9) return 8;
+    return null;
   }
 
   static TerminalKey? _mapSpecialKey(LogicalKeyboardKey key) {

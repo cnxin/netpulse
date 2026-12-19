@@ -420,14 +420,31 @@ class TracerouteService {
           r.status == IcmpProbeStatus.error ||
           r.status == IcmpProbeStatus.unsupported;
       final nextRtts = List<double>.from(prev.rttsMs);
+      final nextSamples = List<double?>.from(prev.recentSamples);
       if (!isLoss) {
-        nextRtts.add((r.rttMs ?? 0.1).clamp(0.05, 60000.0));
+        final sample = (r.rttMs ?? 0.1).clamp(0.05, 60000.0);
+        nextRtts.add(sample);
         if (nextRtts.length > _maxRttSamples) {
           nextRtts.removeRange(0, nextRtts.length - _maxRttSamples);
         }
+        nextSamples.add(sample);
+      } else {
+        nextSamples.add(null);
       }
-      final ip = (r.ip != null && r.ip!.isNotEmpty) ? r.ip : prev.ip;
-      final cached = ip != null ? _geoCache[ip] : null;
+      if (nextSamples.length > 30) {
+        nextSamples.removeRange(0, nextSamples.length - 30);
+      }
+      final responderIp = (r.ip != null && r.ip!.isNotEmpty) ? r.ip! : null;
+      final primaryIp = (prev.ip != null && prev.ip!.isNotEmpty) ? prev.ip : responderIp;
+      final nextAlts = List<String>.from(prev.alternateIps);
+      if (responderIp != null &&
+          primaryIp != null &&
+          responderIp != primaryIp &&
+          !nextAlts.contains(responderIp) &&
+          nextAlts.length < 8) {
+        nextAlts.add(responderIp);
+      }
+      final cached = primaryIp != null ? _geoCache[primaryIp] : null;
       final clearFlag = r.status == IcmpProbeStatus.reply ||
           r.status == IcmpProbeStatus.ttlExceeded ||
           isTargetHit;
@@ -435,8 +452,10 @@ class TracerouteService {
           ? formatUnreachableFlag(r.code, isIpv6: actualV6)
           : null;
       hopsByNum[ttl] = prev.copyWith(
-        ip: ip,
+        ip: primaryIp,
         rttsMs: nextRtts,
+        recentSamples: nextSamples,
+        alternateIps: nextAlts,
         sent: prev.sent + 1,
         lost: prev.lost + (isLoss ? 1 : 0),
         geo: prev.geo ?? cached?.geo,
@@ -446,7 +465,7 @@ class TracerouteService {
         isTarget: prev.isTarget || isTargetHit,
       );
       if (!isLoss) {
-        queueGeo(ttl, ip);
+        queueGeo(ttl, primaryIp);
       }
     }
 
@@ -889,12 +908,29 @@ class TracerouteService {
             nextRtts.removeRange(0, nextRtts.length - _maxRttSamples);
           }
           final isLost = parsed.isTimeout || parsed.rttsMs.isEmpty;
-          final ip = parsed.ip ?? prev.ip;
-          final cached = ip != null ? _geoCache[ip] : null;
-          final hit = ip != null && ip == targetIp;
+          final nextSamples = List<double?>.from(prev.recentSamples)
+            ..add(isLost ? null : parsed.rttsMs.last);
+          if (nextSamples.length > 30) {
+            nextSamples.removeRange(0, nextSamples.length - 30);
+          }
+          final responderIp = (parsed.ip != null && parsed.ip!.isNotEmpty) ? parsed.ip! : null;
+          final primaryIp = (prev.ip != null && prev.ip!.isNotEmpty) ? prev.ip : responderIp;
+          final nextAlts = List<String>.from(prev.alternateIps);
+          if (responderIp != null &&
+              primaryIp != null &&
+              responderIp != primaryIp &&
+              !nextAlts.contains(responderIp) &&
+              nextAlts.length < 8) {
+            nextAlts.add(responderIp);
+          }
+          final cached = primaryIp != null ? _geoCache[primaryIp] : null;
+          final hit = (primaryIp != null && primaryIp == targetIp) ||
+              (responderIp != null && responderIp == targetIp);
           hopsByNum[parsed.hop] = prev.copyWith(
-            ip: ip,
+            ip: primaryIp,
             rttsMs: nextRtts,
+            recentSamples: nextSamples,
+            alternateIps: nextAlts,
             sent: prev.sent + 1,
             lost: prev.lost + (isLost ? 1 : 0),
             geo: prev.geo ?? cached?.geo,
@@ -902,7 +938,7 @@ class TracerouteService {
             isTarget: prev.isTarget || hit,
           );
           if (hit) onTargetHit(parsed.hop);
-          if (!isLost) queueGeo(parsed.hop, ip);
+          if (!isLost) queueGeo(parsed.hop, primaryIp);
           onEmit(true);
         }
         try {

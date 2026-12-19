@@ -7,9 +7,11 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:xterm/xterm.dart';
 
+import '../../../core/models/network_models.dart';
 import '../../../core/models/terminal_models.dart';
 import '../../../core/services/credential_vault.dart';
 import '../../../core/services/linux_monitor_service.dart';
+import '../../../core/services/local_shell_transport.dart';
 import '../../../core/services/serial_transport.dart';
 import '../../../core/services/sftp_service.dart';
 import '../../../core/services/ssh_transport.dart';
@@ -23,6 +25,7 @@ import '../../../core/widgets/np_components.dart';
 import 'terminal_advanced_dialogs.dart';
 import 'terminal_dialogs.dart';
 import 'terminal_input.dart';
+import 'terminal_v26_dialogs.dart';
 
 /// Unified Terminal Workbench (v2.3.0):
 /// SSH + Telnet + Serial Console, FinalShell-style Linux monitor & SFTP,
@@ -57,6 +60,7 @@ class _TermTab {
   final GlobalKey<NpTerminalInputState> inputKey = GlobalKey<NpTerminalInputState>();
   final TerminalStreamCodec codec;
   final TerminalHighlighter highlighter;
+  final TerminalLineTimestamper timestamper = TerminalLineTimestamper();
   final TextEditingController hostCtrl;
   final TextEditingController portCtrl;
   final TextEditingController userCtrl;
@@ -84,6 +88,12 @@ class _TermTab {
 
   bool hexMode = false;
   bool highlightEnabled = true;
+  bool timestampsEnabled = false;
+  bool showHistoryBar = false;
+  final List<String> commandHistory = [];
+  String inputDraft = '';
+  String recentPlainTail = '';
+  bool awaitingSecretPrompt = false;
   bool dtr = true;
   bool rts = true;
   bool ctrlMod = false;
@@ -123,6 +133,9 @@ class _TermTab {
             supportsDtrRts: true,
             isPlaintext: true,
           ),
+        TerminalProtocol.local => TerminalCapabilities(
+            supportsResize: !LocalShellTransport.isPipeModeDefault,
+          ),
       };
 
   String get title {
@@ -130,6 +143,10 @@ class _TermTab {
     if (profile.protocol == TerminalProtocol.serial) {
       final p = profile.serialPath;
       return p.isEmpty ? 'Serial' : p.split('/').last;
+    }
+    if (profile.protocol == TerminalProtocol.local) {
+      final p = profile.serialPath;
+      return p.isEmpty ? '本地 Shell' : p.split(RegExp(r'[/\\]')).last;
     }
     final h = hostCtrl.text.trim();
     return h.isEmpty ? profile.protocol.name.toUpperCase() : h;
@@ -186,9 +203,12 @@ class _TerminalPageState extends State<TerminalPage> {
   List<TerminalSessionProfile> _savedProfiles = const [];
   Map<String, KnownHostEntry> _knownHosts = {};
   List<QuickButton> _quickButtons = List<QuickButton>.from(kDefaultQuickButtons);
+  List<HighlightRule> _highlightRules = List<HighlightRule>.from(kDefaultHighlightRules);
   List<SerialPortInfo> _serialPorts = const [];
   bool _hasVault = false;
   bool _serialLoading = false;
+  bool _persistedLoaded = false;
+  PendingNavigation? _pendingTarget;
 
   // Layout toggles
   bool _showLeft = true;
@@ -217,6 +237,67 @@ class _TerminalPageState extends State<TerminalPage> {
   }
 
   @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final ctrl = AppScope.of(context);
+    final pending = ctrl.pending;
+    if (ctrl.activeToolId == ToolIds.terminal &&
+        pending != null &&
+        (pending.terminalProfileId != null || pending.terminalHost != null)) {
+      _pendingTarget = ctrl.consumePending();
+      if (_persistedLoaded) {
+        WidgetsBinding.instance.addPostFrameCallback((_) => _applyPendingTarget());
+      }
+    }
+  }
+
+  void _applyPendingTarget() {
+    final p = _pendingTarget;
+    if (p == null || !mounted) return;
+    _pendingTarget = null;
+    TerminalSessionProfile? target;
+    if (p.terminalProfileId != null && p.terminalProfileId!.isNotEmpty) {
+      target = _savedProfiles.where((e) => e.id == p.terminalProfileId).firstOrNull;
+    }
+    if (target == null) {
+      final proto = TerminalProtocol.fromWire(p.terminalProtocol);
+      final host = (p.terminalHost ?? '').trim();
+      final port = (p.terminalPort ?? proto.defaultPort).clamp(0, 65535);
+      target = TerminalSessionProfile(
+        id: 'tmp_nav_${DateTime.now().microsecondsSinceEpoch}',
+        name: host.isEmpty ? '新会话' : host,
+        protocol: proto,
+        host: host,
+        port: port == 0 ? proto.defaultPort : port,
+      );
+    }
+    final canReuse = _tabs.length == 1 &&
+        _tabs.first.status == 'idle' &&
+        _tabs.first.profile.id.startsWith('tmp_') &&
+        _tabs.first.profile.host.isEmpty;
+    if (canReuse) {
+      final tab = _tabs.first;
+      setState(() {
+        tab.profile = target!;
+        tab.hostCtrl.text = target.host;
+        tab.portCtrl.text = '${target.port == 0 ? target.protocol.defaultPort : target.port}';
+        tab.userCtrl.text = target.username;
+        tab.codec.charset = target.charset;
+      });
+    } else {
+      _addTab(profile: target);
+    }
+    if (p.terminalOpenSftp && target.protocol == TerminalProtocol.ssh) {
+      setState(() {
+        _bottomPane = 'sftp';
+        _showBottom = true;
+        _mobilePane = 'sftp';
+      });
+    }
+    showNotice(context, '已载入 ${target.endpointLabel}，点击「连接」即可建立会话');
+  }
+
+  @override
   void dispose() {
     _broadcastCtrl.dispose();
     _searchCtrl.dispose();
@@ -233,20 +314,29 @@ class _TerminalPageState extends State<TerminalPage> {
       TerminalStore.loadKnownHosts(),
       TerminalStore.loadQuickButtons(),
       CredentialVault.instance.hasVault(),
+      TerminalStore.loadHighlightRules(),
     ]);
     if (!mounted) return;
+    final loadedRules = results[4] as List<HighlightRule>;
     setState(() {
       _savedProfiles = results[0] as List<TerminalSessionProfile>;
       _knownHosts = results[1] as Map<String, KnownHostEntry>;
       _quickButtons = results[2] as List<QuickButton>;
       _hasVault = results[3] as bool;
+      _highlightRules = loadedRules;
+      _persistedLoaded = true;
+      for (final tab in _tabs) {
+        tab.highlighter.setRules(loadedRules);
+      }
     });
+    _applyPendingTarget();
   }
 
   _TermTab _addTab({TerminalSessionProfile? profile}) {
     final seq = _tabSeq++;
     final prof = profile ?? TerminalSessionProfile(id: 'tmp_$seq', name: '新会话');
     final tab = _TermTab(id: 'tab_$seq', profile: prof);
+    tab.highlighter.setRules(_highlightRules);
     _bindTerminalCallbacks(tab);
     _writeWelcome(tab);
     setState(() {
@@ -257,9 +347,12 @@ class _TerminalPageState extends State<TerminalPage> {
   }
 
   void _writeWelcome(_TermTab tab) {
+    final protos = PlatformInfo.isDesktop
+        ? 'SSH · Telnet · Serial Console · 本地 Shell'
+        : 'SSH · Telnet · Serial Console';
     tab.terminal.write(
-      '\x1B[1;36mNetPulse 全协议终端工作台\x1B[0m  \x1B[90m(SSH · Telnet · Serial Console)\x1B[0m\r\n'
-      '\x1B[90m• 在上方选择协议并填写主机/串口后点击「连接」；支持多标签、关键字高亮、安全慢粘贴与日志录制。\r\n'
+      '\x1B[1;36mNetPulse 全协议终端工作台\x1B[0m  \x1B[90m($protos)\x1B[0m\r\n'
+      '\x1B[90m• 在上方选择协议并填写主机/串口后点击「连接」；支持多标签（Alt+1..9 切换）、自定义高亮规则、行时间戳与配置快照抓取。\r\n'
       '• 默认凭据仅保存在当前会话内存；如需持久化保存，请在「会话」面板解锁/创建本地加密凭据库。\x1B[0m\r\n\r\n',
     );
   }
@@ -282,13 +375,16 @@ class _TerminalPageState extends State<TerminalPage> {
         out = '\x1B$out';
         if (mounted) setState(() => tab.altMod = false);
       }
-      if (out == '\r' && tab.profile.protocol != TerminalProtocol.ssh) {
+      if (out == '\r' &&
+          tab.profile.protocol != TerminalProtocol.ssh &&
+          tab.profile.protocol != TerminalProtocol.local) {
         out = switch (tab.profile.lineEnding) {
           'lf' => '\n',
           'crlf' => '\r\n',
           _ => '\r',
         };
       }
+      _trackInputHistory(tab, text);
       if (tab.profile.localEcho) {
         tab.terminal.write(text == '\r' ? '\r\n' : text);
       }
@@ -299,11 +395,93 @@ class _TerminalPageState extends State<TerminalPage> {
     };
   }
 
+  static final RegExp _secretPromptRe = RegExp(
+    r'(password|passphrase|passcode|pin|口令|密码|verification code|otp)\s*[:：]\s*$',
+    caseSensitive: false,
+  );
+
+  void _updateSecretPromptState(_TermTab tab, String decoded) {
+    final plain = AnsiUtils.stripAnsi(decoded);
+    if (plain.isEmpty) return;
+    final combined = '${tab.recentPlainTail}$plain';
+    tab.recentPlainTail = combined.length > 160 ? combined.substring(combined.length - 160) : combined;
+    final lastLine = tab.recentPlainTail.split(RegExp(r'[\r\n]+')).last;
+    if (_secretPromptRe.hasMatch(lastLine)) {
+      tab.awaitingSecretPrompt = true;
+    } else if (plain.contains('\n')) {
+      tab.awaitingSecretPrompt = false;
+    }
+  }
+
+  void _trackInputHistory(_TermTab tab, String text) {
+    if (tab.ctrlMod || tab.altMod || tab.highlighter.inAltScreen) return;
+    if (text == '\r' || text == '\n') {
+      final raw = tab.inputDraft;
+      tab.inputDraft = '';
+      if (tab.awaitingSecretPrompt) return;
+      final cmd = raw.trim();
+      if (cmd.isEmpty || cmd.length > 240 || raw.startsWith(' ')) return;
+      tab.commandHistory.remove(cmd);
+      tab.commandHistory.insert(0, cmd);
+      if (tab.commandHistory.length > 50) {
+        tab.commandHistory.removeRange(50, tab.commandHistory.length);
+      }
+      if (mounted && (tab.showHistoryBar || tab.commandHistory.length <= 2)) {
+        setState(() {});
+      }
+    } else if (text == '\x7f' || text == '\x08') {
+      if (tab.inputDraft.isNotEmpty) {
+        final runes = tab.inputDraft.runes.toList();
+        runes.removeLast();
+        tab.inputDraft = String.fromCharCodes(runes);
+      }
+    } else if (text == '\x03' || text == '\x15' || text == '\x04') {
+      tab.inputDraft = '';
+    } else if (!text.startsWith('\x1B') && text.runes.every((r) => r >= 0x20 && r != 0x7F)) {
+      if (tab.inputDraft.length + text.length <= 512) {
+        tab.inputDraft += text;
+      }
+    }
+  }
+
+  Future<void> _editHighlightRules() async {
+    final updated = await showHighlightRulesDialog(context, _highlightRules);
+    if (updated == null || !mounted) return;
+    setState(() {
+      _highlightRules = updated;
+      for (final tab in _tabs) {
+        tab.highlighter.setRules(updated);
+      }
+    });
+    await TerminalStore.saveHighlightRules(updated);
+    if (mounted) showNotice(context, '已保存 ${updated.length} 条高亮规则');
+  }
+
+  Future<void> _captureSnapshot(_TermTab tab) async {
+    final sshTr = tab.transport is SshTransport && tab.isConnected ? tab.transport as SshTransport : null;
+    final res = await showCaptureSnapshotDialog(
+      context,
+      deviceName: tab.title,
+      host: tab.profile.protocol == TerminalProtocol.local ? '' : tab.profile.host,
+      bufferText: tab.terminal.buffer.getText(),
+      sshClient: sshTr?.client,
+    );
+    if (res == null || !mounted) return;
+    if (res.deduplicated) {
+      showNotice(context, '与该设备最新快照 SHA-256 相同，已跳过重复保存');
+    } else {
+      final evict = res.evictedCount > 0 ? '（已清理 ${res.evictedCount} 份旧快照）' : '';
+      showNotice(context, '已保存配置快照到「配置快照库」$evict');
+    }
+  }
+
   void _syncProfileFromInputs(_TermTab tab) {
     final port = int.tryParse(tab.portCtrl.text.trim()) ?? tab.profile.protocol.defaultPort;
+    final noPort = tab.profile.protocol == TerminalProtocol.serial ||
+        tab.profile.protocol == TerminalProtocol.local;
     tab.profile = tab.profile.copyWith(
       host: tab.hostCtrl.text.trim(),
-      port: tab.profile.protocol == TerminalProtocol.serial ? 0 : port.clamp(1, 65535),
+      port: noPort ? 0 : port.clamp(1, 65535),
       username: tab.userCtrl.text.trim().isEmpty ? 'root' : tab.userCtrl.text.trim(),
     );
   }
@@ -357,8 +535,14 @@ class _TerminalPageState extends State<TerminalPage> {
     _syncProfileFromInputs(tab);
     final prof = tab.profile;
 
-    if (prof.protocol != TerminalProtocol.serial && prof.host.isEmpty) {
+    if (prof.protocol != TerminalProtocol.serial &&
+        prof.protocol != TerminalProtocol.local &&
+        prof.host.isEmpty) {
       showNotice(context, '请输入目标主机 IP 或域名');
+      return;
+    }
+    if (prof.protocol == TerminalProtocol.local && !LocalShellTransport.isSupportedPlatform) {
+      showNotice(context, LocalShellTransport.unsupportedReason);
       return;
     }
     if (prof.protocol == TerminalProtocol.serial && !SerialTransport.isSupportedPlatform) {
@@ -475,6 +659,17 @@ class _TerminalPageState extends State<TerminalPage> {
             stopBits: tab.profile.stopBits,
             flowControl: tab.profile.flowControl,
           );
+        case TerminalProtocol.local:
+          final shells = LocalShellTransport.availableShells();
+          final shellPath = tab.profile.serialPath.isEmpty && shells.isNotEmpty
+              ? shells.first.$1
+              : tab.profile.serialPath;
+          tab.profile = tab.profile.copyWith(serialPath: shellPath);
+          tr = await LocalShellTransport.connect(
+            shell: shellPath,
+            cols: cols,
+            rows: rows,
+          );
       }
 
       if (!mounted || !_tabs.contains(tab)) {
@@ -484,6 +679,10 @@ class _TerminalPageState extends State<TerminalPage> {
 
       tab.transport = tr;
       tab.codec.charset = tab.profile.charset;
+      tab.timestamper.reset();
+      tab.inputDraft = '';
+      tab.recentPlainTail = '';
+      tab.awaitingSecretPrompt = false;
       tab.outSub = tr.output.listen((bytes) {
         if (bytes.isEmpty) return;
         if (tab.hexMode) {
@@ -494,7 +693,16 @@ class _TerminalPageState extends State<TerminalPage> {
           final decoded = tab.codec.decode(bytes);
           if (decoded.isEmpty) return;
           tab.logRecorder?.write(decoded);
-          final shown = tab.highlightEnabled ? tab.highlighter.apply(decoded) : decoded;
+          _updateSecretPromptState(tab, decoded);
+          var shown = decoded;
+          if (tab.highlightEnabled) {
+            shown = tab.highlighter.apply(shown);
+          } else {
+            tab.highlighter.observe(shown);
+          }
+          if (tab.timestampsEnabled) {
+            shown = tab.timestamper.apply(shown, skip: tab.highlighter.inAltScreen);
+          }
           tab.terminal.write(shown);
         }
       });
@@ -624,66 +832,24 @@ class _TerminalPageState extends State<TerminalPage> {
   Future<void> _sftpUpload(_TermTab tab) async {
     final sftp = tab.sftp;
     if (sftp == null || !tab.isConnected) return;
-    XFile? picked;
+    List<XFile> pickedList;
     try {
-      picked = await openFile();
+      pickedList = await openFiles();
     } catch (e) {
       if (mounted) showNotice(context, '无法打开文件选择器：$e');
       return;
     }
-    if (picked == null || picked.path.isEmpty) return;
-    final file = File(picked.path);
-    final total = await file.length();
-    final name = picked.name.isEmpty ? picked.path.split(Platform.pathSeparator).last : picked.name;
-    final remotePath = SftpService.joinPath(tab.sftpPath, name);
-    final taskId = 'up_${DateTime.now().microsecondsSinceEpoch}';
-    _updateTransfer(
-      tab,
-      SftpTransferTask(
-        id: taskId,
-        direction: 'upload',
-        fileName: name,
-        remotePath: remotePath,
-        transferred: 0,
-        total: total,
-        status: 'running',
-      ),
-    );
-    try {
-      await sftp.uploadFile(
-        localPath: picked.path,
-        remotePath: remotePath,
-        onProgress: (n) => _updateTransfer(
-          tab,
-          SftpTransferTask(
-            id: taskId,
-            direction: 'upload',
-            fileName: name,
-            remotePath: remotePath,
-            transferred: n,
-            total: total,
-            status: 'running',
-          ),
-        ),
-        isCancelled: () => tab.cancelledTransfers.contains(taskId),
-      );
-      _updateTransfer(
-        tab,
-        SftpTransferTask(
-          id: taskId,
-          direction: 'upload',
-          fileName: name,
-          remotePath: remotePath,
-          transferred: total,
-          total: total,
-          status: 'done',
-        ),
-      );
-      if (mounted) {
-        showNotice(context, '已上传 $name');
-        unawaited(_loadSftp(tab));
-      }
-    } catch (e) {
+    final validFiles = pickedList.where((f) => f.path.isNotEmpty).toList();
+    if (validFiles.isEmpty) return;
+    var okCount = 0;
+    var seq = 0;
+    for (final picked in validFiles) {
+      if (!tab.isConnected || tab.sftp != sftp) break;
+      final file = File(picked.path);
+      final total = await file.length();
+      final name = picked.name.isEmpty ? picked.path.split(Platform.pathSeparator).last : picked.name;
+      final remotePath = SftpService.joinPath(tab.sftpPath, name);
+      final taskId = 'up_${DateTime.now().microsecondsSinceEpoch}_${seq++}';
       _updateTransfer(
         tab,
         SftpTransferTask(
@@ -693,10 +859,64 @@ class _TerminalPageState extends State<TerminalPage> {
           remotePath: remotePath,
           transferred: 0,
           total: total,
-          status: 'error',
-          error: '$e',
+          status: 'running',
         ),
       );
+      try {
+        await sftp.uploadFile(
+          localPath: picked.path,
+          remotePath: remotePath,
+          onProgress: (n) => _updateTransfer(
+            tab,
+            SftpTransferTask(
+              id: taskId,
+              direction: 'upload',
+              fileName: name,
+              remotePath: remotePath,
+              transferred: n,
+              total: total,
+              status: 'running',
+            ),
+          ),
+          isCancelled: () => tab.cancelledTransfers.contains(taskId),
+        );
+        _updateTransfer(
+          tab,
+          SftpTransferTask(
+            id: taskId,
+            direction: 'upload',
+            fileName: name,
+            remotePath: remotePath,
+            transferred: total,
+            total: total,
+            status: 'done',
+          ),
+        );
+        okCount++;
+      } catch (e) {
+        _updateTransfer(
+          tab,
+          SftpTransferTask(
+            id: taskId,
+            direction: 'upload',
+            fileName: name,
+            remotePath: remotePath,
+            transferred: 0,
+            total: total,
+            status: 'error',
+            error: '$e',
+          ),
+        );
+      }
+    }
+    if (mounted && okCount > 0) {
+      showNotice(
+        context,
+        validFiles.length == 1
+            ? '已上传 ${validFiles.first.name}'
+            : '批量上传完成：成功 $okCount/${validFiles.length} 个文件',
+      );
+      unawaited(_loadSftp(tab));
     }
   }
 
@@ -913,7 +1133,9 @@ class _TerminalPageState extends State<TerminalPage> {
     });
     await sendSlowPaste(
       text: cfg.text,
-      lineEnding: tab.profile.protocol == TerminalProtocol.ssh ? 'cr' : tab.profile.lineEnding,
+      lineEnding: (tab.profile.protocol == TerminalProtocol.ssh || tab.profile.protocol == TerminalProtocol.local)
+          ? 'cr'
+          : tab.profile.lineEnding,
       lineDelayMs: cfg.lineDelayMs,
       charDelayMs: cfg.charDelayMs,
       writeText: (s) => tab.transport?.write(tab.codec.encode(s)),
@@ -965,7 +1187,9 @@ class _TerminalPageState extends State<TerminalPage> {
     }
     unawaited(runQuickButtonCommand(
       template: btn.command,
-      lineEnding: tab.profile.protocol == TerminalProtocol.ssh ? 'cr' : tab.profile.lineEnding,
+      lineEnding: (tab.profile.protocol == TerminalProtocol.ssh || tab.profile.protocol == TerminalProtocol.local)
+          ? 'cr'
+          : tab.profile.lineEnding,
       writeText: (s) => tab.transport?.write(tab.codec.encode(s)),
       isCancelled: () => !tab.isConnected,
     ));
@@ -976,6 +1200,7 @@ class _TerminalPageState extends State<TerminalPage> {
         TerminalProtocol.ssh => t.accent,
         TerminalProtocol.telnet => t.warn,
         TerminalProtocol.serial => t.violet,
+        TerminalProtocol.local => t.ok,
       };
 
   @override
@@ -1016,6 +1241,14 @@ class _TerminalPageState extends State<TerminalPage> {
                   tone: NpTone.warn,
                   icon: Icons.usb_off_rounded,
                   message: SerialTransport.unsupportedReason,
+                ),
+              ],
+              if (tab.profile.protocol == TerminalProtocol.local && PlatformInfo.isWindows) ...[
+                const SizedBox(height: 6),
+                const NpBanner(
+                  tone: NpTone.muted,
+                  icon: Icons.terminal_rounded,
+                  message: 'Windows 本地 Shell 为轻量 stdio 管道模式（未内置 ConPTY），适合常规命令与脚本，不支持 vim/top 等全屏交互程序。',
                 ),
               ],
               const SizedBox(height: 8),
@@ -1144,7 +1377,8 @@ class _TerminalPageState extends State<TerminalPage> {
       if (ok != true || !mounted) return;
     }
     for (final target in targets) {
-      final eol = target.profile.protocol == TerminalProtocol.ssh
+      final eol = (target.profile.protocol == TerminalProtocol.ssh ||
+              target.profile.protocol == TerminalProtocol.local)
           ? '\r'
           : switch (target.profile.lineEnding) {
               'lf' => '\n',
@@ -1326,16 +1560,32 @@ class _TerminalPageState extends State<TerminalPage> {
             scrollDirection: Axis.horizontal,
             child: NpSegmented<TerminalProtocol>(
               value: proto,
-              items: const [
-                (TerminalProtocol.ssh, 'SSH'),
-                (TerminalProtocol.telnet, 'Telnet'),
-                (TerminalProtocol.serial, 'Serial'),
+              items: [
+                const (TerminalProtocol.ssh, 'SSH'),
+                const (TerminalProtocol.telnet, 'Telnet'),
+                const (TerminalProtocol.serial, 'Serial'),
+                if (PlatformInfo.isDesktop) const (TerminalProtocol.local, '本地'),
               ],
               onChanged: (next) {
                 if (next == proto) return;
                 setState(() {
-                  tab.profile = tab.profile.copyWith(protocol: next, port: next.defaultPort);
-                  if (next != TerminalProtocol.serial) tab.portCtrl.text = '${next.defaultPort}';
+                  var nextSerial = tab.profile.serialPath;
+                  if (next == TerminalProtocol.local) {
+                    final shells = LocalShellTransport.availableShells();
+                    if (!LocalShellTransport.isAllowedShell(nextSerial) && shells.isNotEmpty) {
+                      nextSerial = shells.first.$1;
+                    }
+                  } else if (proto == TerminalProtocol.local) {
+                    nextSerial = '';
+                  }
+                  tab.profile = tab.profile.copyWith(
+                    protocol: next,
+                    port: next.defaultPort,
+                    serialPath: nextSerial,
+                  );
+                  if (next != TerminalProtocol.serial && next != TerminalProtocol.local) {
+                    tab.portCtrl.text = '${next.defaultPort}';
+                  }
                 });
                 if (next == TerminalProtocol.serial && _serialPorts.isEmpty) {
                   unawaited(_refreshSerialPorts());
@@ -1343,7 +1593,21 @@ class _TerminalPageState extends State<TerminalPage> {
               },
             ),
           ),
-          if (proto != TerminalProtocol.serial) ...[
+          if (proto == TerminalProtocol.local) ...[
+            Builder(builder: (_) {
+              final shells = LocalShellTransport.availableShells();
+              final currentShell = shells.any((e) => e.$1 == tab.profile.serialPath)
+                  ? tab.profile.serialPath
+                  : (shells.isNotEmpty ? shells.first.$1 : '');
+              return NpDropdown<String>(
+                value: currentShell,
+                height: 36,
+                mono: true,
+                items: shells.isEmpty ? const [('', '当前平台不支持')] : shells,
+                onChanged: (v) => setState(() => tab.profile = tab.profile.copyWith(serialPath: v)),
+              );
+            }),
+          ] else if (proto != TerminalProtocol.serial) ...[
             SizedBox(
               width: isMobile ? 160 : 190,
               height: 36,
@@ -1436,14 +1700,16 @@ class _TerminalPageState extends State<TerminalPage> {
           ],
           if (tab.isConnected)
             NpGhostButton(
-              label: proto == TerminalProtocol.serial ? '关闭' : '断开',
+              label: (proto == TerminalProtocol.serial || proto == TerminalProtocol.local) ? '关闭' : '断开',
               icon: Icons.link_off_rounded,
               height: 34,
               onPressed: () => unawaited(_disconnect(tab)),
             )
           else
             NpCtaButton(
-              label: proto == TerminalProtocol.serial ? '打开' : '连接',
+              label: proto == TerminalProtocol.serial
+                  ? '打开'
+                  : (proto == TerminalProtocol.local ? '启动' : '连接'),
               icon: Icons.play_arrow_rounded,
               height: 34,
               loading: tab.isConnecting,
@@ -1586,6 +1852,10 @@ class _TerminalPageState extends State<TerminalPage> {
               child: Row(
                 children: [
                   NpPill(tab.statusMessage, tone: tone, dot: true),
+                  if (tab.status == 'error' || tab.status == 'disconnected') ...[
+                    const SizedBox(width: 4),
+                    _miniToggle(t, '重试', true, () => unawaited(_connect(tab))),
+                  ],
                   const SizedBox(width: 8),
                   NpDropdown<TerminalCharset>(
                     value: tab.codec.charset,
@@ -1599,6 +1869,17 @@ class _TerminalPageState extends State<TerminalPage> {
                   ),
                   const SizedBox(width: 6),
                   _miniToggle(t, '高亮', tab.highlightEnabled, () => setState(() => tab.highlightEnabled = !tab.highlightEnabled)),
+                  const SizedBox(width: 2),
+                  _miniToggle(t, '规则', false, () => unawaited(_editHighlightRules())),
+                  const SizedBox(width: 4),
+                  _miniToggle(t, '时间戳', tab.timestampsEnabled, () => setState(() => tab.timestampsEnabled = !tab.timestampsEnabled)),
+                  const SizedBox(width: 4),
+                  _miniToggle(
+                    t,
+                    tab.commandHistory.isEmpty ? '历史' : '历史(${tab.commandHistory.length})',
+                    tab.showHistoryBar,
+                    () => setState(() => tab.showHistoryBar = !tab.showHistoryBar),
+                  ),
                   const SizedBox(width: 4),
                   _miniToggle(t, '搜索', _showSearch, () {
                     setState(() => _showSearch = !_showSearch);
@@ -1694,6 +1975,14 @@ class _TerminalPageState extends State<TerminalPage> {
                     const SizedBox(width: 4),
                     _miniToggle(t, '广播', _showBroadcast, () => setState(() => _showBroadcast = !_showBroadcast)),
                   ],
+                  const SizedBox(width: 4),
+                  _miniToggle(t, '快照', false, () => unawaited(_captureSnapshot(tab))),
+                  const SizedBox(width: 4),
+                  _miniToggle(t, '到底', false, () {
+                    if (tab.scrollController.hasClients) {
+                      tab.scrollController.jumpTo(tab.scrollController.position.maxScrollExtent);
+                    }
+                  }),
                   const SizedBox(width: 4),
                   _miniToggle(t, '清屏', false, () {
                     tab.terminal.buffer.clear();
@@ -1810,6 +2099,12 @@ class _TerminalPageState extends State<TerminalPage> {
                               focusNode: tab.focusNode,
                               terminalViewKey: tab.viewKey,
                               isConnected: tab.isConnected,
+                              onSwitchTab: (idx) {
+                                if (idx >= 0 && idx < _tabs.length && idx != _activeIdx) {
+                                  setState(() => _activeIdx = idx);
+                                  _tabs[idx].focusNode.requestFocus();
+                                }
+                              },
                               onScrollToBottom: () {
                                 if (tab.scrollController.hasClients) {
                                   tab.scrollController.jumpTo(tab.scrollController.position.maxScrollExtent);
@@ -1838,8 +2133,84 @@ class _TerminalPageState extends State<TerminalPage> {
               ),
             ),
           ),
+          if (tab.showHistoryBar && focused) _buildHistoryBar(t, tab),
           if (_showBroadcast && focused) _buildBroadcastBar(t, tab),
           if (isMobile) _buildMobileKeyBar(t, tab),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildHistoryBar(NetPulseTokens t, _TermTab tab) {
+    return Container(
+      height: 36,
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+      decoration: BoxDecoration(
+        color: t.surface2,
+        border: Border(top: BorderSide(color: t.border)),
+      ),
+      child: Row(
+        children: [
+          Icon(Icons.history_rounded, size: 14, color: t.muted),
+          const SizedBox(width: 6),
+          if (tab.commandHistory.isEmpty)
+            Expanded(
+              child: Text(
+                '暂无命令历史（仅当前标签内存保存，自动跳过密码提示输入）',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontSize: 11, color: t.muted),
+              ),
+            )
+          else
+            Expanded(
+              child: ListView.separated(
+                scrollDirection: Axis.horizontal,
+                itemCount: tab.commandHistory.length,
+                separatorBuilder: (_, _) => const SizedBox(width: 6),
+                itemBuilder: (_, i) {
+                  final cmd = tab.commandHistory[i];
+                  return Tooltip(
+                    message: '点击填入命令行（不自动回车）：$cmd',
+                    child: InkWell(
+                      onTap: () {
+                        if (!tab.isConnected) return;
+                        tab.terminal.textInput(cmd);
+                        tab.focusNode.requestFocus();
+                      },
+                      borderRadius: BorderRadius.circular(999),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 3),
+                        alignment: Alignment.center,
+                        decoration: BoxDecoration(
+                          color: t.surface,
+                          borderRadius: BorderRadius.circular(999),
+                          border: Border.all(color: t.border),
+                        ),
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 220),
+                          child: Text(
+                            cmd,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: kMonoStyle.copyWith(fontSize: 11, color: t.ink2),
+                          ),
+                        ),
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ),
+          if (tab.commandHistory.isNotEmpty)
+            InkWell(
+              onTap: () => setState(() => tab.commandHistory.clear()),
+              borderRadius: BorderRadius.circular(6),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
+                child: Text('清空', style: TextStyle(fontSize: 11, color: t.muted)),
+              ),
+            ),
         ],
       ),
     );
@@ -2392,8 +2763,17 @@ class _TerminalPageState extends State<TerminalPage> {
                   if (mounted) showNotice(context, '创建失败：$e');
                 }
               }),
-              _iconBtn(t, Icons.upload_rounded, '上传文件', () => unawaited(_sftpUpload(tab))),
+              _iconBtn(t, Icons.upload_rounded, '上传文件（支持多选）', () => unawaited(_sftpUpload(tab))),
             ],
+          ),
+          Padding(
+            padding: const EdgeInsets.only(top: 3),
+            child: Text(
+              '支持一次多选批量上传（为保持零额外原生插件，暂不含系统拖放上传）',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(fontSize: 10.5, color: t.muted),
+            ),
           ),
           if (tab.transfers.isNotEmpty)
             SizedBox(

@@ -30,6 +30,9 @@ class _ProbePageState extends State<ProbePage> {
 
   /// `ping` | `tcping` | `batch` | `trace`
   String _section = PlatformInfo.canPing ? 'ping' : 'tcping';
+  String? _traceHost;
+  bool _traceMtr = false;
+  int _traceEpoch = 0;
   IpStack _stack = IpStack.auto;
   int _intervalSec = 1;
   int _maxCount = 0; // 0 = continuous
@@ -54,7 +57,17 @@ class _ProbePageState extends State<ProbePage> {
       final consumed = ctrl.consumePending()!;
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
-        _jumpAndRun(consumed.probeMode ?? _mode, consumed.probeHost!, consumed.probePort);
+        if (consumed.probeSection == 'trace') {
+          _stop();
+          setState(() {
+            _section = 'trace';
+            _traceHost = consumed.probeHost;
+            _traceMtr = consumed.probeAutoMtr;
+            _traceEpoch++;
+          });
+        } else {
+          _jumpAndRun(consumed.probeMode ?? _mode, consumed.probeHost!, consumed.probePort);
+        }
       });
     }
   }
@@ -239,7 +252,11 @@ class _ProbePageState extends State<ProbePage> {
             if (_section == 'batch')
               BatchProbeView(onJumpSingle: _jumpAndRun)
             else if (_section == 'trace')
-              const TracerouteView()
+              TracerouteView(
+                initialHost: _traceHost,
+                initialMtr: _traceMtr,
+                triggerEpoch: _traceEpoch,
+              )
             else
               _buildSingleProbe(context, t, ctrl, isTcp, wide, medium),
           ],

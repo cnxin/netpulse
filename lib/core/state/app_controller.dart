@@ -41,6 +41,8 @@ class PendingNavigation {
     this.probeMode,
     this.probeHost,
     this.probePort,
+    this.probeSection,
+    this.probeAutoMtr = false,
     this.routeQuery,
     this.toolInput,
     this.codecTab,
@@ -50,11 +52,19 @@ class PendingNavigation {
     this.benchHost,
     this.benchPort,
     this.benchToken,
+    this.terminalProfileId,
+    this.terminalProtocol,
+    this.terminalHost,
+    this.terminalPort,
+    this.terminalOpenSftp = false,
+    this.snapshotDeviceFilter,
   });
 
   final ProbeMode? probeMode;
   final String? probeHost;
   final int? probePort;
+  final String? probeSection; // e.g. 'trace'
+  final bool probeAutoMtr;
   final String? routeQuery;
   final String? toolInput;
   final String? codecTab;
@@ -64,6 +74,12 @@ class PendingNavigation {
   final String? benchHost;
   final int? benchPort;
   final String? benchToken;
+  final String? terminalProfileId;
+  final String? terminalProtocol; // 'ssh' | 'telnet' | 'serial' | 'local'
+  final String? terminalHost;
+  final int? terminalPort;
+  final bool terminalOpenSftp;
+  final String? snapshotDeviceFilter;
 }
 
 class AppController extends ChangeNotifier {
@@ -675,6 +691,48 @@ class AppController extends ChangeNotifier {
     _navigateTo(
       tab: MainTab.probe,
       pending: PendingNavigation(probeMode: mode, probeHost: host, probePort: port),
+    );
+  }
+
+  void jumpToTraceroute(String host, {bool mtr = false}) {
+    final clean = host.trim();
+    if (clean.isEmpty) return;
+    _navigateTo(
+      tab: MainTab.probe,
+      pending: PendingNavigation(
+        probeSection: 'trace',
+        probeHost: clean,
+        probeAutoMtr: mtr,
+      ),
+    );
+  }
+
+  void openTerminalTarget({
+    String? profileId,
+    String protocol = 'ssh',
+    String? host,
+    int? port,
+    bool openSftp = false,
+  }) {
+    _navigateTo(
+      tab: MainTab.toolbox,
+      activeToolId: ToolIds.terminal,
+      pending: PendingNavigation(
+        terminalProfileId: profileId,
+        terminalProtocol: protocol,
+        terminalHost: host?.trim(),
+        terminalPort: port,
+        terminalOpenSftp: openSftp,
+      ),
+    );
+  }
+
+  void openSnapshotsForDevice(String deviceKeyOrName) {
+    final clean = deviceKeyOrName.trim();
+    _navigateTo(
+      tab: MainTab.toolbox,
+      activeToolId: ToolIds.snapshots,
+      pending: clean.isEmpty ? null : PendingNavigation(snapshotDeviceFilter: clean),
     );
   }
 

@@ -105,11 +105,11 @@ Wi-Fi:
   });
 
   group('ToolModule registry', () {
-    test('groups all 35 unique tools into the 6 defined modules without gaps', () {
+    test('groups all 37 unique tools into the 6 defined modules without gaps', () {
       expect(kToolModules.length, 6);
-      expect(kAllTools.length, 35);
+      expect(kAllTools.length, 37);
       final ids = kAllTools.map((t) => t.id).toSet();
-      expect(ids.length, 35);
+      expect(ids.length, 37);
 
       final moduleIds = kToolModules.map((m) => m.id).toSet();
       for (final tool in kAllTools) {
@@ -117,7 +117,7 @@ Wi-Fi:
         expect(tool.categoryLabel, isNot('工具'));
       }
       final groupedCount = kToolModules.fold<int>(0, (sum, m) => sum + toolsInModule(m.id).length);
-      expect(groupedCount, 35);
+      expect(groupedCount, 37);
     });
   });
 

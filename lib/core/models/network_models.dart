@@ -455,6 +455,9 @@ class DnsResolverResult {
     this.error,
     this.statusCode,
     this.routeLabel,
+    this.dnssecAd,
+    this.hasRrsig,
+    this.responseBytes,
   });
 
   final String resolverName;
@@ -464,6 +467,9 @@ class DnsResolverResult {
   final String? error;
   final int? statusCode;
   final String? routeLabel;
+  final bool? dnssecAd;
+  final bool? hasRrsig;
+  final int? responseBytes;
 
   Set<String> get normalizedData =>
       answers.map((a) => a.data.trim().toLowerCase().replaceAll(RegExp(r'\.$'), '')).toSet();
@@ -660,4 +666,6 @@ class ToolIds {
   static const twamp = 'twamp';
   static const terminal = 'terminal';
   static const fileServer = 'file_server';
+  static const assets = 'assets';
+  static const snapshots = 'snapshots';
 }

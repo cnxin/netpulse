@@ -5,7 +5,8 @@ import 'package:flutter/foundation.dart';
 enum TerminalProtocol {
   ssh('ssh', 'SSH', 22),
   telnet('telnet', 'Telnet', 23),
-  serial('serial', 'Serial 串口', 0);
+  serial('serial', 'Serial 串口', 0),
+  local('local', '本地 Shell', 0);
 
   const TerminalProtocol(this.wire, this.label, this.defaultPort);
   final String wire;
@@ -15,6 +16,7 @@ enum TerminalProtocol {
   static TerminalProtocol fromWire(String? w) => switch (w) {
         'telnet' => TerminalProtocol.telnet,
         'serial' => TerminalProtocol.serial,
+        'local' => TerminalProtocol.local,
         _ => TerminalProtocol.ssh,
       };
 }
@@ -130,6 +132,9 @@ class TerminalSessionProfile {
     if (protocol == TerminalProtocol.serial) {
       final p = serialPath.isEmpty ? '未选串口' : serialPath;
       return '$p · $baudRate-$dataBits-${parity[0].toUpperCase()}-$stopBits';
+    }
+    if (protocol == TerminalProtocol.local) {
+      return serialPath.isEmpty ? '本地 Shell' : serialPath;
     }
     final u = (protocol == TerminalProtocol.ssh && username.isNotEmpty) ? '$username@' : '';
     return '$u$host:$port';
@@ -325,10 +330,16 @@ class HighlightRule {
   final String ansiCode;
   final bool enabled;
 
-  HighlightRule copyWith({bool? enabled}) => HighlightRule(
-        name: name,
-        pattern: pattern,
-        ansiCode: ansiCode,
+  HighlightRule copyWith({
+    String? name,
+    String? pattern,
+    String? ansiCode,
+    bool? enabled,
+  }) =>
+      HighlightRule(
+        name: name ?? this.name,
+        pattern: pattern ?? this.pattern,
+        ansiCode: ansiCode ?? this.ansiCode,
         enabled: enabled ?? this.enabled,
       );
 
@@ -354,6 +365,19 @@ const List<HighlightRule> kDefaultHighlightRules = [
   HighlightRule(name: '接口名', pattern: r'\b(?:GigabitEthernet|Ten-GigabitEthernet|TenGigabitEthernet|FastEthernet|Ethernet|Eth-Trunk|Vlanif|Vlan|LoopBack|Loopback|GE|XGE|XGigabitEthernet|Gi|Fa|Te|Po|Lo|eth|ens|enp|wlan|bond|br)\d+(?:[/.:]\d+)*\b', ansiCode: '36'),
   HighlightRule(name: 'IPv4 地址', pattern: r'\b(?:(?:25[0-5]|2[0-4]\d|[01]?\d\d?)\.){3}(?:25[0-5]|2[0-4]\d|[01]?\d\d?)(?:/\d{1,2})?\b', ansiCode: '1;35'),
   HighlightRule(name: 'MAC 地址', pattern: r'\b(?:[0-9a-fA-F]{2}[:-]){5}[0-9a-fA-F]{2}\b|\b(?:[0-9a-fA-F]{4}\.){2}[0-9a-fA-F]{4}\b', ansiCode: '34'),
+];
+
+/// Curated ANSI SGR color swatches for the highlight rules editor.
+const List<({String name, String ansiCode, int colorValue})> kHighlightAnsiSwatches = [
+  (name: '亮绿', ansiCode: '1;32', colorValue: 0xFF34D399),
+  (name: '亮红', ansiCode: '1;31', colorValue: 0xFFF87171),
+  (name: '亮黄', ansiCode: '1;33', colorValue: 0xFFFBBF24),
+  (name: '青色', ansiCode: '36', colorValue: 0xFF22D3EE),
+  (name: '亮青', ansiCode: '1;36', colorValue: 0xFF67E8F9),
+  (name: '亮紫', ansiCode: '1;35', colorValue: 0xFFC084FC),
+  (name: '蓝色', ansiCode: '1;34', colorValue: 0xFF60A5FA),
+  (name: '灰暗', ansiCode: '90', colorValue: 0xFF94A3B8),
+  (name: '亮白', ansiCode: '1;37', colorValue: 0xFFF8FAFC),
 ];
 
 @immutable

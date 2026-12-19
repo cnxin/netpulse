@@ -8,6 +8,7 @@ import '../../core/utils/formatters.dart';
 import '../../core/widgets/np_components.dart';
 import 'tools/address_convert_page.dart';
 import 'tools/api_debug_page.dart';
+import 'tools/assets_page.dart';
 import 'tools/bandwidth_calc_page.dart';
 import 'tools/bench_page.dart';
 import 'tools/capture_page.dart';
@@ -29,6 +30,7 @@ import 'tools/reference_page.dart';
 import 'tools/regex_page.dart';
 import 'tools/service_discovery_page.dart';
 import 'tools/site_check_page.dart';
+import 'tools/snapshots_page.dart';
 import 'tools/snmp_page.dart';
 import 'tools/socket_debug_page.dart';
 import 'tools/speedtest_page.dart';
@@ -95,6 +97,8 @@ class _ToolboxPageState extends State<ToolboxPage> {
       ToolIds.twamp => const TwampPage(),
       ToolIds.terminal => const TerminalPage(),
       ToolIds.fileServer => const FileServerPage(),
+      ToolIds.assets => const AssetsPage(),
+      ToolIds.snapshots => const SnapshotsPage(),
       _ => const SubnetCalcPage(),
     };
   }

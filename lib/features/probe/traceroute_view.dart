@@ -13,7 +13,18 @@ import '../../core/utils/platform_info.dart';
 import '../../core/widgets/np_components.dart';
 
 class TracerouteView extends StatefulWidget {
-  const TracerouteView({super.key});
+  const TracerouteView({
+    super.key,
+    this.initialHost,
+    this.initialMtr = false,
+    this.triggerEpoch = 0,
+    @visibleForTesting this.initialHops,
+  });
+
+  final String? initialHost;
+  final bool initialMtr;
+  final int triggerEpoch;
+  final List<TraceHop>? initialHops;
 
   @override
   State<TracerouteView> createState() => _TracerouteViewState();
@@ -39,6 +50,41 @@ class _TracerouteViewState extends State<TracerouteView> {
   StreamSubscription<TraceUpdate>? _sub;
 
   bool get _supportsUdpChoice => PlatformInfo.isAndroid || PlatformInfo.isLinux;
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.initialHost != null && widget.initialHost!.trim().isNotEmpty) {
+      _hostCtrl.text = widget.initialHost!.trim();
+    }
+    _mtr = widget.initialMtr;
+    if (widget.initialHops != null) {
+      _hops = List<TraceHop>.from(widget.initialHops!);
+      _round = _hops.fold<int>(0, (m, h) => math.max(m, h.sent));
+    } else if (widget.triggerEpoch > 0 && _hostCtrl.text.trim().isNotEmpty) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _start(AppScope.of(context));
+      });
+    }
+  }
+
+  @override
+  void didUpdateWidget(TracerouteView oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (widget.triggerEpoch != oldWidget.triggerEpoch &&
+        widget.initialHost != null &&
+        widget.initialHost!.trim().isNotEmpty) {
+      setState(() {
+        _hostCtrl.text = widget.initialHost!.trim();
+        _mtr = widget.initialMtr;
+      });
+      if (widget.initialHops == null && widget.triggerEpoch > 0) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) _start(AppScope.of(context));
+        });
+      }
+    }
+  }
 
   @override
   void dispose() {
@@ -108,16 +154,17 @@ class _TracerouteViewState extends State<TracerouteView> {
 
   void _copyResults(bool zh) {
     final header = zh
-        ? '#\t节点\t丢包率\t发送\t最近\t平均\t最快\t最慢\t抖动\t归属地'
-        : '#\tHost\tLoss%\tSnt\tLast\tAvg\tBest\tWrst\tStDev\tGeo';
+        ? '#\t节点\t丢包率\t发送\t最近\t平均\t最快\t最慢\tP95\t抖动\tECMP\t归属地'
+        : '#\tHost\tLoss%\tSnt\tLast\tAvg\tBest\tWrst\tP95\tStDev\tECMP\tGeo';
     final rows = _hops.map((h) {
       final geo = [h.geo, h.asn].where((e) => e != null && e.isNotEmpty).join(' ');
       final hostText = h.ip == null
           ? '*'
           : (h.flag != null && h.flag!.isNotEmpty ? '${h.ip} ${h.flag}' : h.ip!);
+      final ecmp = h.alternateIps.join(',');
       return '${h.hop}\t$hostText\t${h.lossPercent.toStringAsFixed(0)}%\t${h.sent}\t'
           '${_fmtMs(h.lastMs)}\t${_fmtMs(h.avgMs)}\t${_fmtMs(h.bestMs)}\t'
-          '${_fmtMs(h.worstMs)}\t${_fmtMs(h.stdevMs)}\t$geo';
+          '${_fmtMs(h.worstMs)}\t${_fmtMs(h.p95Ms)}\t${_fmtMs(h.stdevMs)}\t$ecmp\t$geo';
     });
     copyWithToast(context, [header, ...rows].join('\n'), label: '已复制路由追踪结果');
   }
@@ -297,6 +344,7 @@ class _TracerouteViewState extends State<TracerouteView> {
               : LayoutBuilder(
                   builder: (context, c) {
                     final wide = c.maxWidth >= 660;
+                    final extraWide = c.maxWidth >= 820;
                     return Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
@@ -314,6 +362,13 @@ class _TracerouteViewState extends State<TracerouteView> {
                                   child: Text('#', style: _hdrStyle(t)),
                                 ),
                                 Expanded(child: Text(zh ? '节点' : 'Host', style: _hdrStyle(t))),
+                                if (extraWide)
+                                  _hdrCell(
+                                    zh ? '趋势' : 'Trend',
+                                    '最近 30 次探测延迟火花线（红线表示丢包）',
+                                    64,
+                                    t,
+                                  ),
                                 _hdrCell(
                                   zh ? '丢包 (发)' : 'Loss% (Snt)',
                                   zh ? '丢包率与已发包数 (Loss% / Snt)' : '丢包 (发)',
@@ -323,31 +378,38 @@ class _TracerouteViewState extends State<TracerouteView> {
                                 _hdrCell(
                                   zh ? '最近' : 'Last',
                                   zh ? '最近一次延迟 (Last, ms)' : '最近 (ms)',
-                                  58,
+                                  54,
                                   t,
                                 ),
                                 _hdrCell(
                                   zh ? '平均' : 'Avg',
                                   zh ? '平均延迟 (Avg, ms)' : '平均 (ms)',
-                                  58,
+                                  54,
                                   t,
                                 ),
                                 _hdrCell(
                                   zh ? '最快' : 'Best',
                                   zh ? '最小延迟 (Best, ms)' : '最快 (ms)',
-                                  58,
+                                  54,
                                   t,
                                 ),
                                 _hdrCell(
                                   zh ? '最慢' : 'Wrst',
                                   zh ? '最大延迟 (Wrst, ms)' : '最慢 (ms)',
-                                  58,
+                                  54,
                                   t,
                                 ),
+                                if (extraWide)
+                                  _hdrCell(
+                                    'P95',
+                                    '第 95 百分位延迟 (ms)',
+                                    52,
+                                    t,
+                                  ),
                                 _hdrCell(
                                   zh ? '抖动' : 'StDev',
                                   zh ? '延迟标准差 (StDev, ms)' : '抖动 / 标准差 (ms)',
-                                  56,
+                                  52,
                                   t,
                                 ),
                               ],
@@ -358,7 +420,8 @@ class _TracerouteViewState extends State<TracerouteView> {
                           physics: const NeverScrollableScrollPhysics(),
                           itemCount: _hops.length,
                           separatorBuilder: (_, _) => Divider(height: 1, color: t.border),
-                          itemBuilder: (_, i) => _buildHopRow(context, t, _hops[i], maxAvg, wide, zh),
+                          itemBuilder: (_, i) =>
+                              _buildHopRow(context, t, _hops[i], maxAvg, wide, extraWide, zh),
                         ),
                       ],
                     );
@@ -389,6 +452,7 @@ class _TracerouteViewState extends State<TracerouteView> {
     TraceHop h,
     double maxAvg,
     bool wide,
+    bool extraWide,
     bool zh,
   ) {
     final avg = h.avgMs;
@@ -397,6 +461,7 @@ class _TracerouteViewState extends State<TracerouteView> {
         h.lossPercent >= 50 ? NpTone.err : (h.lossPercent > 0 ? NpTone.warn : NpTone.ok);
     final barColor = avg == null ? t.surface2 : (avg > 150 ? t.err : (avg > 80 ? t.warn : t.chart1));
     final geoText = [h.geo, h.asn].where((e) => e != null && e.isNotEmpty).join(' · ');
+    final hasSpark = h.recentSamples.length >= 2;
 
     final hostColumn = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -421,6 +486,16 @@ class _TracerouteViewState extends State<TracerouteView> {
                   tone: NpTone.ok,
                   rounded: false,
                   padding: EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
+                ),
+              if (h.alternateIps.isNotEmpty)
+                NpPill(
+                  '+${h.alternateIps.length} ECMP',
+                  tone: NpTone.violet,
+                  mono: true,
+                  rounded: false,
+                  tooltip:
+                      '发现等价多路径节点：\n${[if (h.ip != null) h.ip!, ...h.alternateIps].join('\n')}',
+                  padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1.5),
                 ),
               if (h.flag != null && h.flag!.isNotEmpty)
                 Tooltip(
@@ -457,6 +532,23 @@ class _TracerouteViewState extends State<TracerouteView> {
             ),
           ),
         ],
+        if (wide && (h.rttsMs.length >= 2 || (hasSpark && !extraWide))) ...[
+          const SizedBox(height: 4),
+          Wrap(
+            spacing: 10,
+            runSpacing: 2,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              if (h.rttsMs.length >= 2)
+                Text(
+                  'P50 ${_fmtMs(h.p50Ms)} · P95 ${_fmtMs(h.p95Ms)} · P99 ${_fmtMs(h.p99Ms)} ms',
+                  style: monoText(context, size: 10.5, color: t.muted),
+                ),
+              if (hasSpark && !extraWide)
+                HopSparkline(samples: h.recentSamples, lineColor: barColor, lossColor: t.err),
+            ],
+          ),
+        ],
       ],
     );
 
@@ -474,6 +566,16 @@ class _TracerouteViewState extends State<TracerouteView> {
             ),
             Expanded(child: hostColumn),
             const SizedBox(width: 8),
+            if (extraWide)
+              SizedBox(
+                width: 64,
+                child: Align(
+                  alignment: Alignment.centerRight,
+                  child: hasSpark
+                      ? HopSparkline(samples: h.recentSamples, lineColor: barColor, lossColor: t.err)
+                      : Text('—', style: monoText(context, size: 11, color: t.muted)),
+                ),
+              ),
             SizedBox(
               width: 82,
               child: Align(
@@ -486,11 +588,12 @@ class _TracerouteViewState extends State<TracerouteView> {
                 ),
               ),
             ),
-            _numCell(context, _fmtMs(h.lastMs), 58, t.ink2),
-            _numCell(context, _fmtMs(h.avgMs), 58, avg != null ? t.ink : t.muted, bold: true),
-            _numCell(context, _fmtMs(h.bestMs), 58, t.muted),
-            _numCell(context, _fmtMs(h.worstMs), 58, t.muted),
-            _numCell(context, _fmtMs(h.stdevMs), 56, t.muted),
+            _numCell(context, _fmtMs(h.lastMs), 54, t.ink2),
+            _numCell(context, _fmtMs(h.avgMs), 54, avg != null ? t.ink : t.muted, bold: true),
+            _numCell(context, _fmtMs(h.bestMs), 54, t.muted),
+            _numCell(context, _fmtMs(h.worstMs), 54, t.muted),
+            if (extraWide) _numCell(context, _fmtMs(h.p95Ms), 52, t.ink2),
+            _numCell(context, _fmtMs(h.stdevMs), 52, t.muted),
           ],
         ),
       );
@@ -535,18 +638,28 @@ class _TracerouteViewState extends State<TracerouteView> {
               ),
             ],
           ),
-          if (h.rttsMs.isNotEmpty) ...[
+          if (h.rttsMs.isNotEmpty || hasSpark) ...[
             const SizedBox(height: 6),
             Padding(
               padding: const EdgeInsets.only(left: 26),
               child: Wrap(
                 spacing: 10,
-                runSpacing: 2,
+                runSpacing: 4,
+                crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
-                  _miniStat(context, zh ? '最近' : 'Last', _fmtMs(h.lastMs), t),
-                  _miniStat(context, zh ? '最快' : 'Best', _fmtMs(h.bestMs), t),
-                  _miniStat(context, zh ? '最慢' : 'Wrst', _fmtMs(h.worstMs), t),
-                  _miniStat(context, zh ? '抖动' : 'StDev', _fmtMs(h.stdevMs), t),
+                  if (hasSpark)
+                    HopSparkline(samples: h.recentSamples, lineColor: barColor, lossColor: t.err),
+                  if (h.rttsMs.isNotEmpty) ...[
+                    _miniStat(context, zh ? '最近' : 'Last', _fmtMs(h.lastMs), t),
+                    _miniStat(context, zh ? '最快' : 'Best', _fmtMs(h.bestMs), t),
+                    _miniStat(context, zh ? '最慢' : 'Wrst', _fmtMs(h.worstMs), t),
+                    _miniStat(context, zh ? '抖动' : 'StDev', _fmtMs(h.stdevMs), t),
+                  ],
+                  if (h.rttsMs.length >= 2) ...[
+                    _miniStat(context, 'P50', _fmtMs(h.p50Ms), t),
+                    _miniStat(context, 'P95', _fmtMs(h.p95Ms), t),
+                    _miniStat(context, 'P99', _fmtMs(h.p99Ms), t),
+                  ],
                 ],
               ),
             ),
@@ -596,6 +709,107 @@ class _TracerouteViewState extends State<TracerouteView> {
       style: monoText(context, size: 11, color: t.muted),
     );
   }
+}
+
+class HopSparkline extends StatelessWidget {
+  const HopSparkline({
+    super.key,
+    required this.samples,
+    required this.lineColor,
+    required this.lossColor,
+    this.width = 56,
+    this.height = 18,
+  });
+
+  final List<double?> samples;
+  final Color lineColor;
+  final Color lossColor;
+  final double width;
+  final double height;
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      width: width,
+      height: height,
+      child: CustomPaint(
+        painter: _HopSparklinePainter(
+          samples: samples,
+          lineColor: lineColor,
+          lossColor: lossColor,
+        ),
+      ),
+    );
+  }
+}
+
+class _HopSparklinePainter extends CustomPainter {
+  const _HopSparklinePainter({
+    required this.samples,
+    required this.lineColor,
+    required this.lossColor,
+  });
+
+  final List<double?> samples;
+  final Color lineColor;
+  final Color lossColor;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (samples.isEmpty || size.width <= 0 || size.height <= 0) return;
+    final basePaint = Paint()
+      ..color = lineColor.withValues(alpha: 0.16)
+      ..strokeWidth = 1;
+    canvas.drawLine(Offset(0, size.height - 1), Offset(size.width, size.height - 1), basePaint);
+
+    final valid = samples.whereType<double>().toList();
+    final minV = valid.isEmpty ? 0.0 : valid.reduce(math.min);
+    final maxV = valid.isEmpty ? 1.0 : valid.reduce(math.max);
+    final span = (maxV - minV).abs();
+    final n = samples.length;
+    final step = n > 1 ? size.width / (n - 1) : 0.0;
+    const padY = 2.5;
+    final usableH = math.max(1.0, size.height - padY * 2);
+
+    final linePaint = Paint()
+      ..color = lineColor
+      ..strokeWidth = 1.5
+      ..strokeCap = StrokeCap.round
+      ..strokeJoin = StrokeJoin.round
+      ..style = PaintingStyle.stroke;
+    final lossPaint = Paint()
+      ..color = lossColor
+      ..strokeWidth = 1.4
+      ..strokeCap = StrokeCap.round;
+
+    Path? seg;
+    for (var i = 0; i < n; i++) {
+      final x = n > 1 ? i * step : size.width / 2;
+      final v = samples[i];
+      if (v == null) {
+        if (seg != null) {
+          canvas.drawPath(seg, linePaint);
+          seg = null;
+        }
+        canvas.drawLine(Offset(x, size.height * 0.42), Offset(x, size.height - 1), lossPaint);
+        continue;
+      }
+      final norm = span < 0.001 ? 0.5 : (v - minV) / span;
+      final y = padY + (1.0 - norm) * usableH;
+      if (seg == null) {
+        seg = Path()..moveTo(x, y);
+      } else {
+        seg.lineTo(x, y);
+      }
+    }
+    if (seg != null) canvas.drawPath(seg, linePaint);
+  }
+
+  @override
+  bool shouldRepaint(_HopSparklinePainter oldDelegate) =>
+      oldDelegate.samples != samples ||
+      oldDelegate.lineColor != lineColor ||
+      oldDelegate.lossColor != lossColor;
 }
 
 class _LangTogglePill extends StatelessWidget {

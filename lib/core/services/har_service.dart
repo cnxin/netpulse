@@ -19,28 +19,42 @@ class HarService {
   }) {
     String maskUrlHost(String raw) {
       if (!privacyMode) return raw;
+      var out = raw;
       final uri = Uri.tryParse(raw);
-      if (uri == null || uri.host.isEmpty) return raw;
-      final masked = maskIp(uri.host, true);
-      if (masked == uri.host) return raw;
-      return raw.replaceFirst(uri.host, masked);
+      if (uri != null && uri.host.isNotEmpty) {
+        final masked = maskIp(uri.host, true);
+        if (masked != uri.host) {
+          out = out.replaceFirst(uri.host, masked);
+        }
+      }
+      return SecretRedactor.redactIpsInText(out);
+    }
+
+    Map<String, String> maskHeadersIfNeeded(Map<String, String> headers) {
+      if (!privacyMode) return headers;
+      return headers.map((k, v) => MapEntry(k, SecretRedactor.redactIpsInText(v)));
+    }
+
+    String maskTextIfNeeded(String body) {
+      if (!privacyMode || body.isEmpty) return body;
+      return SecretRedactor.redactIpsInText(body);
     }
 
     final harEntries = entries.map((e) {
       final rawUrl = redactSecrets ? SecretRedactor.redactUrl(e.fullUrl) : e.fullUrl;
       final outUrl = maskUrlHost(rawUrl);
-      final reqHeaders = redactSecrets
-          ? SecretRedactor.redactHeaderMap(e.requestHeaders)
-          : e.requestHeaders;
-      final resHeaders = redactSecrets
-          ? SecretRedactor.redactHeaderMap(e.responseHeaders)
-          : e.responseHeaders;
-      final reqBody = redactSecrets
-          ? SecretRedactor.redactBody(e.requestBody)
-          : e.requestBody;
-      final resBody = redactSecrets
-          ? SecretRedactor.redactBody(e.responseBody)
-          : e.responseBody;
+      final reqHeaders = maskHeadersIfNeeded(
+        redactSecrets ? SecretRedactor.redactHeaderMap(e.requestHeaders) : e.requestHeaders,
+      );
+      final resHeaders = maskHeadersIfNeeded(
+        redactSecrets ? SecretRedactor.redactHeaderMap(e.responseHeaders) : e.responseHeaders,
+      );
+      final reqBody = maskTextIfNeeded(
+        redactSecrets ? SecretRedactor.redactBody(e.requestBody) : e.requestBody,
+      );
+      final resBody = maskTextIfNeeded(
+        redactSecrets ? SecretRedactor.redactBody(e.responseBody) : e.responseBody,
+      );
 
       return {
         'startedDateTime': e.timestamp.toUtc().toIso8601String(),

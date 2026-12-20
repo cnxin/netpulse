@@ -226,7 +226,13 @@ class _SettingsPageState extends State<SettingsPage> {
       _dlError = res.error;
     });
     if (res.package != null) {
-      showNotice(context, '下载完成且 SHA-256 校验通过，可立即安装');
+      final att = res.package!.attestation;
+      showNotice(
+        context,
+        att?.isVerified == true
+            ? 'SHA-256 与 GitHub SLSA 构建溯源均校验通过，可立即安装'
+            : 'SHA-256 校验通过（未能在线核验构建溯源，请安装前确认）',
+      );
     } else if (res.error != null) {
       showNotice(context, res.error!);
     }
@@ -234,10 +240,59 @@ class _SettingsPageState extends State<SettingsPage> {
 
   Future<void> _installUpdate(VerifiedUpdatePackage pkg, {bool openFolderOnly = false}) async {
     if (_installing) return;
+    // Hybrid attestation policy (v2.8.1): when online attestation could not be fetched
+    // (network/rate-limit) and user wants to install directly, prompt explicit confirmation.
+    if (!openFolderOnly && pkg.attestation?.status == AttestationStatus.unavailable) {
+      final proceed = await showDialog<bool>(
+        context: context,
+        builder: (ctx) {
+          final t = NetPulseTokens.of(ctx);
+          return AlertDialog(
+            title: const Text('确认继续安装更新'),
+            content: SizedBox(
+              width: 440,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    '安装包已通过官方 SHA256SUMS.txt 摘要校验，但本次未能在线完成 GitHub SLSA 构建来源证明核验：',
+                    style: TextStyle(fontSize: 12.5, color: t.ink2, height: 1.45),
+                  ),
+                  const SizedBox(height: 8),
+                  NpBanner(
+                    tone: NpTone.warn,
+                    message: pkg.attestation!.message,
+                  ),
+                  const SizedBox(height: 10),
+                  Text(
+                    '安装前应用仍会再次复验本地文件 SHA-256。是否确认继续安装，或取消后通过 gh attestation verify 手动核验？',
+                    style: TextStyle(fontSize: 12, color: t.muted, height: 1.45),
+                  ),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('取消')),
+              NpCtaButton(
+                label: '已知晓，继续安装',
+                height: 36,
+                onPressed: () => Navigator.pop(ctx, true),
+              ),
+            ],
+          );
+        },
+      );
+      if (proceed != true || !mounted) return;
+    }
+
     setState(() => _installing = true);
     final res = await UpdateService.installVerifiedUpdate(pkg, openFolderOnly: openFolderOnly);
     if (!mounted) return;
-    setState(() => _installing = false);
+    setState(() {
+      _installing = false;
+      if (!res.ok) _verifiedPkg = null;
+    });
     showNotice(context, res.message);
   }
 
@@ -380,7 +435,8 @@ class _SettingsPageState extends State<SettingsPage> {
                         Text(
                           switch (_dlProgress!.stage) {
                             'checksums' => '正在获取 SHA256SUMS.txt 校验清单…',
-                            'verifying' => '正在校验安装包 SHA-256 哈希…',
+                            'verifying' => '正在校验安装包 SHA-256 哈希与压缩包安全…',
+                            'attestation' => '正在核验 GitHub SLSA 构建来源证明…',
                             _ =>
                               '下载中 ${formatBytes(_dlProgress!.receivedBytes)}${_dlProgress!.totalBytes > 0 ? " / ${formatBytes(_dlProgress!.totalBytes)}" : ""}',
                           },
@@ -395,9 +451,13 @@ class _SettingsPageState extends State<SettingsPage> {
                     ),
                   ] else if (_verifiedPkg != null) ...[
                     NpBanner(
-                      tone: NpTone.ok,
-                      title: 'SHA-256 校验通过 · ${_verifiedPkg!.fileName}',
-                      message: 'SHA-256: ${_verifiedPkg!.sha256Hex.substring(0, 24)}…',
+                      tone: _verifiedPkg!.attestation?.isVerified == true ? NpTone.ok : NpTone.warn,
+                      title: _verifiedPkg!.attestation?.isVerified == true
+                          ? 'SHA-256 & SLSA 构建溯源已核验 · ${_verifiedPkg!.fileName}'
+                          : 'SHA-256 校验通过（未在线核验 SLSA 溯源）· ${_verifiedPkg!.fileName}',
+                      message: _verifiedPkg!.attestation?.isVerified == true
+                          ? 'SHA-256: ${_verifiedPkg!.sha256Hex.substring(0, 24)}… · 提交 ${_verifiedPkg!.attestation!.shortCommit} (${_verifiedPkg!.attestation!.workflowPath ?? ".github/workflows/ci.yml"})'
+                          : 'SHA-256: ${_verifiedPkg!.sha256Hex.substring(0, 24)}… · ${_verifiedPkg!.attestation?.message ?? "仅完成 SHA-256 校验，安装前将再次复验"}',
                     ),
                     const SizedBox(height: 10),
                     Wrap(
@@ -576,29 +636,52 @@ class _SettingsPageState extends State<SettingsPage> {
                               ),
                             ],
                           ),
-                          if (unlocked)
-                            NpGhostButton(
-                              label: '立即锁定',
-                              icon: Icons.lock_outline_rounded,
-                              height: 34,
-                              onPressed: () {
-                                CredentialVault.instance.lock();
-                                setState(() => _syncFieldsFromController(ctrl));
-                                showNotice(context, '凭据库已锁定，内存密文已清除');
-                              },
-                            )
-                          else
-                            NpGhostButton(
-                              label: '创建 / 解锁凭据库',
-                              icon: Icons.lock_open_rounded,
-                              height: 34,
-                              onPressed: () async {
-                                final ok = await showVaultUnlockDialog(context);
-                                if (ok && mounted) {
-                                  setState(() => _syncFieldsFromController(ctrl));
-                                }
-                              },
-                            ),
+                          Wrap(
+                            spacing: 8,
+                            runSpacing: 8,
+                            children: [
+                              if (unlocked)
+                                NpGhostButton(
+                                  label: '立即锁定',
+                                  icon: Icons.lock_outline_rounded,
+                                  height: 34,
+                                  onPressed: () {
+                                    CredentialVault.instance.lock();
+                                    setState(() => _syncFieldsFromController(ctrl));
+                                    showNotice(context, '凭据库已锁定，内存密文已清除');
+                                  },
+                                )
+                              else
+                                NpGhostButton(
+                                  label: '创建 / 解锁凭据库',
+                                  icon: Icons.lock_open_rounded,
+                                  height: 34,
+                                  onPressed: () async {
+                                    final ok = await showVaultUnlockDialog(context);
+                                    if (ok && mounted) {
+                                      setState(() => _syncFieldsFromController(ctrl));
+                                    }
+                                  },
+                                ),
+                              NpGhostButton(
+                                label: '清空并重置',
+                                icon: Icons.delete_forever_outlined,
+                                height: 34,
+                                onPressed: () async {
+                                  final hasVault = await CredentialVault.instance.hasVault();
+                                  if (!context.mounted) return;
+                                  if (!hasVault) {
+                                    showNotice(context, '当前尚未创建本地加密凭据库');
+                                    return;
+                                  }
+                                  final ok = await showVaultResetConfirmDialog(context);
+                                  if (ok && mounted) {
+                                    setState(() => _syncFieldsFromController(ctrl));
+                                  }
+                                },
+                              ),
+                            ],
+                          ),
                         ],
                       );
                     },
@@ -737,7 +820,7 @@ class _SettingsPageState extends State<SettingsPage> {
             // Backup & Restore
             const NpSectionHeader(
               title: '配置备份与迁移',
-              subtitle: '导入导出备注、收藏、WOL、分组、监控目标与基础设置（默认深度脱敏全部密钥）',
+              subtitle: '导入导出备注、收藏、WOL、分组、监控目标与基础设置（默认自动脱敏常见凭据，分享前请人工复核）',
               icon: Icons.sync_alt_rounded,
               tone: NpTone.warn,
             ),
@@ -770,7 +853,9 @@ class _SettingsPageState extends State<SettingsPage> {
                         onPressed: () => copyWithToast(
                           context,
                           ctrl.exportConfigJson(includeSecrets: _includeSecretsExport),
-                          label: _includeSecretsExport ? '已复制完整配置 JSON（含密钥）' : '已复制脱敏配置 JSON（不含密钥）',
+                          label: _includeSecretsExport
+                              ? '已复制完整配置 JSON（含密钥，请勿分享）'
+                              : '已复制脱敏配置 JSON（已自动脱敏常见凭据，分享前请人工复核）',
                         ),
                       ),
                       NpGhostButton(

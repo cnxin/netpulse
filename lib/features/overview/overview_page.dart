@@ -48,6 +48,11 @@ class _OverviewPageState extends State<OverviewPage> {
     if (ctrl == null) return;
     setState(() => _loading = true);
     try {
+      // Wait for persisted user preferences (e.g. offlineMode) before issuing any outbound probe (v2.8.1 P2-2).
+      await ctrl.whenLoaded;
+      if (!mounted) return;
+      _lastOffline = ctrl.offlineMode;
+
       final ifaces = await LocalNetworkService.listInterfaces();
       if (!mounted) return;
       final active = ifaces.where((i) => i.isActive).toList();

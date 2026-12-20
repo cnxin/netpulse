@@ -460,6 +460,29 @@ class _SnapshotsPageState extends State<SnapshotsPage> {
     );
   }
 
+  Future<void> _migrateLegacySnapshots({required bool encrypt}) async {
+    if (encrypt && !CredentialVault.instance.isUnlocked) {
+      final ok = await showVaultUnlockDialog(context);
+      if (!ok || !mounted) return;
+    }
+    final res = await ConfigSnapshotStore.migrateLegacySnapshots(encrypt: encrypt);
+    if (!mounted) return;
+    await _load();
+    if (!mounted) return;
+    if (res.error != null) {
+      showNotice(context, '${res.error!}（已处理 ${res.migrated} 份）');
+    } else if (res.migrated > 0) {
+      showNotice(
+        context,
+        encrypt
+            ? '已将 ${res.migrated} 份旧版快照迁移为 AES-256-GCM 加密存储'
+            : '已将 ${res.migrated} 份旧版快照完成敏感口令脱敏处理',
+      );
+    } else {
+      showNotice(context, '没有需要迁移的旧版未加密快照');
+    }
+  }
+
   Future<void> _deleteSnapshot(ConfigSnapshotMeta meta) async {
     final ok = await showDialog<bool>(
       context: context,
@@ -488,6 +511,7 @@ class _SnapshotsPageState extends State<SnapshotsPage> {
     final opts = _deviceOptions;
     final totalStored = _index.fold<int>(0, (acc, m) => acc + m.storedBytes);
     final totalRaw = _index.fold<int>(0, (acc, m) => acc + m.rawBytes);
+    final legacyPlaintextCount = _index.where((m) => m.isLegacyPlaintext).length;
 
     return LayoutBuilder(
       builder: (context, c) {
@@ -553,6 +577,31 @@ class _SnapshotsPageState extends State<SnapshotsPage> {
                 );
               },
             ),
+            if (legacyPlaintextCount > 0)
+              Padding(
+                padding: const EdgeInsets.only(bottom: 12),
+                child: NpBanner(
+                  tone: NpTone.err,
+                  title: '检测到 $legacyPlaintextCount 份旧版（≤ v2.7.0）未加密配置快照',
+                  message: '历史未加密快照可能保留原始口令或 SNMP 团体字，建议立即批量加密或脱敏处理。',
+                  action: Wrap(
+                    spacing: 6,
+                    runSpacing: 6,
+                    children: [
+                      NpCtaButton(
+                        label: '一键 AES 加密迁移',
+                        height: 30,
+                        onPressed: () => unawaited(_migrateLegacySnapshots(encrypt: true)),
+                      ),
+                      NpGhostButton(
+                        label: '一键批量脱敏',
+                        height: 30,
+                        onPressed: () => unawaited(_migrateLegacySnapshots(encrypt: false)),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
             NpCard(
               padding: const EdgeInsets.all(14),
               child: Column(
@@ -683,7 +732,9 @@ class _SnapshotsPageState extends State<SnapshotsPage> {
                                   if (m.encrypted)
                                     const NpPill('AES 加密', tone: NpTone.ok)
                                   else if (m.redacted)
-                                    const NpPill('已自动脱敏', tone: NpTone.warn),
+                                    const NpPill('已自动脱敏', tone: NpTone.warn)
+                                  else
+                                    const NpPill('旧版未加密', tone: NpTone.err),
                                 ],
                               ),
                               const SizedBox(height: 5),

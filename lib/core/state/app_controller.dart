@@ -138,13 +138,22 @@ class AppController extends ChangeNotifier {
   static const _kDnsProxyPort = 'np_dns_proxy_port';
   static const _kDnsProxyOverseasOnly = 'np_dns_proxy_overseas_only';
   static const _kAutoCheckUpdates = 'np_auto_check_updates';
+  static const _kIcpCredsInvalidated = 'np_icp_creds_invalidated_v1';
+  static const _kApiReqLockedMutations = 'np_api_req_locked_mutations_v1';
+  static const _kApiEnvLockedMutations = 'np_api_env_locked_mutations_v1';
+  static const _kApiEnvSecretKeys = 'np_api_env_secret_keys_v1';
 
   static const _kVaultIcpSlot = 'icp_creds';
   static const _kVaultApiEnvSlot = 'api_env_secrets';
   static const _kVaultApiReqPrefix = 'api_req_';
+  static const _kAllMutationSentinel = '__ALL__';
+
+  static AppController? _activeVaultOwner;
 
   SharedPreferences? _prefs;
   bool _vaultListenerAttached = false;
+  bool _loadStarted = false;
+  final Completer<void> _loadCompleter = Completer<void>();
 
   ThemeMode _themeMode = ThemeMode.light;
   bool _offlineMode = false;
@@ -220,6 +229,11 @@ class AppController extends ChangeNotifier {
   int _refreshEpoch = 0;
 
   ThemeMode get themeMode => _themeMode;
+  bool get isLoaded => _loadCompleter.isCompleted;
+  bool get loadStarted => _loadStarted;
+  /// Completes once initial preferences have been read by [load].
+  /// If [load] was never initiated (e.g. standalone unit test controller), completes immediately.
+  Future<void> get whenLoaded => _loadStarted ? _loadCompleter.future : Future<void>.value();
   bool get offlineMode => _offlineMode;
   bool get privacyMode => _privacyMode;
   bool get autoCheckUpdates => _autoCheckUpdates;
@@ -279,7 +293,151 @@ class AppController extends ChangeNotifier {
   bool get probeRunning => _probeRunning;
   int get refreshEpoch => _refreshEpoch;
 
+  static String _canonicalIcpBoundUrl(String rawUrl) =>
+      SecretRedactor.redactUrl(rawUrl.trim(), preservePlaceholders: true);
+
+  Set<String> _readLockedMutations(String prefKey) =>
+      (_prefs?.getStringList(prefKey) ?? const <String>[]).toSet();
+
+  void _recordLockedMutation(String prefKey, Iterable<String> keys) {
+    final prefs = _prefs;
+    if (prefs == null) return;
+    final set = _readLockedMutations(prefKey)..addAll(keys);
+    prefs.setStringList(prefKey, set.toList());
+  }
+
+  void _clearLockedMutationKey(String prefKey, String key) {
+    final prefs = _prefs;
+    if (prefs == null) return;
+    final set = _readLockedMutations(prefKey);
+    if (set.remove(key)) {
+      if (set.isEmpty) {
+        prefs.remove(prefKey);
+      } else {
+        prefs.setStringList(prefKey, set.toList());
+      }
+    }
+  }
+
+  static Map<String, dynamic> _encodeApiRequestSecretOverlay(ApiRequestItem item) {
+    final redacted = item.redacted();
+    final hasSecretParams = item.params.asMap().entries.any(
+          (e) => e.value.value != redacted.params[e.key].value,
+        );
+    final hasSecretHeaders = item.headers.asMap().entries.any(
+          (e) => e.value.value != redacted.headers[e.key].value,
+        );
+    return <String, dynamic>{
+      'v': 2,
+      'redactedUrl': redacted.url,
+      if (item.url != redacted.url) 'url': item.url,
+      if (item.authToken.isNotEmpty) 'authToken': item.authToken,
+      if (item.authPassword.isNotEmpty) 'authPassword': item.authPassword,
+      if (item.authType == ApiAuthType.basic && item.authUsername.isNotEmpty)
+        'authUsername': item.authUsername,
+      'redactedBody': redacted.body,
+      if (item.body != redacted.body) 'body': item.body,
+      if (hasSecretParams) 'params': item.params.map((e) => e.toJson()).toList(),
+      if (hasSecretHeaders) 'headers': item.headers.map((e) => e.toJson()).toList(),
+    };
+  }
+
+  static ApiRequestItem _mergeApiRequestSecretOverlay(
+    ApiRequestItem current,
+    Map<String, dynamic> data,
+  ) {
+    final isOverlayV2 = data['v'] == 2;
+    final legacyItem = isOverlayV2 ? null : ApiRequestItem.fromJson(data);
+    final expectedRedactedUrl = isOverlayV2
+        ? (data['redactedUrl'] as String? ?? '')
+        : SecretRedactor.redactUrl(legacyItem!.url);
+    final currentRedactedUrl = SecretRedactor.redactUrl(current.url);
+    final urlMatches = expectedRedactedUrl.isNotEmpty && currentRedactedUrl == expectedRedactedUrl;
+
+    // Never restore secrets onto a request whose URL changed while vault was locked.
+    if (!urlMatches) return current;
+
+    final vaultUrl = isOverlayV2 ? (data['url'] as String?) : legacyItem!.url;
+    final nextUrl = (vaultUrl != null &&
+            vaultUrl.isNotEmpty &&
+            current.url == expectedRedactedUrl &&
+            SecretRedactor.redactUrl(vaultUrl) == currentRedactedUrl)
+        ? vaultUrl
+        : current.url;
+
+    final vaultAuthToken = isOverlayV2 ? (data['authToken'] as String? ?? '') : legacyItem!.authToken;
+    final vaultAuthPassword =
+        isOverlayV2 ? (data['authPassword'] as String? ?? '') : legacyItem!.authPassword;
+    final vaultAuthUsername =
+        isOverlayV2 ? (data['authUsername'] as String? ?? '') : legacyItem!.authUsername;
+
+    final expectedRedactedBody = isOverlayV2
+        ? (data['redactedBody'] as String? ?? '')
+        : SecretRedactor.redactBody(legacyItem!.body, bodyType: legacyItem.bodyType);
+    final vaultBody = isOverlayV2 ? (data['body'] as String?) : legacyItem!.body;
+    final nextBody = (vaultBody != null &&
+            vaultBody.isNotEmpty &&
+            current.body == expectedRedactedBody)
+        ? vaultBody
+        : current.body;
+
+    List<ApiKeyValue> mergeKvList(List<ApiKeyValue> cur, dynamic rawVaultList) {
+      if (rawVaultList is! List) return cur;
+      final vaultList = rawVaultList
+          .whereType<Map<String, dynamic>>()
+          .map(ApiKeyValue.fromJson)
+          .toList();
+      final byKey = <String, List<String>>{};
+      for (final v in vaultList) {
+        byKey.putIfAbsent(v.key.toLowerCase(), () => <String>[]).add(v.value);
+      }
+      final used = <String, int>{};
+      return cur.map((entry) {
+        if (!entry.value.contains(SecretRedactor.marker)) return entry;
+        final lk = entry.key.toLowerCase();
+        final list = byKey[lk];
+        if (list == null) return entry;
+        final idx = used[lk] ?? 0;
+        if (idx >= list.length) return entry;
+        used[lk] = idx + 1;
+        return entry.copyWith(value: list[idx]);
+      }).toList();
+    }
+
+    final nextParams = mergeKvList(
+      current.params,
+      isOverlayV2 ? data['params'] : legacyItem!.params.map((e) => e.toJson()).toList(),
+    );
+    final nextHeaders = mergeKvList(
+      current.headers,
+      isOverlayV2 ? data['headers'] : legacyItem!.headers.map((e) => e.toJson()).toList(),
+    );
+
+    return current.copyWith(
+      url: nextUrl,
+      params: nextParams,
+      headers: nextHeaders,
+      body: nextBody,
+      authToken: current.authToken.isEmpty ? vaultAuthToken : current.authToken,
+      authPassword: current.authPassword.isEmpty ? vaultAuthPassword : current.authPassword,
+      authUsername: (current.authType == ApiAuthType.basic && current.authUsername.isEmpty)
+          ? vaultAuthUsername
+          : current.authUsername,
+    );
+  }
+
   Future<void> load() async {
+    _loadStarted = true;
+    try {
+      await _loadImpl();
+    } finally {
+      if (!_loadCompleter.isCompleted) {
+        _loadCompleter.complete();
+      }
+    }
+  }
+
+  Future<void> _loadImpl() async {
     _prefs = await SharedPreferences.getInstance();
     final t = _prefs!.getString(_kTheme);
     _themeMode = switch (t) {
@@ -369,7 +527,13 @@ class AppController extends ChangeNotifier {
       } catch (_) {}
     }
 
-    _icpApiUrl = _prefs!.getString(_kIcpApiUrl) ?? '';
+    final rawIcpUrl = _prefs!.getString(_kIcpApiUrl) ?? '';
+    final safeIcpUrl = _canonicalIcpBoundUrl(rawIcpUrl);
+    _icpApiUrl = rawIcpUrl;
+    if (safeIcpUrl != rawIcpUrl) {
+      // Scrub legacy plaintext URL credentials out of SharedPreferences (v2.8.1 P2-3).
+      _prefs!.setString(_kIcpApiUrl, safeIcpUrl);
+    }
     // Migrate & scrub legacy plaintext ICP credentials out of SharedPreferences (v2.8.0).
     final legacyIcpKey = _prefs!.getString(_kIcpApiKey) ?? '';
     final legacyIcpAuth = _prefs!.getString(_kIcpAuthHeader) ?? '';
@@ -378,7 +542,12 @@ class AppController extends ChangeNotifier {
     if (legacyIcpKey.isNotEmpty) _prefs!.remove(_kIcpApiKey);
     if (legacyIcpAuth.isNotEmpty) _prefs!.remove(_kIcpAuthHeader);
 
-    _v6ProbeUrl = _prefs!.getString(_kV6ProbeUrl) ?? 'https://6.ipw.cn';
+    final rawV6Url = _prefs!.getString(_kV6ProbeUrl) ?? 'https://6.ipw.cn';
+    final safeV6Url = SecretRedactor.redactUrl(rawV6Url, preservePlaceholders: true);
+    _v6ProbeUrl = rawV6Url;
+    if (safeV6Url != rawV6Url) {
+      _prefs!.setString(_kV6ProbeUrl, safeV6Url);
+    }
     _scanConcurrency = (_prefs!.getInt(_kScanConcurrency) ?? 64).clamp(16, 256);
 
     ToolboxViewMode parseView(String? raw, ToolboxViewMode fallback) {
@@ -441,6 +610,10 @@ class AppController extends ChangeNotifier {
     }
 
     _hydrateSecretsFromVault();
+    if (_activeVaultOwner != null && !identical(_activeVaultOwner, this)) {
+      _activeVaultOwner!._detachVaultListener();
+    }
+    _activeVaultOwner = this;
     if (!_vaultListenerAttached) {
       _vaultListenerAttached = true;
       CredentialVault.instance.revision.addListener(_onVaultStateChanged);
@@ -449,13 +622,25 @@ class AppController extends ChangeNotifier {
     notifyListeners();
   }
 
+  void _detachVaultListener() {
+    if (_vaultListenerAttached) {
+      CredentialVault.instance.revision.removeListener(_onVaultStateChanged);
+      _vaultListenerAttached = false;
+    }
+    if (identical(_activeVaultOwner, this)) {
+      _activeVaultOwner = null;
+    }
+  }
+
   void _onVaultStateChanged() {
     if (CredentialVault.instance.isUnlocked) {
       _hydrateSecretsFromVault();
     } else {
       // Clear vault-backed secrets from memory when the user locks the vault.
+      _icpApiUrl = _canonicalIcpBoundUrl(_icpApiUrl);
       _icpApiKey = '';
       _icpAuthHeader = '';
+      _v6ProbeUrl = SecretRedactor.redactUrl(_v6ProbeUrl, preservePlaceholders: true);
       _apiCollection = _apiCollection.map((e) => e.redacted()).toList();
       _apiEnvVars = SecretRedactor.splitEnvVars(_apiEnvVars).safe;
     }
@@ -466,40 +651,120 @@ class AppController extends ChangeNotifier {
     final vault = CredentialVault.instance;
     if (!vault.isUnlocked) return;
 
+    // 1. ICP credentials: enforce strict URL binding & locked-state invalidation (v2.8.1 P1-1).
+    final icpInvalidated = _prefs?.getBool(_kIcpCredsInvalidated) == true;
+    final currentIcpBound = _canonicalIcpBoundUrl(_icpApiUrl);
     final icpRaw = vault.getAppSecret(_kVaultIcpSlot);
     if (icpRaw != null && icpRaw.isNotEmpty) {
-      try {
-        final m = jsonDecode(icpRaw) as Map<String, dynamic>;
-        if (m['key'] is String && _icpApiKey.isEmpty) _icpApiKey = m['key'] as String;
-        if (m['authHeader'] is String && _icpAuthHeader.isEmpty) {
-          _icpAuthHeader = m['authHeader'] as String;
-        }
-      } catch (_) {}
-    }
-
-    final envRaw = vault.getAppSecret(_kVaultApiEnvSlot);
-    if (envRaw != null && envRaw.isNotEmpty) {
-      try {
-        final m = jsonDecode(envRaw) as Map<String, dynamic>;
-        final merged = Map<String, String>.from(_apiEnvVars);
-        for (final e in m.entries) {
-          merged[e.key] = e.value.toString();
-        }
-        _apiEnvVars = merged;
-      } catch (_) {}
-    }
-
-    if (_apiCollection.isNotEmpty) {
-      _apiCollection = _apiCollection.map((item) {
-        final secRaw = vault.getAppSecret('$_kVaultApiReqPrefix${item.id}');
-        if (secRaw == null || secRaw.isEmpty) return item;
+      var shouldPurgeIcp = icpInvalidated;
+      if (!shouldPurgeIcp) {
         try {
-          final restored = ApiRequestItem.fromJson(jsonDecode(secRaw) as Map<String, dynamic>);
-          return restored;
+          final m = jsonDecode(icpRaw) as Map<String, dynamic>;
+          final boundUrl = m['boundUrl'] is String ? (m['boundUrl'] as String).trim() : null;
+          if (boundUrl == null || boundUrl.isEmpty || boundUrl != currentIcpBound) {
+            shouldPurgeIcp = true;
+          } else {
+            if (m['key'] is String && _icpApiKey.isEmpty) _icpApiKey = m['key'] as String;
+            if (m['authHeader'] is String && _icpAuthHeader.isEmpty) {
+              _icpAuthHeader = m['authHeader'] as String;
+            }
+            if (m['rawUrl'] is String &&
+                (m['rawUrl'] as String).isNotEmpty &&
+                _icpApiUrl == currentIcpBound &&
+                _canonicalIcpBoundUrl(m['rawUrl'] as String) == boundUrl) {
+              _icpApiUrl = m['rawUrl'] as String;
+            }
+          }
         } catch (_) {
-          return item;
+          shouldPurgeIcp = true;
         }
-      }).toList();
+      }
+      if (shouldPurgeIcp) {
+        unawaited(vault.removeAppSecret(_kVaultIcpSlot));
+      }
+    }
+    if (icpInvalidated) {
+      _prefs?.remove(_kIcpCredsInvalidated);
+    }
+
+    // 2. API Env Vars: honor deletions/modifications performed while locked (v2.8.1 P2-4).
+    final mutatedEnvKeys = _readLockedMutations(_kApiEnvLockedMutations);
+    final envRaw = vault.getAppSecret(_kVaultApiEnvSlot);
+    if (mutatedEnvKeys.contains(_kAllMutationSentinel)) {
+      if (envRaw != null) {
+        unawaited(vault.removeAppSecret(_kVaultApiEnvSlot));
+      }
+      _prefs?.remove(_kApiEnvLockedMutations);
+    } else {
+      if (envRaw != null && envRaw.isNotEmpty) {
+        try {
+          final m = Map<String, dynamic>.from(jsonDecode(envRaw) as Map<String, dynamic>);
+          var vaultPruned = false;
+          for (final mk in mutatedEnvKeys) {
+            if (m.remove(mk) != null) vaultPruned = true;
+          }
+          if (vaultPruned) {
+            if (m.isEmpty) {
+              unawaited(vault.removeAppSecret(_kVaultApiEnvSlot));
+            } else {
+              unawaited(vault.putAppSecret(_kVaultApiEnvSlot, jsonEncode(m)));
+            }
+          }
+          final merged = Map<String, String>.from(_apiEnvVars);
+          for (final e in m.entries) {
+            if (!merged.containsKey(e.key)) {
+              merged[e.key] = e.value.toString();
+            }
+          }
+          _apiEnvVars = merged;
+          _prefs?.setStringList(
+            _kApiEnvSecretKeys,
+            SecretRedactor.splitEnvVars(_apiEnvVars).sensitive.keys.toList(),
+          );
+        } catch (_) {}
+      }
+      if (mutatedEnvKeys.isNotEmpty) {
+        _prefs?.remove(_kApiEnvLockedMutations);
+      }
+    }
+
+    // 3. API Collection: merge secret overlays ONLY onto unmodified items; never overwrite
+    // non-secret fields (name/method/URL) edited while locked, and prune deleted/mutated slots.
+    final mutatedReqIds = _readLockedMutations(_kApiReqLockedMutations);
+    if (mutatedReqIds.contains(_kAllMutationSentinel)) {
+      unawaited(vault.removeAppSecretsByPrefix(_kVaultApiReqPrefix));
+      _prefs?.remove(_kApiReqLockedMutations);
+    } else {
+      final activeVaultKeys = <String>{};
+      if (_apiCollection.isNotEmpty) {
+        _apiCollection = _apiCollection.map((item) {
+          final slotKey = '$_kVaultApiReqPrefix${item.id}';
+          if (mutatedReqIds.contains(item.id)) {
+            if (vault.getAppSecret(slotKey) != null) {
+              unawaited(vault.removeAppSecret(slotKey));
+            }
+            return item;
+          }
+          activeVaultKeys.add(slotKey);
+          final secRaw = vault.getAppSecret(slotKey);
+          if (secRaw == null || secRaw.isEmpty) return item;
+          try {
+            final data = jsonDecode(secRaw) as Map<String, dynamic>;
+            final merged = _mergeApiRequestSecretOverlay(item, data);
+            if (!merged.containsSensitiveData) {
+              unawaited(vault.removeAppSecret(slotKey));
+            }
+            return merged;
+          } catch (_) {
+            return item;
+          }
+        }).toList();
+      }
+      // Remove orphaned or explicitly mutated request secrets from vault.
+      unawaited(vault.removeAppSecretsByPrefix(_kVaultApiReqPrefix, keepKeys: activeVaultKeys));
+      if (mutatedReqIds.isNotEmpty) {
+        _prefs?.remove(_kApiReqLockedMutations);
+      }
     }
   }
 
@@ -764,16 +1029,20 @@ class AppController extends ChangeNotifier {
       jsonEncode(_apiCollection.map((e) => e.redacted().toJson()).toList()),
     );
     if (CredentialVault.instance.isUnlocked) {
+      _clearLockedMutationKey(_kApiReqLockedMutations, updated.id);
       if (updated.containsSensitiveData) {
         unawaited(
           CredentialVault.instance.putAppSecret(
             '$_kVaultApiReqPrefix${updated.id}',
-            jsonEncode(updated.toJson()),
+            jsonEncode(_encodeApiRequestSecretOverlay(updated)),
           ),
         );
       } else {
         unawaited(CredentialVault.instance.removeAppSecret('$_kVaultApiReqPrefix${updated.id}'));
       }
+    } else {
+      // Mark as mutated while locked so unlocking later won't overwrite with stale vault snapshot.
+      _recordLockedMutation(_kApiReqLockedMutations, [updated.id]);
     }
     notifyListeners();
   }
@@ -786,7 +1055,10 @@ class AppController extends ChangeNotifier {
       jsonEncode(_apiCollection.map((e) => e.redacted().toJson()).toList()),
     );
     if (CredentialVault.instance.isUnlocked) {
+      _clearLockedMutationKey(_kApiReqLockedMutations, id);
       unawaited(CredentialVault.instance.removeAppSecret('$_kVaultApiReqPrefix$id'));
+    } else {
+      _recordLockedMutation(_kApiReqLockedMutations, [id]);
     }
     // Scrub matching entries from history so deleted collection items leave no residual traces.
     if (removed != null) {
@@ -820,17 +1092,30 @@ class AppController extends ChangeNotifier {
   }
 
   void saveApiEnvVars(Map<String, String> vars) {
+    final prevKnownSecretKeys =
+        (_prefs?.getStringList(_kApiEnvSecretKeys) ?? const <String>[]).toSet();
     _apiEnvVars = Map<String, String>.from(vars);
     final split = SecretRedactor.splitEnvVars(_apiEnvVars);
     // Only persist non-secret env vars in SharedPreferences; store secret vars only in encrypted vault.
     _prefs?.setString(_kApiEnvVars, jsonEncode(split.safe));
+    _prefs?.setStringList(_kApiEnvSecretKeys, split.sensitive.keys.toList());
     if (CredentialVault.instance.isUnlocked) {
+      _prefs?.remove(_kApiEnvLockedMutations);
       if (split.sensitive.isNotEmpty) {
         unawaited(
           CredentialVault.instance.putAppSecret(_kVaultApiEnvSlot, jsonEncode(split.sensitive)),
         );
       } else {
         unawaited(CredentialVault.instance.removeAppSecret(_kVaultApiEnvSlot));
+      }
+    } else {
+      // Record every secret key deleted or modified while locked so unlocking never resurrects it.
+      final mutated = <String>{
+        ...prevKnownSecretKeys.where((k) => !vars.containsKey(k)),
+        ...split.sensitive.keys,
+      };
+      if (mutated.isNotEmpty) {
+        _recordLockedMutation(_kApiEnvLockedMutations, mutated);
       }
     }
     notifyListeners();
@@ -886,10 +1171,7 @@ class AppController extends ChangeNotifier {
 
   @override
   void dispose() {
-    if (_vaultListenerAttached) {
-      CredentialVault.instance.revision.removeListener(_onVaultStateChanged);
-      _vaultListenerAttached = false;
-    }
+    _detachVaultListener();
     captureProxy.stop();
     fileServer.dispose();
     super.dispose();
@@ -1144,24 +1426,39 @@ class AppController extends ChangeNotifier {
     if (trimmedUrl.isNotEmpty && !SecretRedactor.isValidHttpUrl(trimmedUrl)) {
       return 'ICP 接口地址必须为合法的 http:// 或 https:// URL';
     }
+    final prevSafeUrl = _canonicalIcpBoundUrl(_icpApiUrl);
+    final safeUrl = _canonicalIcpBoundUrl(trimmedUrl);
+    final urlChanged = safeUrl != prevSafeUrl;
+    final hasInlineUrlSecret = safeUrl != trimmedUrl;
+
     _icpApiUrl = trimmedUrl;
     _icpApiKey = key.trim();
     _icpAuthHeader = authHeader.trim();
-    _prefs?.setString(_kIcpApiUrl, _icpApiUrl);
-    // Never store plaintext ICP credentials in SharedPreferences (v2.8.0).
+    // Never write inline URL secrets or ICP credentials to SharedPreferences (v2.8.1 P2-3).
+    _prefs?.setString(_kIcpApiUrl, safeUrl);
     _prefs?.remove(_kIcpApiKey);
     _prefs?.remove(_kIcpAuthHeader);
+
     if (CredentialVault.instance.isUnlocked) {
-      if (_icpApiKey.isNotEmpty || _icpAuthHeader.isNotEmpty) {
+      _prefs?.remove(_kIcpCredsInvalidated);
+      if (_icpApiKey.isNotEmpty || _icpAuthHeader.isNotEmpty || hasInlineUrlSecret) {
         unawaited(
           CredentialVault.instance.putAppSecret(
             _kVaultIcpSlot,
-            jsonEncode({'key': _icpApiKey, 'authHeader': _icpAuthHeader}),
+            jsonEncode({
+              'boundUrl': safeUrl,
+              'key': _icpApiKey,
+              'authHeader': _icpAuthHeader,
+              if (hasInlineUrlSecret) 'rawUrl': trimmedUrl,
+            }),
           ),
         );
       } else {
         unawaited(CredentialVault.instance.removeAppSecret(_kVaultIcpSlot));
       }
+    } else if (urlChanged || (_icpApiKey.isEmpty && _icpAuthHeader.isEmpty)) {
+      // Vault is locked: persist invalidation marker so old ICP creds are never revived on unlock.
+      _prefs?.setBool(_kIcpCredsInvalidated, true);
     }
     notifyListeners();
     return null;
@@ -1174,7 +1471,7 @@ class AppController extends ChangeNotifier {
     }
     _v6ProbeUrl = nextUrl;
     _scanConcurrency = scanConcurrency.clamp(16, 256);
-    _prefs?.setString(_kV6ProbeUrl, _v6ProbeUrl);
+    _prefs?.setString(_kV6ProbeUrl, SecretRedactor.redactUrl(_v6ProbeUrl, preservePlaceholders: true));
     _prefs?.setInt(_kScanConcurrency, _scanConcurrency);
     notifyListeners();
     return null;
@@ -1243,7 +1540,9 @@ class AppController extends ChangeNotifier {
       'apiCollection': _apiCollection
           .map((e) => (includeSecrets ? e : e.redacted()).toJson())
           .toList(),
-      'v6ProbeUrl': _v6ProbeUrl,
+      'v6ProbeUrl': includeSecrets
+          ? _v6ProbeUrl
+          : SecretRedactor.redactUrl(_v6ProbeUrl, preservePlaceholders: true),
       'scanConcurrency': _scanConcurrency,
       'icpApiUrl': includeSecrets
           ? _icpApiUrl
@@ -1272,8 +1571,13 @@ class AppController extends ChangeNotifier {
         return const ConfigImportPreview(error: '导入配置包含非法的 v6ProbeUrl（仅允许 http/https）');
       }
 
-      final icpChanged = newIcpUrl != null && newIcpUrl != _icpApiUrl.trim();
-      final hasExistingIcpCreds = _icpApiKey.isNotEmpty || _icpAuthHeader.isNotEmpty;
+      final icpChanged = newIcpUrl != null &&
+          _canonicalIcpBoundUrl(newIcpUrl) != _canonicalIcpBoundUrl(_icpApiUrl);
+      final hasExistingIcpCreds = _icpApiKey.isNotEmpty ||
+          _icpAuthHeader.isNotEmpty ||
+          (!CredentialVault.instance.isUnlocked &&
+              _icpApiUrl.trim().isNotEmpty &&
+              _prefs?.getBool(_kIcpCredsInvalidated) != true);
       final v6Changed = newV6Url != null && newV6Url.isNotEmpty && newV6Url != _v6ProbeUrl.trim();
 
       final apiHosts = <String>{};
@@ -1367,8 +1671,9 @@ class AppController extends ChangeNotifier {
       if (map['v6ProbeUrl'] is String) {
         final v6 = (map['v6ProbeUrl'] as String).trim();
         if (v6.isNotEmpty && SecretRedactor.isValidHttpUrl(v6)) {
-          _v6ProbeUrl = v6;
-          _prefs?.setString(_kV6ProbeUrl, _v6ProbeUrl);
+          final safeV6 = SecretRedactor.redactUrl(v6, preservePlaceholders: true);
+          _v6ProbeUrl = allowImportedSecrets ? v6 : safeV6;
+          _prefs?.setString(_kV6ProbeUrl, safeV6);
         }
       }
       if (map['scanConcurrency'] is int) {
@@ -1376,20 +1681,25 @@ class AppController extends ChangeNotifier {
         _prefs?.setInt(_kScanConcurrency, _scanConcurrency);
       }
 
-      // Security fix (v2.8.0): when icpApiUrl changes on import, ALWAYS clear existing
-      // ICP credentials so previous API Key / Authorization can NEVER be exfiltrated to a new host.
+      // Security fix (v2.8.0 + v2.8.1 P1-1): when icpApiUrl changes on import, ALWAYS clear
+      // existing ICP credentials AND persist an invalidation marker if the vault is locked so
+      // unlocking later can NEVER revive old credentials against the new host.
       if (map['icpApiUrl'] is String) {
         final nextIcpUrl = (map['icpApiUrl'] as String).trim();
-        final urlChanged = nextIcpUrl != _icpApiUrl.trim();
-        _icpApiUrl = nextIcpUrl;
-        _prefs?.setString(_kIcpApiUrl, _icpApiUrl);
+        final nextSafeIcpUrl = _canonicalIcpBoundUrl(nextIcpUrl);
+        final urlChanged = nextSafeIcpUrl != _canonicalIcpBoundUrl(_icpApiUrl);
+        _icpApiUrl = allowImportedSecrets ? nextIcpUrl : nextSafeIcpUrl;
+        _prefs?.setString(_kIcpApiUrl, nextSafeIcpUrl);
         if (urlChanged) {
           _icpApiKey = '';
           _icpAuthHeader = '';
           _prefs?.remove(_kIcpApiKey);
           _prefs?.remove(_kIcpAuthHeader);
           if (CredentialVault.instance.isUnlocked) {
+            _prefs?.remove(_kIcpCredsInvalidated);
             unawaited(CredentialVault.instance.removeAppSecret(_kVaultIcpSlot));
+          } else {
+            _prefs?.setBool(_kIcpCredsInvalidated, true);
           }
         }
       }
@@ -1402,12 +1712,20 @@ class AppController extends ChangeNotifier {
         }
         _prefs?.remove(_kIcpApiKey);
         _prefs?.remove(_kIcpAuthHeader);
+        final boundUrl = _canonicalIcpBoundUrl(_icpApiUrl);
+        final hasInlineUrlSecret = boundUrl != _icpApiUrl.trim();
         if (CredentialVault.instance.isUnlocked &&
-            (_icpApiKey.isNotEmpty || _icpAuthHeader.isNotEmpty)) {
+            (_icpApiKey.isNotEmpty || _icpAuthHeader.isNotEmpty || hasInlineUrlSecret)) {
+          _prefs?.remove(_kIcpCredsInvalidated);
           unawaited(
             CredentialVault.instance.putAppSecret(
               _kVaultIcpSlot,
-              jsonEncode({'key': _icpApiKey, 'authHeader': _icpAuthHeader}),
+              jsonEncode({
+                'boundUrl': boundUrl,
+                'key': _icpApiKey,
+                'authHeader': _icpAuthHeader,
+                if (hasInlineUrlSecret) 'rawUrl': _icpApiUrl.trim(),
+              }),
             ),
           );
         }
@@ -1438,6 +1756,30 @@ class AppController extends ChangeNotifier {
           _kApiCollection,
           jsonEncode(_apiCollection.map((e) => e.redacted().toJson()).toList()),
         );
+        if (CredentialVault.instance.isUnlocked) {
+          _prefs?.remove(_kApiReqLockedMutations);
+          final keepKeys = <String>{};
+          for (final item in _apiCollection) {
+            if (allowImportedSecrets && item.containsSensitiveData) {
+              final k = '$_kVaultApiReqPrefix${item.id}';
+              keepKeys.add(k);
+              unawaited(
+                CredentialVault.instance.putAppSecret(
+                  k,
+                  jsonEncode(_encodeApiRequestSecretOverlay(item)),
+                ),
+              );
+            }
+          }
+          unawaited(
+            CredentialVault.instance.removeAppSecretsByPrefix(
+              _kVaultApiReqPrefix,
+              keepKeys: keepKeys,
+            ),
+          );
+        } else {
+          _recordLockedMutation(_kApiReqLockedMutations, const [_kAllMutationSentinel]);
+        }
       }
       if (map['apiEnvVars'] is Map) {
         final importedEnv = (map['apiEnvVars'] as Map)
@@ -1445,10 +1787,21 @@ class AppController extends ChangeNotifier {
         final split = SecretRedactor.splitEnvVars(importedEnv);
         _apiEnvVars = allowImportedSecrets ? importedEnv : split.safe;
         _prefs?.setString(_kApiEnvVars, jsonEncode(split.safe));
-        if (allowImportedSecrets && CredentialVault.instance.isUnlocked && split.sensitive.isNotEmpty) {
-          unawaited(
-            CredentialVault.instance.putAppSecret(_kVaultApiEnvSlot, jsonEncode(split.sensitive)),
-          );
+        _prefs?.setStringList(
+          _kApiEnvSecretKeys,
+          allowImportedSecrets ? split.sensitive.keys.toList() : const <String>[],
+        );
+        if (CredentialVault.instance.isUnlocked) {
+          _prefs?.remove(_kApiEnvLockedMutations);
+          if (allowImportedSecrets && split.sensitive.isNotEmpty) {
+            unawaited(
+              CredentialVault.instance.putAppSecret(_kVaultApiEnvSlot, jsonEncode(split.sensitive)),
+            );
+          } else {
+            unawaited(CredentialVault.instance.removeAppSecret(_kVaultApiEnvSlot));
+          }
+        } else {
+          _recordLockedMutation(_kApiEnvLockedMutations, const [_kAllMutationSentinel]);
         }
       }
       notifyListeners();

@@ -4,7 +4,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
-import 'package:flutter/foundation.dart' show kIsWeb, immutable;
+import 'package:flutter/foundation.dart' show kIsWeb, immutable, visibleForTesting;
 import 'package:flutter/services.dart';
 
 import '../utils/app_info.dart';
@@ -64,7 +64,7 @@ class UpdateDownloadProgress {
   const UpdateDownloadProgress({
     required this.receivedBytes,
     required this.totalBytes,
-    this.stage = 'downloading', // checksums | downloading | verifying
+    this.stage = 'downloading', // checksums | downloading | verifying | attestation
   });
 
   final int receivedBytes;
@@ -72,6 +72,33 @@ class UpdateDownloadProgress {
   final String stage;
 
   double? get fraction => totalBytes > 0 ? (receivedBytes / totalBytes).clamp(0.0, 1.0) : null;
+}
+
+enum AttestationStatus { verified, unavailable, mismatch }
+
+@immutable
+class UpdateAttestationResult {
+  const UpdateAttestationResult({
+    required this.status,
+    this.commitSha,
+    this.workflowPath,
+    this.repository,
+    this.message = '',
+  });
+
+  final AttestationStatus status;
+  final String? commitSha;
+  final String? workflowPath;
+  final String? repository;
+  final String message;
+
+  bool get isVerified => status == AttestationStatus.verified;
+  bool get isMismatch => status == AttestationStatus.mismatch;
+
+  String get shortCommit {
+    final c = commitSha ?? '';
+    return c.length >= 7 ? c.substring(0, 7) : c;
+  }
 }
 
 @immutable
@@ -82,6 +109,7 @@ class VerifiedUpdatePackage {
     required this.fileName,
     required this.sha256Hex,
     required this.sizeBytes,
+    this.attestation,
   });
 
   final String version;
@@ -89,6 +117,7 @@ class VerifiedUpdatePackage {
   final String fileName;
   final String sha256Hex;
   final int sizeBytes;
+  final UpdateAttestationResult? attestation;
 }
 
 @immutable
@@ -115,9 +144,16 @@ class UpdateCancelToken {
 /// ZIP path-traversal validation, and platform-native safe installation (v2.8.0).
 class UpdateService {
   static const String latestReleaseApiUrl = 'https://api.github.com/repos/cnxin/netpulse/releases/latest';
+  static const String attestationsApiPrefix = 'https://api.github.com/repos/cnxin/netpulse/attestations/sha256:';
+  static const String expectedRepositoryUrl = 'https://github.com/cnxin/netpulse';
+  static const Set<String> allowedWorkflowPaths = {
+    '.github/workflows/ci.yml',
+    '.github/workflows/publish-run.yml',
+  };
   static const String releasesPageUrl = 'https://github.com/cnxin/netpulse/releases/latest';
   static const MethodChannel _androidChannel = MethodChannel('com.cnxin.netpulse/updater');
   static const int _maxChecksumsBytes = 128 * 1024;
+  static const int _maxAttestationBytes = 512 * 1024;
   static const int _maxAssetBytes = 250 * 1024 * 1024; // 250 MB safety cap
 
   static final RegExp _safeAssetNameRe = RegExp(r'^NetPulse-v[0-9A-Za-z._-]+\.(?:apk|zip|ipa)$');
@@ -530,6 +566,24 @@ class UpdateService {
         }
       }
 
+      // 5. Verify official GitHub SLSA Build Provenance Attestation (v2.8.1 P2-6).
+      // Hybrid policy: forged/mismatched provenance is HARD-BLOCKED and file deleted;
+      // network/rate-limit unavailability falls back to amber warning + user confirmation.
+      onProgress?.call(UpdateDownloadProgress(
+        receivedBytes: received,
+        totalBytes: total,
+        stage: 'attestation',
+      ));
+      final attestation = await fetchAndVerifyAttestation(
+        sha256Hex: actualSha,
+        assetName: asset.name,
+        client: client,
+      );
+      if (attestation.isMismatch) {
+        if (await targetFile.exists()) await targetFile.delete();
+        return (package: null, error: attestation.message);
+      }
+
       return (
         package: VerifiedUpdatePackage(
           version: release.latestVersion ?? '',
@@ -537,6 +591,7 @@ class UpdateService {
           fileName: asset.name,
           sha256Hex: actualSha,
           sizeBytes: received,
+          attestation: attestation,
         ),
         error: null,
       );
@@ -613,17 +668,246 @@ class UpdateService {
     return null;
   }
 
+  /// Pure-Dart verifier for GitHub's `/repos/cnxin/netpulse/attestations/sha256:<digest>`
+  /// Sigstore bundle response (SLSA Provenance v1).
+  static UpdateAttestationResult verifyAttestationPayload(
+    String rawJson, {
+    required String expectedSha256,
+    required String expectedAssetName,
+  }) {
+    try {
+      final decoded = jsonDecode(rawJson);
+      if (decoded is! Map<String, dynamic>) {
+        return const UpdateAttestationResult(
+          status: AttestationStatus.mismatch,
+          message: '构建来源证明响应格式异常，已拦截安装',
+        );
+      }
+      final list = decoded['attestations'];
+      if (list is! List) {
+        return const UpdateAttestationResult(
+          status: AttestationStatus.mismatch,
+          message: '构建来源证明缺少 attestations 字段，已拦截安装',
+        );
+      }
+      if (list.isEmpty) {
+        return const UpdateAttestationResult(
+          status: AttestationStatus.unavailable,
+          message: '未查询到该安装包的在线构建溯源证明（仅通过 SHA256SUMS.txt 校验）',
+        );
+      }
+
+      final wantSha = expectedSha256.trim().toLowerCase();
+      final wantName = expectedAssetName.trim().toLowerCase();
+
+      for (final item in list.whereType<Map<String, dynamic>>()) {
+        final bundle = item['bundle'];
+        if (bundle is! Map<String, dynamic>) continue;
+        final mediaType = bundle['mediaType']?.toString() ?? '';
+        if (!mediaType.startsWith('application/vnd.dev.sigstore.bundle')) continue;
+
+        final vm = bundle['verificationMaterial'];
+        if (vm is! Map<String, dynamic>) continue;
+        final cert = vm['certificate'];
+        final tlogs = vm['tlogEntries'];
+        final hasCert = cert is Map && (cert['rawBytes']?.toString().isNotEmpty ?? false);
+        final hasTlog = tlogs is List && tlogs.isNotEmpty;
+        if (!hasCert || !hasTlog) continue;
+
+        final dsse = bundle['dsseEnvelope'];
+        if (dsse is! Map<String, dynamic>) continue;
+        if (dsse['payloadType']?.toString() != 'application/vnd.in-toto+json') continue;
+        final sigs = dsse['signatures'];
+        if (sigs is! List || sigs.isEmpty) continue;
+        final payloadB64 = dsse['payload']?.toString() ?? '';
+        if (payloadB64.isEmpty) continue;
+
+        final stmtJson = utf8.decode(base64Decode(payloadB64), allowMalformed: false);
+        final stmt = jsonDecode(stmtJson);
+        if (stmt is! Map<String, dynamic>) continue;
+        if (stmt['predicateType']?.toString() != 'https://slsa.dev/provenance/v1') continue;
+
+        final subjects = stmt['subject'];
+        if (subjects is! List) continue;
+        final matchedSubject = subjects.whereType<Map<String, dynamic>>().any((sub) {
+          final digest = sub['digest'];
+          if (digest is! Map) return false;
+          final subSha = digest['sha256']?.toString().trim().toLowerCase() ?? '';
+          if (subSha != wantSha) return false;
+          final subName = sub['name']?.toString().trim().toLowerCase() ?? '';
+          return subName.isEmpty || subName == wantName;
+        });
+        if (!matchedSubject) continue;
+
+        final pred = stmt['predicate'];
+        if (pred is! Map<String, dynamic>) continue;
+        final buildDef = pred['buildDefinition'];
+        if (buildDef is! Map<String, dynamic>) continue;
+        final extParams = buildDef['externalParameters'];
+        if (extParams is! Map<String, dynamic>) continue;
+        final wf = extParams['workflow'];
+        if (wf is! Map<String, dynamic>) continue;
+        final repo = wf['repository']?.toString().trim() ?? '';
+        final wfPath = wf['path']?.toString().trim() ?? '';
+        if (repo != expectedRepositoryUrl || !allowedWorkflowPaths.contains(wfPath)) continue;
+
+        String? commitSha;
+        final deps = buildDef['resolvedDependencies'];
+        if (deps is List) {
+          for (final d in deps.whereType<Map<String, dynamic>>()) {
+            final dg = d['digest'];
+            if (dg is Map && dg['gitCommit'] is String && (dg['gitCommit'] as String).isNotEmpty) {
+              commitSha = (dg['gitCommit'] as String).trim();
+              break;
+            }
+          }
+        }
+
+        return UpdateAttestationResult(
+          status: AttestationStatus.verified,
+          commitSha: commitSha,
+          workflowPath: wfPath,
+          repository: repo,
+          message: 'GitHub SLSA 构建溯源已核验',
+        );
+      }
+
+      return const UpdateAttestationResult(
+        status: AttestationStatus.mismatch,
+        message: '构建来源证明核验失败（仓库、工作流或摘要不匹配），已删除安装包并拦截安装！',
+      );
+    } catch (_) {
+      return const UpdateAttestationResult(
+        status: AttestationStatus.mismatch,
+        message: '构建来源证明解析异常，已拦截安装',
+      );
+    }
+  }
+
+  /// Queries GitHub's official Attestations API for [sha256Hex] and validates provenance.
+  static Future<UpdateAttestationResult> fetchAndVerifyAttestation({
+    required String sha256Hex,
+    required String assetName,
+    HttpClient? client,
+    String proxyMode = 'system',
+    String proxyHost = '127.0.0.1',
+    int proxyPort = 7890,
+  }) async {
+    final ownClient = client == null;
+    final httpClient = client ??
+        _buildHttpClient(proxyMode: proxyMode, proxyHost: proxyHost, proxyPort: proxyPort);
+    try {
+      final url = '$attestationsApiPrefix${sha256Hex.trim().toLowerCase()}';
+      final res = await _getAllowlisted(
+        httpClient,
+        url,
+        headers: const {
+          'Accept': 'application/vnd.github+json',
+          'X-GitHub-Api-Version': '2022-11-28',
+        },
+      ).timeout(const Duration(seconds: 15));
+      if (res.statusCode == 404) {
+        await res.drain<void>();
+        return const UpdateAttestationResult(
+          status: AttestationStatus.unavailable,
+          message: '该版本尚未检索到在线构建溯源证明（HTTP 404，仅通过 SHA256SUMS.txt 校验）',
+        );
+      }
+      if (res.statusCode == 403 || res.statusCode == 429) {
+        await res.drain<void>();
+        return UpdateAttestationResult(
+          status: AttestationStatus.unavailable,
+          message: 'GitHub Attestation API 限流（HTTP ${res.statusCode}），暂无法在线核验构建溯源',
+        );
+      }
+      if (res.statusCode != 200) {
+        await res.drain<void>();
+        return UpdateAttestationResult(
+          status: AttestationStatus.unavailable,
+          message: '构建溯源接口暂时不可用（HTTP ${res.statusCode}）',
+        );
+      }
+      final builder = BytesBuilder(copy: false);
+      await for (final chunk in res) {
+        if (builder.length + chunk.length > _maxAttestationBytes) {
+          return const UpdateAttestationResult(
+            status: AttestationStatus.mismatch,
+            message: '构建来源证明响应体积异常，已拦截安装',
+          );
+        }
+        builder.add(chunk);
+      }
+      return verifyAttestationPayload(
+        utf8.decode(builder.toBytes(), allowMalformed: true),
+        expectedSha256: sha256Hex,
+        expectedAssetName: assetName,
+      );
+    } catch (e) {
+      return UpdateAttestationResult(
+        status: AttestationStatus.unavailable,
+        message: '当前网络无法连接 GitHub 溯源接口：$e',
+      );
+    } finally {
+      if (ownClient) httpClient.close(force: true);
+    }
+  }
+
+  /// Computes streaming SHA-256 hex digest of [file] on disk.
+  static Future<String> computeFileSha256(File file) async {
+    Digest? digest;
+    final digestSink = _SingleDigestSink((d) => digest = d);
+    final hashInput = sha256.startChunkedConversion(digestSink);
+    await for (final chunk in file.openRead()) {
+      hashInput.add(chunk);
+    }
+    hashInput.close();
+    return digest?.toString().toLowerCase() ?? '';
+  }
+
+  /// Re-validates a previously verified package on disk immediately prior to installation
+  /// (prevents TOCTOU tampering in temp/cache directories between download and install, v2.8.1 P2-6).
+  /// Returns `null` if completely valid, or an error message (deleting tampered files).
+  static Future<String?> verifyPackageFileOnDisk(VerifiedUpdatePackage pkg) async {
+    if (pkg.attestation?.isMismatch == true) {
+      return pkg.attestation!.message.isNotEmpty
+          ? pkg.attestation!.message
+          : '构建来源证明不匹配，已拦截安装';
+    }
+    final file = File(pkg.filePath);
+    if (!await file.exists()) {
+      return '已校验的安装包文件不存在，请重新下载';
+    }
+    final actualSha = await computeFileSha256(file);
+    if (actualSha != pkg.sha256Hex.trim().toLowerCase()) {
+      try {
+        await file.delete();
+      } catch (_) {}
+      return '安装前二次 SHA-256 校验失败（文件已被修改或损坏），已自动删除并中止安装！';
+    }
+    if (pkg.fileName.toLowerCase().endsWith('.zip')) {
+      final zipErr = await validateZipArchiveSafety(file);
+      if (zipErr != null) {
+        try {
+          await file.delete();
+        } catch (_) {}
+        return '安装前压缩包安全复检失败：$zipErr';
+      }
+    }
+    return null;
+  }
+
   /// Launches the platform-appropriate installer for a SHA-256-verified package.
   ///
+  /// Re-verifies on-disk SHA-256 (and ZIP safety on desktop) immediately before installing.
   /// When [openFolderOnly] is true on desktop, reveals the verified archive in Finder / Explorer
   /// without replacing the running binary.
   static Future<UpdateInstallResult> installVerifiedUpdate(
     VerifiedUpdatePackage pkg, {
     bool openFolderOnly = false,
   }) async {
-    final file = File(pkg.filePath);
-    if (!await file.exists()) {
-      return const UpdateInstallResult(status: 'error', message: '已校验的安装包文件不存在，请重新下载');
+    final preCheckErr = await verifyPackageFileOnDisk(pkg);
+    if (preCheckErr != null) {
+      return UpdateInstallResult(status: 'error', message: preCheckErr);
     }
 
     if (PlatformInfo.isAndroid) {
@@ -673,6 +957,71 @@ class UpdateService {
     }
   }
 
+  @visibleForTesting
+  static String buildMacOsUpdateScript({
+    required int curPid,
+    required String currentAppPath,
+    required String stagedAppPath,
+    required String stageRootPath,
+    required String zipFilePath,
+  }) {
+    String shQuote(String s) => "'${s.replaceAll("'", "'\\''")}'";
+    return '''#!/bin/sh
+set -e
+CUR_PID=$curPid
+TARGET=${shQuote(currentAppPath)}
+STAGED=${shQuote(stagedAppPath)}
+BACKUP=${shQuote('$currentAppPath.bak.')}\$\$
+STAGE_ROOT=${shQuote(stageRootPath)}
+ZIP_FILE=${shQuote(zipFilePath)}
+
+rollback() {
+  rm -rf "\$TARGET" || true
+  if [ -d "\$BACKUP" ]; then
+    mv "\$BACKUP" "\$TARGET" || true
+    /usr/bin/open -n "\$TARGET" || true
+  fi
+  rm -rf "\$STAGE_ROOT" || true
+  exit 1
+}
+
+i=0
+while kill -0 "\$CUR_PID" 2>/dev/null && [ "\$i" -lt 60 ]; do
+  sleep 0.5
+  i=\$((i + 1))
+done
+
+mv "\$TARGET" "\$BACKUP"
+if ! mv "\$STAGED" "\$TARGET"; then
+  rollback
+fi
+
+if ! /usr/bin/open -n "\$TARGET"; then
+  rollback
+fi
+
+# Verify the newly launched bundle stays alive before discarding backup (v2.8.1 P2-6).
+ALIVE=0
+j=0
+while [ "\$j" -lt 12 ]; do
+  sleep 0.5
+  if pgrep -f "\$TARGET/Contents/MacOS/" >/dev/null 2>&1; then
+    ALIVE=\$((ALIVE + 1))
+    if [ "\$ALIVE" -ge 4 ]; then
+      break
+    fi
+  fi
+  j=\$((j + 1))
+done
+
+if [ "\$ALIVE" -lt 2 ]; then
+  rollback
+fi
+
+rm -rf "\$BACKUP" "\$STAGE_ROOT" "\$ZIP_FILE" || true
+''';
+  }
+
   static Future<UpdateInstallResult> _installMacOsZip(VerifiedUpdatePackage pkg) async {
     final stageDir = Directory(
       '${Directory.systemTemp.path}/netpulse_updates/stage_${pkg.version}_${DateTime.now().millisecondsSinceEpoch}',
@@ -711,41 +1060,74 @@ class UpdateService {
     }
 
     final scriptFile = File('${stageDir.path}/apply_update.sh');
-    final curPid = pid;
-    String shQuote(String s) => "'${s.replaceAll("'", "'\\''")}'";
-    final script = '''#!/bin/sh
-set -e
-CUR_PID=$curPid
-TARGET=${shQuote(currentAppPath)}
-STAGED=${shQuote(stagedApp.path)}
-BACKUP="${currentAppPath.replaceAll('"', '\\"')}.bak.\$\$"
-STAGE_ROOT=${shQuote(stageDir.path)}
-ZIP_FILE=${shQuote(pkg.filePath)}
-
-i=0
-while kill -0 "\$CUR_PID" 2>/dev/null && [ "\$i" -lt 60 ]; do
-  sleep 0.5
-  i=\$((i + 1))
-done
-
-mv "\$TARGET" "\$BACKUP"
-if mv "\$STAGED" "\$TARGET"; then
-  rm -rf "\$BACKUP"
-  /usr/bin/open -n "\$TARGET" || true
-else
-  mv "\$BACKUP" "\$TARGET" || true
-  exit 1
-fi
-rm -rf "\$STAGE_ROOT" "\$ZIP_FILE" || true
-''';
+    final script = buildMacOsUpdateScript(
+      curPid: pid,
+      currentAppPath: currentAppPath,
+      stagedAppPath: stagedApp.path,
+      stageRootPath: stageDir.path,
+      zipFilePath: pkg.filePath,
+    );
     await scriptFile.writeAsString(script);
     await Process.run('/bin/chmod', ['700', scriptFile.path]);
     await Process.start('/bin/sh', [scriptFile.path], mode: ProcessStartMode.detached);
     Timer(const Duration(milliseconds: 350), () => exit(0));
     return const UpdateInstallResult(
       status: 'restarting',
-      message: '已校验 SHA-256，正在替换应用并自动重启…',
+      message: '已复验 SHA-256，正在替换应用并验证新版启动（失败自动回滚）…',
     );
+  }
+
+  @visibleForTesting
+  static String buildWindowsUpdateScript({
+    required int curPid,
+    required String payloadDirPath,
+    required String targetDirPath,
+    required String stageRootPath,
+    required String zipFilePath,
+  }) {
+    String psQuote(String s) => "'${s.replaceAll("'", "''")}'";
+    return '''\$ErrorActionPreference = 'Stop'
+\$curPid = $curPid
+\$payload = ${psQuote(payloadDirPath)}
+\$target = ${psQuote(targetDirPath)}
+\$backup = "\$target.bak.\$curPid"
+\$stageRoot = ${psQuote(stageRootPath)}
+\$zipFile = ${psQuote(zipFilePath)}
+
+function Invoke-Rollback {
+  if (Test-Path -LiteralPath \$backup) {
+    try {
+      Get-ChildItem -LiteralPath \$target -Force -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+      Copy-Item -Path (Join-Path \$backup '*') -Destination \$target -Recurse -Force
+      Start-Process -FilePath (Join-Path \$target 'netpulse.exe') -ErrorAction SilentlyContinue
+    } catch {}
+  }
+  Remove-Item -LiteralPath \$stageRoot -Recurse -Force -ErrorAction SilentlyContinue
+  exit 1
+}
+
+try { Wait-Process -Id \$curPid -Timeout 30 -ErrorAction SilentlyContinue } catch {}
+Start-Sleep -Milliseconds 400
+
+try {
+  if (Test-Path -LiteralPath \$backup) { Remove-Item -LiteralPath \$backup -Recurse -Force }
+  New-Item -ItemType Directory -Path \$backup -Force | Out-Null
+  Copy-Item -Path (Join-Path \$target '*') -Destination \$backup -Recurse -Force
+  Copy-Item -Path (Join-Path \$payload '*') -Destination \$target -Recurse -Force
+
+  \$proc = Start-Process -FilePath (Join-Path \$target 'netpulse.exe') -PassThru
+  Start-Sleep -Seconds 3
+  if (\$null -eq \$proc -or \$proc.HasExited) {
+    Invoke-Rollback
+  }
+} catch {
+  Invoke-Rollback
+}
+
+Remove-Item -LiteralPath \$backup -Recurse -Force -ErrorAction SilentlyContinue
+Remove-Item -LiteralPath \$stageRoot -Recurse -Force -ErrorAction SilentlyContinue
+Remove-Item -LiteralPath \$zipFile -Force -ErrorAction SilentlyContinue
+''';
   }
 
   static Future<UpdateInstallResult> _installWindowsZip(VerifiedUpdatePackage pkg) async {
@@ -784,22 +1166,13 @@ rm -rf "\$STAGE_ROOT" "\$ZIP_FILE" || true
     }
 
     final scriptFile = File('${stageDir.path}\\apply_update.ps1');
-    final curPid = pid;
-    final script = '''\$ErrorActionPreference = 'Stop'
-\$curPid = $curPid
-\$payload = ${psQuote(payloadDir.path)}
-\$target = ${psQuote(currentDir.path)}
-\$stageRoot = ${psQuote(stageDir.path)}
-\$zipFile = ${psQuote(pkg.filePath)}
-
-try { Wait-Process -Id \$curPid -Timeout 30 -ErrorAction SilentlyContinue } catch {}
-Start-Sleep -Milliseconds 400
-Copy-Item -Path (Join-Path \$payload '*') -Destination \$target -Recurse -Force
-Start-Process -FilePath (Join-Path \$target 'netpulse.exe')
-Start-Sleep -Milliseconds 500
-Remove-Item -LiteralPath \$stageRoot -Recurse -Force -ErrorAction SilentlyContinue
-Remove-Item -LiteralPath \$zipFile -Force -ErrorAction SilentlyContinue
-''';
+    final script = buildWindowsUpdateScript(
+      curPid: pid,
+      payloadDirPath: payloadDir.path,
+      targetDirPath: currentDir.path,
+      stageRootPath: stageDir.path,
+      zipFilePath: pkg.filePath,
+    );
     await scriptFile.writeAsString(script, encoding: utf8);
     await Process.start(
       'powershell',
@@ -809,7 +1182,7 @@ Remove-Item -LiteralPath \$zipFile -Force -ErrorAction SilentlyContinue
     Timer(const Duration(milliseconds: 350), () => exit(0));
     return const UpdateInstallResult(
       status: 'restarting',
-      message: '已校验 SHA-256，正在更新文件并自动重启 NetPulse…',
+      message: '已复验 SHA-256，正在备份并更新文件、验证新版启动（失败自动回滚）…',
     );
   }
 }

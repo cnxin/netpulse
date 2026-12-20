@@ -167,13 +167,40 @@ class CredentialVault {
     }
   }
 
-  /// Encrypts arbitrary UTF-8 text (e.g. compressed config snapshot) with the unlocked vault key.
-  String encryptBytes(Uint8List plaintext) {
+  /// Removes all encrypted app secrets matching [prefix] (e.g. `api_req_`) in a single persist.
+  Future<void> removeAppSecretsByPrefix(String prefix, {Set<String> keepKeys = const {}}) async {
+    if (!isUnlocked) return;
+    final toRemove = _appSecrets.keys
+        .where((k) => k.startsWith(prefix) && !keepKeys.contains(k))
+        .toList();
+    if (toRemove.isEmpty) return;
+    for (final k in toRemove) {
+      _appSecrets.remove(k);
+    }
+    await _persist();
+  }
+
+  /// Returns all current app-secret keys matching [prefix] when unlocked.
+  List<String> listAppSecretKeys({String prefix = ''}) {
+    if (!isUnlocked) return const [];
+    return _appSecrets.keys.where((k) => k.startsWith(prefix)).toList();
+  }
+
+  /// Atomically encrypts [plaintext] with the unlocked vault key, or returns `null`
+  /// if the vault is currently locked (avoids TOCTOU race between `isUnlocked` and `encryptBytes`).
+  String? tryEncryptBytes(Uint8List plaintext) {
     final key = _derivedKey;
-    if (key == null) throw StateError('凭据库未解锁');
+    if (key == null) return null;
     final iv = _randomBytes(_ivBytes);
     final ct = encryptAesGcm(key, iv, plaintext);
     return '$_textEnvelopePrefix${base64Encode(iv)}:${base64Encode(ct)}';
+  }
+
+  /// Encrypts arbitrary UTF-8 text (e.g. compressed config snapshot) with the unlocked vault key.
+  String encryptBytes(Uint8List plaintext) {
+    final env = tryEncryptBytes(plaintext);
+    if (env == null) throw StateError('凭据库未解锁');
+    return env;
   }
 
   /// Decrypts an envelope created by [encryptBytes]. Returns `null` if locked or tampered.

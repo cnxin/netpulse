@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 
 import '../services/credential_vault.dart';
+import '../services/inventory_store.dart';
 import '../theme/app_tokens.dart';
 import '../utils/formatters.dart';
 import 'np_components.dart';
@@ -105,6 +106,143 @@ Future<bool> showVaultUnlockDialog(BuildContext context) async {
   confirmCtrl.dispose();
   if (unlocked == true && context.mounted) {
     showNotice(context, hasVault ? '本地加密凭据库已解锁' : '本地加密凭据库已创建并解锁');
+    return true;
+  }
+  return false;
+}
+
+/// Destructive secondary confirmation dialog before resetting [CredentialVault] (v2.8.1 P2-1).
+///
+/// Clearly reports the count of affected AES-encrypted config snapshots, warns that
+/// recreating the vault with the same master password will NOT recover old snapshots,
+/// offers a one-click redacted backup when unlocked, and lets the user purge unusable
+/// encrypted snapshot entries in the same operation.
+Future<bool> showVaultResetConfirmDialog(BuildContext context) async {
+  final encryptedCount = await ConfigSnapshotStore.countEncryptedSnapshots();
+  if (!context.mounted) return false;
+  final unlocked = CredentialVault.instance.isUnlocked;
+  var purgeEncryptedSnapshots = encryptedCount > 0;
+  var busy = false;
+
+  final confirmed = await showDialog<bool>(
+    context: context,
+    barrierDismissible: !busy,
+    builder: (ctx) => StatefulBuilder(
+      builder: (ctx, setLocal) {
+        final t = NetPulseTokens.of(ctx);
+        return AlertDialog(
+          backgroundColor: t.surface,
+          title: Row(
+            children: [
+              Icon(Icons.warning_amber_rounded, color: t.err, size: 22),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  '确认清空并重置凭据库？',
+                  style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700, color: t.ink),
+                ),
+              ),
+            ],
+          ),
+          content: SizedBox(
+            width: 440,
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    '此操作不可撤销，将永久销毁当前主密钥盐与全部已加密凭据（SSH 密码/私钥、API 密钥与 ICP 凭据）。',
+                    style: TextStyle(fontSize: 12.5, color: t.ink2, height: 1.45),
+                  ),
+                  const SizedBox(height: 10),
+                  if (encryptedCount > 0) ...[
+                    NpBanner(
+                      tone: NpTone.err,
+                      title: '将影响 $encryptedCount 份 AES 加密配置快照',
+                      message: '重置后将生成全新随机盐与密钥，即使使用完全相同的主密码重新创建凭据库，原有加密快照也将永久无法解密。',
+                    ),
+                    const SizedBox(height: 10),
+                    if (unlocked)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 8),
+                        child: NpGhostButton(
+                          label: '先复制 $encryptedCount 份快照的脱敏 JSON 备份',
+                          icon: Icons.copy_all_rounded,
+                          height: 34,
+                          onPressed: busy
+                              ? null
+                              : () async {
+                                  final backup = await ConfigSnapshotStore.exportRedactedEncryptedSnapshotsBackup();
+                                  if (backup != null && ctx.mounted) {
+                                    await copyWithToast(
+                                      ctx,
+                                      backup,
+                                      label: '已复制 $encryptedCount 份加密快照的脱敏备份 JSON',
+                                    );
+                                  }
+                                },
+                        ),
+                      ),
+                    Row(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Checkbox(
+                          value: purgeEncryptedSnapshots,
+                          onChanged: busy
+                              ? null
+                              : (v) => setLocal(() => purgeEncryptedSnapshots = v ?? true),
+                        ),
+                        Expanded(
+                          child: Padding(
+                            padding: const EdgeInsets.only(top: 6),
+                            child: Text(
+                              '同步清理这 $encryptedCount 份重置后无法再解密的加密快照索引与密文（推荐，避免残留无效条目）',
+                              style: TextStyle(fontSize: 12, color: t.ink2, height: 1.4),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ] else
+                    Text(
+                      '当前本地没有加密配置快照，仅清空加密凭据库本身。',
+                      style: TextStyle(fontSize: 12, color: t.muted),
+                    ),
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: busy ? null : () => Navigator.of(ctx).pop(false),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              style: FilledButton.styleFrom(backgroundColor: t.err, foregroundColor: Colors.white),
+              onPressed: busy
+                  ? null
+                  : () async {
+                      setLocal(() => busy = true);
+                      if (purgeEncryptedSnapshots && encryptedCount > 0) {
+                        await ConfigSnapshotStore.deleteEncryptedSnapshots();
+                      }
+                      await CredentialVault.instance.resetVault();
+                      if (ctx.mounted) Navigator.of(ctx).pop(true);
+                    },
+              child: Text(busy ? '重置中…' : '确认清空并重置'),
+            ),
+          ],
+        );
+      },
+    ),
+  );
+
+  if (confirmed == true && context.mounted) {
+    final snapNote = (purgeEncryptedSnapshots && encryptedCount > 0)
+        ? '，并已清理 $encryptedCount 份关联加密快照'
+        : '';
+    showNotice(context, '本地加密凭据库已重置$snapNote');
     return true;
   }
   return false;

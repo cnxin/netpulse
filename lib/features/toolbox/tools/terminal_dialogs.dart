@@ -7,6 +7,7 @@ import '../../../core/services/credential_vault.dart';
 import '../../../core/services/terminal_transport.dart';
 import '../../../core/theme/app_tokens.dart';
 import '../../../core/widgets/np_components.dart';
+import '../../../core/widgets/vault_dialog.dart';
 
 /// Dialogs for the v2.3.0 Unified Terminal Workbench.
 
@@ -298,8 +299,8 @@ Future<bool> showVaultDialog(BuildContext context, {required bool hasVault}) asy
               TextButton(onPressed: () => Navigator.of(ctx).pop(false), child: const Text('关闭')),
               TextButton(
                 onPressed: () async {
-                  await vault.resetVault();
-                  if (ctx.mounted) Navigator.of(ctx).pop(true);
+                  final resetOk = await showVaultResetConfirmDialog(ctx);
+                  if (resetOk && ctx.mounted) Navigator.of(ctx).pop(true);
                 },
                 child: Text('清空并重置', style: TextStyle(color: t.err)),
               ),
@@ -362,7 +363,8 @@ Future<bool> showVaultDialog(BuildContext context, {required bool hasVault}) asy
                 onPressed: busy
                     ? null
                     : () async {
-                        await vault.resetVault();
+                        final resetOk = await showVaultResetConfirmDialog(ctx);
+                        if (!resetOk || !ctx.mounted) return;
                         setS(() {
                           exists = false;
                           err = null;

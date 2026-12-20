@@ -2,7 +2,7 @@
   <img src="assets/icon/netpulse_icon.png" width="84" height="84" alt="NetPulse Logo" />
 </p>
 
-<h1 align="center">NetPulse v2.8.0</h1>
+<h1 align="center">NetPulse v2.8.1</h1>
 
 <p align="center">
   跨平台现代网络诊断、开发与网工运维工具箱，基于 <strong>Flutter</strong> 构建（<strong>MIT 开源许可</strong>）。<br />
@@ -21,7 +21,7 @@
 | **macOS (Apple Silicon)** | `NetPulse-v*-macos-arm64.zip` | [下载最新版](https://github.com/cnxin/netpulse/releases/latest) | 已启用 **Hardened Runtime** 并移除 `get-task-allow`；因无付费 Apple Developer ID 证书故为 Ad-hoc 签名（无公证）。安全起见建议先用下方命令校验源码溯源，或直接从源码自行构建 |
 | **iOS (无签名)** | `NetPulse-v*-ios-unsigned.ipa` | [下载最新版](https://github.com/cnxin/netpulse/releases/latest) | 需使用个人 Apple ID 通过 Sideloadly / AltStore / SideStore / Xcode 签名安装 |
 
-> **二进制溯源校验（推荐）**：每个正式版资产均附带 `SHA256SUMS.txt` 与 GitHub 构建溯源证明，可通过 GitHub CLI 验证二进制确由本仓库公开源码在 GitHub Actions 编译：`gh attestation verify NetPulse-v2.8.0-macos-arm64.zip --repo cnxin/netpulse`。
+> **二进制溯源校验（推荐）**：每个正式版资产均附带 `SHA256SUMS.txt` 与 GitHub 构建溯源证明，可通过 GitHub CLI 验证二进制确由本仓库公开源码在 GitHub Actions 编译：`gh attestation verify NetPulse-v2.8.1-macos-arm64.zip --repo cnxin/netpulse`。
 >
 > 完整产品设计、四端平台权限矩阵与分批路线图见 [docs/design-plan.md](docs/design-plan.md)。Linux 服务器无界面打流伴侣脚本见 [tools/netpulse-bench.py](tools/netpulse-bench.py)（Python 3.8+）与 [tools/netpulse-bench.mjs](tools/netpulse-bench.mjs)（Node.js 18+）。
 
@@ -79,7 +79,12 @@
 
 > 完整更新日志与 Release 自动提取说明见 [CHANGELOG.md](CHANGELOG.md)；各历史版本安装包与 `SHA256SUMS.txt` 请前往 [Releases 页面](https://github.com/cnxin/netpulse/releases)。
 
-### v2.8.0 — 全面安全加固、应用内校验自更新与供应链治理（当前版本 ✅）
+### v2.8.1 — 安全复审专项维护更新（当前版本 ✅）
+- **P1 关键修复**：ICP 凭据与服务地址严格绑定并支持锁库期变更持久化失效（杜绝解锁复活旧凭据）；消除配置快照保存期间并发锁库的“假加密”竞态（加密条件失效即中止保存，绝不降级明文）。
+- **P2 凭据、快照与隐私加固**：凭据库重置新增破坏性二次确认、加密快照数量统计、脱敏备份与关联清理；冷启动严格等待偏好加载完成后再决定是否检查更新或触发公网探针；补齐 JSON 数组/对象、IPv6/ICP 内联 URL 与 HAR 头/正文 IP 深度脱敏；防止解锁覆盖锁库期间修改的 API 请求与删除的环境变量；新增 `≤ v2.7.0` 旧版未加密快照检测与一键 AES 加密/批量脱敏迁移。
+- **P2/P3 自更新与供应链统一**：应用内自更新新增安装前二次 SHA-256 复验、GitHub SLSA 构建来源证明核验（伪造硬阻断 + 限流/断网警示确认）及 macOS/Windows 新版启动存活检测与失败自动回滚；备用发布工作流 `publish-run.yml` 同步锁定 40 位 Commit SHA 并接入构建溯源证明。
+
+### v2.8.0 — 全面安全加固、应用内校验自更新与供应链治理
 - **应用内安全自更新（新）**：设置页支持一键检测官方 GitHub Releases（HTTPS 域名白名单 + 强制 `SHA256SUMS.txt` 校验 + ZIP 路径穿越检查），Android 直接调起系统覆盖安装，Windows / macOS 支持校验后一键替换重启，iOS 提供自签指引。
 - **凭据与导出安全修复**：API 集合/历史与环境变量绝不明文写入 `SharedPreferences`（敏感项仅存当前会话内存或加密凭据库），新增清空历史；Android 禁用系统云备份（`allowBackup="false"` + `dataExtractionRules`）；配置导出深度脱敏 URL/Query/自定义 Header/JSON & Form Body；导入变更 `icpApiUrl` 时自动清空旧 ICP 凭据并弹窗确认。
 - **快照、文件服务、隐私脱敏与体检修复**：配置快照在凭据库解锁时 AES-256-GCM 完整加密、未解锁时自动脱敏保存；临时 HTTP/TFTP 文件服务默认收敛为 `127.0.0.1` 并预警高敏感目录；HAR 导出默认脱敏、路由追踪与各模块 CSV 统一接入 `privacyMode`；修复配置体检 `SEC-002` Cisco 明文与 Type 7 口令漏报（同步至 Web `v1.3.1`）。

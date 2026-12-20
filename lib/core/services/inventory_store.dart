@@ -149,12 +149,19 @@ class ConfigSnapshotStore {
     await prefs.setString(_indexKey, jsonEncode(index.map((m) => m.toJson()).toList()));
   }
 
-  static String _encodeBody(List<int> utf8Bytes, {required bool encrypt}) {
+  static bool _isEncryptedPayload(String encoded) =>
+      encoded.startsWith('encgz:') || encoded.startsWith('encraw:');
+
+  /// Strictly encodes [utf8Bytes]. When [encrypt] is true, atomically encrypts with
+  /// [CredentialVault.tryEncryptBytes] and returns `null` if the vault was locked
+  /// concurrently — NEVER silently downgrading to plaintext storage (v2.8.1 P1-2).
+  static String? _encodeBodyStrict(List<int> utf8Bytes, {required bool encrypt}) {
     final payloadBytes = kIsWeb
         ? Uint8List.fromList(utf8Bytes)
         : Uint8List.fromList(gzip.encode(utf8Bytes));
-    if (encrypt && CredentialVault.instance.isUnlocked) {
-      final env = CredentialVault.instance.encryptBytes(payloadBytes);
+    if (encrypt) {
+      final env = CredentialVault.instance.tryEncryptBytes(payloadBytes);
+      if (env == null) return null;
       return kIsWeb ? 'encraw:$env' : 'encgz:$env';
     }
     if (kIsWeb) {
@@ -197,10 +204,146 @@ class ConfigSnapshotStore {
       final prefs = await SharedPreferences.getInstance();
       final encoded = prefs.getString('$_bodyPrefix$id');
       if (encoded == null) return false;
-      return encoded.startsWith('encgz:') || encoded.startsWith('encraw:');
+      return _isEncryptedPayload(encoded);
     } catch (_) {
       return false;
     }
+  }
+
+  /// Counts snapshots stored encrypted with [CredentialVault].
+  static Future<int> countEncryptedSnapshots() async {
+    final index = await loadIndex();
+    final prefs = await SharedPreferences.getInstance();
+    var count = 0;
+    for (final m in index) {
+      final raw = prefs.getString('$_bodyPrefix${m.id}');
+      if (m.encrypted || (raw != null && _isEncryptedPayload(raw))) {
+        count++;
+      }
+    }
+    return count;
+  }
+
+  /// Counts legacy (≤ v2.7.0) unencrypted & unredacted plaintext snapshots.
+  static Future<int> countLegacyPlaintextSnapshots() async {
+    final index = await loadIndex();
+    return index.where((m) => m.isLegacyPlaintext).length;
+  }
+
+  /// Removes all encrypted snapshots (both index metadata and ciphertext bodies).
+  /// Used when resetting [CredentialVault] so permanently unreadable entries do not remain.
+  static Future<int> deleteEncryptedSnapshots() async {
+    final prefs = await SharedPreferences.getInstance();
+    final index = List<ConfigSnapshotMeta>.from(await loadIndex());
+    final toRemove = <String>{};
+    for (final m in index) {
+      final raw = prefs.getString('$_bodyPrefix${m.id}');
+      if (m.encrypted || (raw != null && _isEncryptedPayload(raw))) {
+        toRemove.add(m.id);
+      }
+    }
+    if (toRemove.isEmpty) return 0;
+    index.removeWhere((m) => toRemove.contains(m.id));
+    for (final id in toRemove) {
+      await prefs.remove('$_bodyPrefix$id');
+    }
+    await _saveIndex(prefs, index);
+    return toRemove.length;
+  }
+
+  /// Exports a redacted JSON backup of all encrypted snapshots while the vault is unlocked
+  /// (for safe pre-reset backup without leaking plaintext credentials).
+  static Future<String?> exportRedactedEncryptedSnapshotsBackup() async {
+    if (!CredentialVault.instance.isUnlocked) return null;
+    final index = await loadIndex();
+    final prefs = await SharedPreferences.getInstance();
+    final exported = <Map<String, dynamic>>[];
+    for (final m in index) {
+      final raw = prefs.getString('$_bodyPrefix${m.id}');
+      if (!m.encrypted && (raw == null || !_isEncryptedPayload(raw))) continue;
+      if (raw == null) continue;
+      final content = _decodeBody(raw);
+      if (content == null) continue;
+      exported.add({
+        'deviceName': m.deviceName,
+        'host': m.host,
+        'vendor': m.vendor,
+        'command': m.command,
+        'note': m.note,
+        'capturedAt': m.capturedAtIso,
+        'content': SecretRedactor.redactConfigContent(content),
+      });
+    }
+    return const JsonEncoder.withIndent('  ').convert({
+      'format': 'netpulse-redacted-snapshots-backup',
+      'version': 1,
+      'exportedAt': DateTime.now().toUtc().toIso8601String(),
+      'count': exported.length,
+      'snapshots': exported,
+    });
+  }
+
+  /// Migrates legacy (≤ v2.7.0) unencrypted plaintext snapshots by either encrypting them
+  /// with AES-256-GCM ([encrypt] = true, requires unlocked vault) or redacting secrets in-place.
+  static Future<({int migrated, int failed, String? error})> migrateLegacySnapshots({
+    required bool encrypt,
+  }) async {
+    if (encrypt && !CredentialVault.instance.isUnlocked) {
+      return (migrated: 0, failed: 0, error: '请先解锁本地加密凭据库后再执行加密迁移');
+    }
+    final prefs = await SharedPreferences.getInstance();
+    final index = List<ConfigSnapshotMeta>.from(await loadIndex());
+    var migrated = 0;
+    var failed = 0;
+    String? abortError;
+
+    for (var i = 0; i < index.length; i++) {
+      final meta = index[i];
+      if (!meta.isLegacyPlaintext) continue;
+      final rawBody = prefs.getString('$_bodyPrefix${meta.id}');
+      if (rawBody == null) {
+        failed++;
+        continue;
+      }
+      if (_isEncryptedPayload(rawBody)) {
+        index[i] = meta.copyWith(encrypted: true, redacted: false);
+        migrated++;
+        continue;
+      }
+      final plain = _decodeBody(rawBody);
+      if (plain == null) {
+        failed++;
+        continue;
+      }
+      final nextText = encrypt ? plain : SecretRedactor.redactConfigContent(plain);
+      final nextBytes = utf8.encode(nextText);
+      final encoded = _encodeBodyStrict(nextBytes, encrypt: encrypt);
+      if (encoded == null) {
+        abortError = '迁移期间加密凭据库已锁定，已中止剩余快照迁移，请解锁后重试。';
+        break;
+      }
+      final actualEncrypted = _isEncryptedPayload(encoded);
+      if (encrypt && !actualEncrypted) {
+        abortError = '加密迁移校验失败，已中止。';
+        break;
+      }
+      final nextHash = sha256.convert(nextBytes).toString();
+      await prefs.setString('$_bodyPrefix${meta.id}', encoded);
+      index[i] = meta.copyWith(
+        sha256Hex: nextHash,
+        lineCount: '\n'.allMatches(nextText).length + 1,
+        rawBytes: nextBytes.length,
+        storedBytes: encoded.length,
+        encrypted: actualEncrypted,
+        redacted: !actualEncrypted,
+      );
+      migrated++;
+    }
+
+    if (migrated > 0) {
+      await _saveIndex(prefs, index);
+    }
+    return (migrated: migrated, failed: failed, error: abortError);
   }
 
   /// Normalizes line endings so SHA-256 deduplication is consistent across CRLF/LF.
@@ -265,7 +408,24 @@ class ConfigSnapshotStore {
       );
     }
 
-    final encoded = _encodeBody(rawBytes, encrypt: useEncryption);
+    final encoded = _encodeBodyStrict(rawBytes, encrypt: useEncryption);
+    if (encoded == null) {
+      return const SnapshotSaveResult(
+        saved: false,
+        deduplicated: false,
+        meta: null,
+        error: '保存期间加密凭据库已锁定，已中止保存以避免明文落盘，请解锁后重试。',
+      );
+    }
+    final actualEncrypted = _isEncryptedPayload(encoded);
+    if (useEncryption && !actualEncrypted) {
+      return const SnapshotSaveResult(
+        saved: false,
+        deduplicated: false,
+        meta: null,
+        error: '快照加密状态校验异常，已中止保存。',
+      );
+    }
     final ts = capturedAt ?? DateTime.now();
     final id = 'snap_${ts.microsecondsSinceEpoch}_${hash.substring(0, 6)}';
     final lineCount = '\n'.allMatches(storedText).length + 1;
@@ -283,8 +443,8 @@ class ConfigSnapshotStore {
       rawBytes: rawBytes.length,
       storedBytes: encoded.length,
       capturedAtIso: ts.toIso8601String(),
-      encrypted: useEncryption,
-      redacted: wasRedacted,
+      encrypted: actualEncrypted,
+      redacted: !actualEncrypted && wasRedacted,
     );
 
     await prefs.setString('$_bodyPrefix$id', encoded);
@@ -326,6 +486,12 @@ class ConfigSnapshotStore {
       final prefs = await SharedPreferences.getInstance();
       final encoded = prefs.getString('$_bodyPrefix$id');
       if (encoded == null) return null;
+      // Defense-in-depth: if metadata claims encrypted, refuse to read non-encrypted body.
+      final index = await loadIndex();
+      final meta = index.where((m) => m.id == id).firstOrNull;
+      if (meta != null && meta.encrypted && !_isEncryptedPayload(encoded)) {
+        return null;
+      }
       return _decodeBody(encoded);
     } catch (_) {
       return null;

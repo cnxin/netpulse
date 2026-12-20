@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import '../models/v2_models.dart';
+import 'formatters.dart';
 
 /// Unified secret redaction & safe URL validation helpers (v2.8.0).
 ///
@@ -274,19 +275,49 @@ class SecretRedactor {
     return out;
   }
 
-  static dynamic _redactJsonValue(dynamic value) {
+  /// Returns true when [rawUrl] contains inline credentials (userinfo or sensitive query params).
+  static bool urlContainsSecrets(String rawUrl, {bool preservePlaceholders = true}) {
+    final trimmed = rawUrl.trim();
+    if (trimmed.isEmpty) return false;
+    return redactUrl(trimmed, preservePlaceholders: preservePlaceholders) != trimmed;
+  }
+
+  static final RegExp _ipv4TextRe = RegExp(
+    r'(?<![0-9.])((?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3})(?![0-9.])',
+  );
+
+  // Matches bracketed or standalone IPv6 addresses containing `::` or >= 3 colons (excludes HH:MM:SS).
+  static final RegExp _ipv6TextRe = RegExp(
+    r'(?<![0-9A-Fa-f:])((?:[0-9A-Fa-f]{1,4}:){3,7}[0-9A-Fa-f]{1,4}|(?:[0-9A-Fa-f]{1,4}:){1,7}:|:(?::[0-9A-Fa-f]{1,4}){1,7}|(?:[0-9A-Fa-f]{1,4}:){1,6}:[0-9A-Fa-f]{1,4}|(?:[0-9A-Fa-f]{1,4}:){1,5}(?::[0-9A-Fa-f]{1,4}){1,2}|(?:[0-9A-Fa-f]{1,4}:){1,4}(?::[0-9A-Fa-f]{1,4}){1,3}|(?:[0-9A-Fa-f]{1,4}:){1,3}(?::[0-9A-Fa-f]{1,4}){1,4}|(?:[0-9A-Fa-f]{1,4}:){1,2}(?::[0-9A-Fa-f]{1,4}){1,5}|[0-9A-Fa-f]{1,4}:(?::[0-9A-Fa-f]{1,4}){1,6}|::)(?![0-9A-Fa-f:])',
+  );
+
+  /// Masks IPv4 and IPv6 literals embedded inside arbitrary text (URLs, HTTP headers, bodies).
+  static String redactIpsInText(String text) {
+    if (text.isEmpty) return text;
+    var out = text.replaceAllMapped(_ipv4TextRe, (m) => maskIpv4(m.group(1)!, true));
+    out = out.replaceAllMapped(_ipv6TextRe, (m) {
+      final candidate = m.group(1)!;
+      // Skip bare "::" unless it is inside brackets or standalone loopback "::1"
+      if (candidate == '::') return candidate;
+      return maskIpv6(candidate, true);
+    });
+    return out;
+  }
+
+  static dynamic _redactJsonValue(dynamic value, {bool forceRedact = false}) {
     if (value is Map) {
       final out = <String, dynamic>{};
       for (final e in value.entries) {
         final k = e.key.toString();
         final v = e.value;
-        if (isSensitiveKeyName(k)) {
-          if (v is String && (v.isEmpty || isTemplatePlaceholder(v))) {
-            out[k] = v;
-          } else if (v == null) {
+        final sensitive = forceRedact || isSensitiveKeyName(k);
+        if (sensitive) {
+          if (v == null) {
             out[k] = null;
+          } else if (v is String) {
+            out[k] = (v.isEmpty || isTemplatePlaceholder(v)) ? v : marker;
           } else if (v is Map || v is List) {
-            out[k] = _redactJsonValue(v);
+            out[k] = _redactJsonValue(v, forceRedact: true);
           } else {
             out[k] = marker;
           }
@@ -297,10 +328,16 @@ class SecretRedactor {
       return out;
     }
     if (value is List) {
-      return value.map(_redactJsonValue).toList();
+      return value.map((item) => _redactJsonValue(item, forceRedact: forceRedact)).toList();
     }
     if (value is String) {
+      if (forceRedact) {
+        return (value.isEmpty || isTemplatePlaceholder(value)) ? value : marker;
+      }
       return _redactInlineSecrets(value);
+    }
+    if (forceRedact && value != null) {
+      return marker;
     }
     return value;
   }

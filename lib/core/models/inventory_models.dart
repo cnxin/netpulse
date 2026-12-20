@@ -238,6 +238,36 @@ class ConfigSnapshotMeta {
   String get shortHash => sha256Hex.length >= 8 ? sha256Hex.substring(0, 8) : sha256Hex;
   DateTime get capturedAt => DateTime.tryParse(capturedAtIso) ?? DateTime.now();
 
+  /// True for legacy (≤ v2.7.0) unencrypted & unredacted plaintext snapshots.
+  bool get isLegacyPlaintext => !encrypted && !redacted;
+
+  ConfigSnapshotMeta copyWith({
+    String? sha256Hex,
+    int? lineCount,
+    int? rawBytes,
+    int? storedBytes,
+    bool? encrypted,
+    bool? redacted,
+    String? note,
+  }) =>
+      ConfigSnapshotMeta(
+        id: id,
+        deviceKey: deviceKey,
+        deviceName: deviceName,
+        host: host,
+        vendor: vendor,
+        command: command,
+        source: source,
+        note: note ?? this.note,
+        sha256Hex: sha256Hex ?? this.sha256Hex,
+        lineCount: lineCount ?? this.lineCount,
+        rawBytes: rawBytes ?? this.rawBytes,
+        storedBytes: storedBytes ?? this.storedBytes,
+        capturedAtIso: capturedAtIso,
+        encrypted: encrypted ?? this.encrypted,
+        redacted: redacted ?? this.redacted,
+      );
+
   String get sourceLabel => switch (source) {
         'ssh' => 'SSH 拉取',
         'buffer' => '终端缓冲',

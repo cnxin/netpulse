@@ -54,14 +54,17 @@ class _AppShellState extends State<AppShell> {
     if (!_startupUpdateChecked) {
       _startupUpdateChecked = true;
       final ctrl = AppScope.of(context);
-      if (!ctrl.offlineMode && ctrl.autoCheckUpdates && !PlatformInfo.isWeb) {
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          if (mounted && !ctrl.offlineMode && ctrl.autoCheckUpdates) {
-            unawaited(ctrl.checkForUpdates(silent: true));
-          }
-        });
+      if (!PlatformInfo.isWeb) {
+        unawaited(_runStartupUpdateCheckAfterLoad(ctrl));
       }
     }
+  }
+
+  Future<void> _runStartupUpdateCheckAfterLoad(AppController ctrl) async {
+    // Wait until persisted user preferences (offlineMode / autoCheckUpdates) are loaded (v2.8.1 P2-2).
+    await ctrl.whenLoaded;
+    if (!mounted || ctrl.offlineMode || !ctrl.autoCheckUpdates) return;
+    await ctrl.checkForUpdates(silent: true);
   }
 
   int _indexFor(MainTab tab) => switch (tab) {

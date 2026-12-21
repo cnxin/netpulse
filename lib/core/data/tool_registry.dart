@@ -328,12 +328,13 @@ const List<ToolMeta> kBatch1Tools = [
     id: ToolIds.wifiInfo,
     title: 'Wi-Fi 扫描与分析',
     shortTitle: 'Wi-Fi扫描',
-    subtitle: '查看当前链路信号、扫描周边 Wi-Fi 信道与 2.4/5/6G 拥挤度分析',
+    subtitle: '按物理 AP 聚合周边热点、同名 SSID 漫游对比、射频健康体检与信道拥挤度分析',
     category: ToolModuleIds.lan,
     icon: Icons.wifi_find_rounded,
     tone: NpTone.accent,
     offline: true,
-    keywords: ['wifi', 'wlan', 'scan', 'rssi', 'signal', 'channel', 'ssid', 'bssid', '扫', '扫描', '信号', '信道', '频段'],
+    badgeRev: '2.10.0',
+    keywords: ['wifi', 'wlan', 'scan', 'rssi', 'signal', 'channel', 'ssid', 'bssid', 'ap', 'roam', '扫', '扫描', '信号', '信道', '频段', '漫游', '体检'],
   ),
 
   // ==================== 域名与站长 (5) ====================
@@ -510,7 +511,6 @@ const List<ToolMeta> kBatch1Tools = [
     icon: Icons.terminal_rounded,
     tone: NpTone.accent,
     offline: true,
-    badgeRev: '2.9.5',
     keywords: [
       'ssh', 'sftp', 'telnet', 'serial', 'console', 'com', 'uart', 'tty', 'shell', 'local',
       'proxyjump', 'tunnel', 'forward', 'mstsc', 'rdp', 'split', 'broadcast', 'finalshell',

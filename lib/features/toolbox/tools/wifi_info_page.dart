@@ -10,8 +10,10 @@ import '../../../core/state/app_controller.dart';
 import '../../../core/theme/app_tokens.dart';
 import '../../../core/utils/formatters.dart';
 import '../../../core/utils/platform_info.dart';
+import '../../../core/utils/wifi_analyzer.dart';
 import '../../../core/utils/wifi_math.dart';
 import '../../../core/widgets/np_components.dart';
+import 'wifi_health_page.dart';
 
 class WifiInfoPage extends StatefulWidget {
   const WifiInfoPage({super.key});
@@ -24,6 +26,7 @@ class _WifiInfoPageState extends State<WifiInfoPage> {
   String _tab = 'current'; // current | scan | channels
   WifiInfo? _info;
   WifiScanResult? _scanResult;
+  WifiHealthReport? _report;
   bool _loadingInfo = true;
   bool _scanning = false;
   bool _autoRefresh = false;
@@ -31,10 +34,16 @@ class _WifiInfoPageState extends State<WifiInfoPage> {
   final List<int> _qualityHistory = [];
 
   final _searchCtrl = TextEditingController();
+  String _groupMode = 'ap'; // ap | ssid | raw
   String _bandFilter = 'all'; // all | 2.4 GHz | 5 GHz | 6 GHz
+  bool _warnOnly = false;
   String _sortBy = 'rssi'; // rssi | channel | ssid
   String _chartBand = '2.4 GHz';
   bool _chartBandInitialized = false;
+  final Set<String> _expandedApKeys = {};
+  Set<String> _highlightApKeys = {};
+  Set<String> _highlightSsids = {};
+  String? _highlightBanner;
 
   @override
   void initState() {
@@ -73,9 +82,14 @@ class _WifiInfoPageState extends State<WifiInfoPage> {
     setState(() => _scanning = true);
     final res = await WifiService.scanNetworks(currentBssid: _info?.bssid);
     if (!mounted) return;
+    final report = WifiAnalyzer.analyze(res.networks);
     setState(() {
       _scanResult = res;
+      _report = report;
       _scanning = false;
+      _highlightApKeys = {};
+      _highlightSsids = {};
+      _highlightBanner = null;
       if (!_chartBandInitialized && res.networks.isNotEmpty) {
         final c5 = res.networks.where((n) => n.band == '5 GHz').length;
         final c24 = res.networks.where((n) => n.band == '2.4 GHz').length;
@@ -150,6 +164,63 @@ class _WifiInfoPageState extends State<WifiInfoPage> {
     return NpTone.err;
   }
 
+  NpTone _toneForSeverity(WifiIssueSeverity sev) => switch (sev) {
+        WifiIssueSeverity.high => NpTone.err,
+        WifiIssueSeverity.medium => NpTone.warn,
+        WifiIssueSeverity.info => NpTone.muted,
+      };
+
+  Future<void> _openHealthSubpage(WifiHealthReport report) async {
+    final action = await Navigator.of(context).push<WifiHealthJumpAction>(
+      MaterialPageRoute(
+        builder: (_) => WifiHealthPage(
+          report: report,
+          scannedAt: _scanResult?.scannedAt,
+        ),
+      ),
+    );
+    if (!mounted || action == null) return;
+    setState(() {
+      _tab = action.targetTab;
+      if (action.targetTab == 'channels' && action.bandFilter != null && action.bandFilter != 'all') {
+        _chartBand = action.bandFilter!;
+        _chartBandInitialized = true;
+      }
+      if (action.groupMode != null) {
+        _groupMode = action.groupMode!;
+      }
+      if (action.bandFilter != null) {
+        _bandFilter = action.bandFilter!;
+      }
+      _warnOnly = false;
+      _highlightApKeys = action.highlightApKeys.toSet();
+      _highlightSsids = action.highlightSsids.toSet();
+      _highlightBanner = action.bannerLabel.isNotEmpty ? action.bannerLabel : null;
+      if (action.highlightApKeys.isNotEmpty) {
+        _expandedApKeys.addAll(action.highlightApKeys);
+      }
+    });
+  }
+
+  void _clearHighlight() {
+    setState(() {
+      _highlightApKeys = {};
+      _highlightSsids = {};
+      _highlightBanner = null;
+      _bandFilter = 'all';
+      _warnOnly = false;
+    });
+  }
+
+  static String _maskBaseMac(String baseMac, bool privacyMode) {
+    if (!privacyMode) return baseMac;
+    final parts = baseMac.split(':');
+    if (parts.length == 6) {
+      return '${parts[0]}:${parts[1]}:${parts[2]}:**:**:**';
+    }
+    return baseMac;
+  }
+
   Widget _permissionBanner({
     required String message,
     required bool needsPermission,
@@ -185,6 +256,7 @@ class _WifiInfoPageState extends State<WifiInfoPage> {
   Widget build(BuildContext context) {
     final t = NetPulseTokens.of(context);
     final ctrl = AppScope.of(context);
+    final apCount = _report?.physicalAps.length;
     final scanCount = _scanResult?.networks.length;
 
     return LayoutBuilder(
@@ -195,7 +267,7 @@ class _WifiInfoPageState extends State<WifiInfoPage> {
           children: [
             NpPageHeader(
               title: 'Wi-Fi 扫描与分析',
-              subtitle: '查看当前无线链路信号与速率、扫描周边 Wi-Fi 热点并分析 2.4 / 5 / 6 GHz 信道拥挤度',
+              subtitle: '查看当前无线链路信号与速率、按物理 AP 聚合周边热点并提供射频健康体检',
               onBack: ctrl.closeActiveTool,
               trailing: Wrap(
                 spacing: 8,
@@ -232,7 +304,12 @@ class _WifiInfoPageState extends State<WifiInfoPage> {
                   value: _tab,
                   items: [
                     ('current', '当前链路'),
-                    ('scan', scanCount != null ? '周边扫描 ($scanCount)' : '周边扫描'),
+                    (
+                      'scan',
+                      scanCount != null
+                          ? '周边扫描 (${apCount ?? scanCount} AP)'
+                          : '周边扫描',
+                    ),
                     ('channels', '信道分析'),
                   ],
                   onChanged: _switchTab,
@@ -243,7 +320,7 @@ class _WifiInfoPageState extends State<WifiInfoPage> {
             if (_tab == 'current')
               _buildCurrentTab(context, t, ctrl)
             else if (_tab == 'scan')
-              _buildScanTab(context, t, ctrl)
+              _buildScanTab(context, t, ctrl, isWide: medium)
             else
               _buildChannelTab(context, t, ctrl),
           ],
@@ -456,24 +533,40 @@ class _WifiInfoPageState extends State<WifiInfoPage> {
     );
   }
 
-  Widget _buildScanTab(BuildContext context, NetPulseTokens t, AppController ctrl) {
+  Widget _buildScanTab(
+    BuildContext context,
+    NetPulseTokens t,
+    AppController ctrl, {
+    required bool isWide,
+  }) {
     final res = _scanResult;
     final all = res?.networks ?? const <WifiNetwork>[];
+    final report = _report ?? WifiAnalyzer.analyze(all);
     final q = _searchCtrl.text.trim().toLowerCase();
     final c24 = all.where((n) => n.band == '2.4 GHz').length;
     final c5 = all.where((n) => n.band == '5 GHz').length;
     final c6 = all.where((n) => n.band == '6 GHz').length;
 
-    final filtered = all.where((n) {
+    bool matchesQueryNet(WifiNetwork n) {
       if (_bandFilter != 'all' && n.band != _bandFilter) return false;
       if (q.isEmpty) return true;
       return n.displaySsid.toLowerCase().contains(q) ||
           (n.bssid?.toLowerCase().contains(q) ?? false) ||
           (n.vendor?.toLowerCase().contains(q) ?? false) ||
           (n.channel?.toString() == q);
+    }
+
+    final filteredRaw = all.where((n) {
+      if (!matchesQueryNet(n)) return false;
+      if (_warnOnly) {
+        final isNonStd24 = n.band == '2.4 GHz' && n.channel != null && !WifiMath.nonOverlap24.contains(n.channel!);
+        final is5g11n = n.band == '5 GHz' && WifiAnalyzer.shortPhyLabel(n.phyMode) == 'Wi-Fi 4';
+        if (!isNonStd24 && !is5g11n && !n.isOpen) return false;
+      }
+      return true;
     }).toList();
 
-    filtered.sort((a, b) {
+    filteredRaw.sort((a, b) {
       if (_sortBy == 'channel') {
         final cmp = (a.channel ?? 999).compareTo(b.channel ?? 999);
         if (cmp != 0) return cmp;
@@ -484,11 +577,76 @@ class _WifiInfoPageState extends State<WifiInfoPage> {
       return b.effectiveRssiDbm.compareTo(a.effectiveRssiDbm);
     });
 
+    final filteredAps = report.physicalAps.where((ap) {
+      if (_bandFilter != 'all' && !ap.bands.contains(_bandFilter)) return false;
+      if (_warnOnly && !ap.hasHighOrMediumIssue) return false;
+      if (q.isEmpty) return true;
+      if (ap.displayName.toLowerCase().contains(q)) return true;
+      if (ap.baseMacDisplay?.toLowerCase().contains(q) ?? false) return true;
+      if (ap.vendor?.toLowerCase().contains(q) ?? false) return true;
+      return ap.vaps.any(matchesQueryNet);
+    }).toList();
+
+    filteredAps.sort((a, b) {
+      if (_sortBy == 'channel') {
+        final cmp = (a.primary.channel ?? 999).compareTo(b.primary.channel ?? 999);
+        if (cmp != 0) return cmp;
+      } else if (_sortBy == 'ssid') {
+        final cmp = a.primary.displaySsid.toLowerCase().compareTo(b.primary.displaySsid.toLowerCase());
+        if (cmp != 0) return cmp;
+      }
+      return b.bestRssiDbm.compareTo(a.bestRssiDbm);
+    });
+
+    final filteredSsids = report.ssidGroups.where((g) {
+      if (_bandFilter != 'all' && !g.aps.any((n) => n.band == _bandFilter)) return false;
+      if (_warnOnly && !g.hasWarning) return false;
+      if (q.isEmpty) return true;
+      if (g.ssid.toLowerCase().contains(q)) return true;
+      return g.aps.any(matchesQueryNet);
+    }).toList();
+
+    filteredSsids.sort((a, b) {
+      if (_sortBy == 'ssid') {
+        return a.ssid.toLowerCase().compareTo(b.ssid.toLowerCase());
+      }
+      if (_sortBy == 'channel') {
+        final cmp = (a.aps.first.channel ?? 999).compareTo(b.aps.first.channel ?? 999);
+        if (cmp != 0) return cmp;
+      }
+      final cnt = b.physicalApCount.compareTo(a.physicalApCount);
+      if (cnt != 0) return cnt;
+      return b.bestRssiDbm.compareTo(a.bestRssiDbm);
+    });
+
+    final isEmptyView = switch (_groupMode) {
+      'ap' => filteredAps.isEmpty,
+      'ssid' => filteredSsids.isEmpty,
+      _ => filteredRaw.isEmpty,
+    };
+
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
+        if (all.isNotEmpty) ...[
+          _buildHealthEntryBar(context, t, report),
+          const SizedBox(height: 10),
+        ],
+        if (_highlightBanner != null) ...[
+          NpBanner(
+            key: const Key('wifi_highlight_banner'),
+            message: _highlightBanner!,
+            tone: NpTone.accent,
+            action: NpGhostButton(
+              label: '清除定位',
+              height: 28,
+              onPressed: _clearHighlight,
+            ),
+          ),
+          const SizedBox(height: 10),
+        ],
         NpCard(
-          padding: const EdgeInsets.all(14),
+          padding: const EdgeInsets.all(12),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
@@ -516,37 +674,60 @@ class _WifiInfoPageState extends State<WifiInfoPage> {
                 ],
               ),
               const SizedBox(height: 10),
+              SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: NpSegmented<String>(
+                  key: const Key('wifi_group_mode_segmented'),
+                  value: _groupMode,
+                  items: [
+                    ('ap', '物理 AP (${report.physicalAps.length})'),
+                    ('ssid', '漫游 (${report.ssidGroups.length})'),
+                    ('raw', '原始 (${all.length})'),
+                  ],
+                  onChanged: (v) => setState(() => _groupMode = v),
+                ),
+              ),
+              const SizedBox(height: 10),
               Wrap(
-                spacing: 8,
-                runSpacing: 8,
+                spacing: 6,
+                runSpacing: 6,
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
                   NpFilterChip(
                     label: '全部',
                     count: all.length,
-                    selected: _bandFilter == 'all',
-                    onTap: () => setState(() => _bandFilter = 'all'),
-                  ),
-                  NpFilterChip(
-                    label: '2.4G',
-                    count: c24,
-                    selected: _bandFilter == '2.4 GHz',
-                    mono: true,
-                    onTap: () => setState(() => _bandFilter = '2.4 GHz'),
+                    selected: _bandFilter == 'all' && !_warnOnly,
+                    onTap: () => setState(() {
+                      _bandFilter = 'all';
+                      _warnOnly = false;
+                    }),
                   ),
                   NpFilterChip(
                     label: '5G',
                     count: c5,
                     selected: _bandFilter == '5 GHz',
                     mono: true,
-                    onTap: () => setState(() => _bandFilter = '5 GHz'),
+                    onTap: () => setState(() => _bandFilter = _bandFilter == '5 GHz' ? 'all' : '5 GHz'),
                   ),
                   NpFilterChip(
-                    label: '6G',
-                    count: c6,
-                    selected: _bandFilter == '6 GHz',
+                    label: '2.4G',
+                    count: c24,
+                    selected: _bandFilter == '2.4 GHz',
                     mono: true,
-                    onTap: () => setState(() => _bandFilter = '6 GHz'),
+                    onTap: () => setState(() => _bandFilter = _bandFilter == '2.4 GHz' ? 'all' : '2.4 GHz'),
+                  ),
+                  if (c6 > 0)
+                    NpFilterChip(
+                      label: '6G',
+                      count: c6,
+                      selected: _bandFilter == '6 GHz',
+                      mono: true,
+                      onTap: () => setState(() => _bandFilter = _bandFilter == '6 GHz' ? 'all' : '6 GHz'),
+                    ),
+                  NpFilterChip(
+                    label: '仅看告警',
+                    selected: _warnOnly,
+                    onTap: () => setState(() => _warnOnly = !_warnOnly),
                   ),
                   NpDropdown<String>(
                     value: _sortBy,
@@ -558,12 +739,12 @@ class _WifiInfoPageState extends State<WifiInfoPage> {
                     ],
                     onChanged: (v) => setState(() => _sortBy = v),
                   ),
-                  if (filtered.isNotEmpty)
+                  if (filteredRaw.isNotEmpty)
                     NpGhostButton(
                       label: '复制列表',
                       icon: Icons.copy_rounded,
                       height: 32,
-                      onPressed: () => _copyScanTsv(filtered),
+                      onPressed: () => _copyScanTsv(filteredRaw),
                     ),
                 ],
               ),
@@ -571,7 +752,7 @@ class _WifiInfoPageState extends State<WifiInfoPage> {
           ),
         ),
         if (res?.note != null) ...[
-          const SizedBox(height: 12),
+          const SizedBox(height: 10),
           _permissionBanner(
             message: res!.note!,
             needsPermission: res.needsLocationPermission,
@@ -584,8 +765,19 @@ class _WifiInfoPageState extends State<WifiInfoPage> {
           Padding(
             padding: const EdgeInsets.only(bottom: 8),
             child: NpSectionHeader(
-              title: '周边 Wi-Fi 列表',
-              subtitle: '共 ${filtered.length} / ${all.length} 个热点 · 扫描于 ${formatTimeHms(res.scannedAt)}',
+              title: switch (_groupMode) {
+                'ap' => '物理 AP 聚合列表',
+                'ssid' => '同名 SSID 漫游对比',
+                _ => '原始 BSSID 列表',
+              },
+              subtitle: switch (_groupMode) {
+                'ap' =>
+                  '共 ${filteredAps.length} 台物理 AP（${all.length} BSSID）· 扫描于 ${formatTimeHms(res.scannedAt)}',
+                'ssid' =>
+                  '共 ${filteredSsids.length} 个 SSID 组 · 扫描于 ${formatTimeHms(res.scannedAt)}',
+                _ =>
+                  '共 ${filteredRaw.length} / ${all.length} 个 BSSID · 扫描于 ${formatTimeHms(res.scannedAt)}',
+              },
               trailing: res.source != null ? NpPill(res.source!, tone: NpTone.accent) : null,
             ),
           ),
@@ -594,7 +786,7 @@ class _WifiInfoPageState extends State<WifiInfoPage> {
             padding: EdgeInsets.all(40),
             child: Center(child: CircularProgressIndicator(strokeWidth: 2)),
           )
-        else if (filtered.isEmpty)
+        else if (isEmptyView)
           NpCard(
             child: NpEmptyState(
               icon: Icons.wifi_find_rounded,
@@ -603,18 +795,599 @@ class _WifiInfoPageState extends State<WifiInfoPage> {
                   : '没有符合筛选条件的热点',
             ),
           )
+        else if (_groupMode == 'ap')
+          Column(
+            children: [
+              for (var i = 0; i < filteredAps.length; i++) ...[
+                _buildPhysicalApCard(context, t, ctrl, filteredAps[i], report, isWide: isWide),
+                if (i < filteredAps.length - 1) const SizedBox(height: 10),
+              ],
+            ],
+          )
+        else if (_groupMode == 'ssid')
+          Column(
+            children: [
+              for (var i = 0; i < filteredSsids.length; i++) ...[
+                _buildSsidRoamingCard(context, t, ctrl, filteredSsids[i]),
+                if (i < filteredSsids.length - 1) const SizedBox(height: 10),
+              ],
+            ],
+          )
         else
           NpCard(
             padding: EdgeInsets.zero,
             child: ListView.separated(
               shrinkWrap: true,
               physics: const NeverScrollableScrollPhysics(),
-              itemCount: filtered.length,
+              itemCount: filteredRaw.length,
               separatorBuilder: (_, _) => Divider(height: 1, color: t.border),
-              itemBuilder: (_, i) => _buildApRow(context, t, ctrl, filtered[i]),
+              itemBuilder: (_, i) => _buildApRow(context, t, ctrl, filteredRaw[i]),
             ),
           ),
       ],
+    );
+  }
+
+  Widget _buildHealthEntryBar(BuildContext context, NetPulseTokens t, WifiHealthReport report) {
+    final tone = report.highCount > 0
+        ? NpTone.warn
+        : (report.mediumCount > 0 ? NpTone.warn : NpTone.ok);
+    final (bg, fg, border) = toneColors(t, tone);
+    final scoreTone = report.score >= 85
+        ? NpTone.ok
+        : (report.score >= 65 ? NpTone.warn : NpTone.err);
+    final (sBg, sFg, sBorder) = toneColors(t, scoreTone);
+
+    return NpInteractive(
+      key: const Key('wifi_health_entry_bar'),
+      pressScale: 0.985,
+      builder: (context, hovered, pressed) => GestureDetector(
+        onTap: () => _openHealthSubpage(report),
+        behavior: HitTestBehavior.opaque,
+        child: AnimatedContainer(
+          duration: const Duration(milliseconds: 140),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          decoration: BoxDecoration(
+            color: pressed
+                ? bg
+                : (hovered ? bg.withValues(alpha: 0.72) : bg.withValues(alpha: 0.45)),
+            borderRadius: BorderRadius.circular(13),
+            border: Border.all(color: (hovered || pressed) ? fg : border),
+          ),
+          child: Row(
+            children: [
+              Container(
+                width: 34,
+                height: 34,
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  color: sBg,
+                  borderRadius: BorderRadius.circular(9),
+                  border: Border.all(color: sBorder),
+                ),
+                child: Text(
+                  '${report.score}',
+                  style: monoText(context, size: 13.5, weight: FontWeight.w800, color: sFg),
+                ),
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Wrap(
+                      spacing: 6,
+                      runSpacing: 4,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        Text(
+                          '射频健康体检',
+                          style: TextStyle(fontSize: 13, fontWeight: FontWeight.w700, color: t.ink),
+                        ),
+                        if (report.highCount > 0)
+                          NpPill('${report.highCount} 严重', tone: NpTone.err, rounded: false),
+                        if (report.mediumCount > 0)
+                          NpPill('${report.mediumCount} 提示', tone: NpTone.warn, rounded: false),
+                        if (report.highCount == 0 && report.mediumCount == 0)
+                          const NpPill('环境良好', tone: NpTone.ok, rounded: false),
+                      ],
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      report.compactSubtitle,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 11.5, color: t.muted),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 6),
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text('详情', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: fg)),
+                  Icon(Icons.chevron_right_rounded, size: 17, color: fg),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildPhysicalApCard(
+    BuildContext context,
+    NetPulseTokens t,
+    AppController ctrl,
+    WifiPhysicalApGroup ap,
+    WifiHealthReport report, {
+    required bool isWide,
+  }) {
+    final p = ap.primary;
+    final q = ap.bestQualityPercent;
+    final tone = _toneForQuality(q);
+    final (_, fg, _) = toneColors(t, tone);
+    final signalIcon = q >= 75
+        ? Icons.wifi_rounded
+        : (q >= 45 ? Icons.wifi_2_bar_rounded : Icons.wifi_1_bar_rounded);
+    final expanded = _expandedApKeys.contains(ap.apKey);
+    final highlighted = _highlightApKeys.contains(ap.apKey);
+    final phyShort = WifiAnalyzer.shortPhyLabel(p.phyMode);
+
+    return Container(
+      key: Key('wifi_ap_card_${ap.apKey}'),
+      decoration: BoxDecoration(
+        color: ap.isCurrent ? t.accentSoft.withValues(alpha: 0.28) : t.surface,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(
+          color: highlighted ? t.warn : t.border,
+          width: highlighted ? 1.6 : 1.0,
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          InkWell(
+            borderRadius: BorderRadius.circular(14),
+            onTap: () => setState(() {
+              if (expanded) {
+                _expandedApKeys.remove(ap.apKey);
+              } else {
+                _expandedApKeys.add(ap.apKey);
+              }
+            }),
+            child: Padding(
+              padding: const EdgeInsets.all(13),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      SizedBox(
+                        width: 54,
+                        child: Column(
+                          children: [
+                            Icon(signalIcon, size: 21, color: fg),
+                            const SizedBox(height: 2),
+                            Text(
+                              '${ap.bestRssiDbm}',
+                              style: monoText(context, size: 12.5, weight: FontWeight.w800, color: fg),
+                            ),
+                            Text(
+                              '$q%',
+                              style: monoText(context, size: 10, color: t.muted),
+                            ),
+                          ],
+                        ),
+                      ),
+                      const SizedBox(width: 10),
+                      Expanded(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Row(
+                              children: [
+                                Expanded(
+                                  child: Wrap(
+                                    spacing: 6,
+                                    runSpacing: 4,
+                                    crossAxisAlignment: WrapCrossAlignment.center,
+                                    children: [
+                                      if (ap.vendor != null && ap.vendor!.isNotEmpty)
+                                        NpPill(ap.vendor!, tone: NpTone.violet, rounded: false),
+                                      Text(
+                                        ap.displayName,
+                                        style: TextStyle(
+                                          fontSize: 13.5,
+                                          fontWeight: FontWeight.w700,
+                                          color: t.ink,
+                                        ),
+                                      ),
+                                      if (ap.hasMultiVap)
+                                        NpPill('${ap.vaps.length} SSID', tone: NpTone.accent, rounded: false),
+                                      if (ap.isDualBandMerged)
+                                        const NpPill('双频', tone: NpTone.ok, rounded: false),
+                                      if (ap.isCurrent)
+                                        const NpPill('当前', tone: NpTone.ok, dot: true),
+                                    ],
+                                  ),
+                                ),
+                                Icon(
+                                  expanded ? Icons.expand_less_rounded : Icons.expand_more_rounded,
+                                  size: 18,
+                                  color: t.muted,
+                                ),
+                              ],
+                            ),
+                            const SizedBox(height: 6),
+                            Wrap(
+                              spacing: 5,
+                              runSpacing: 4,
+                              children: [
+                                for (final b in ap.bands)
+                                  NpPill(
+                                    switch (b) {
+                                      '2.4 GHz' => '2.4G',
+                                      '5 GHz' => '5G',
+                                      '6 GHz' => '6G',
+                                      _ => b,
+                                    },
+                                    tone: b == '5 GHz'
+                                        ? NpTone.accent
+                                        : (b == '6 GHz' ? NpTone.violet : NpTone.muted),
+                                    mono: true,
+                                    rounded: false,
+                                  ),
+                                if (!ap.isDualBandMerged && p.channel != null)
+                                  NpPill(
+                                    'CH ${p.channel} · ${p.channelWidthMhz}MHz',
+                                    mono: true,
+                                    rounded: false,
+                                  ),
+                                if (phyShort != null) NpPill(phyShort, rounded: false),
+                                for (final tag in ap.tags)
+                                  NpPill(
+                                    tag.label,
+                                    tone: _toneForSeverity(tag.severity),
+                                    rounded: false,
+                                  ),
+                              ],
+                            ),
+                            if (ap.baseMacDisplay != null || ap.estimatedRateLabel != null) ...[
+                              const SizedBox(height: 5),
+                              Wrap(
+                                spacing: 8,
+                                runSpacing: 2,
+                                children: [
+                                  if (ap.baseMacDisplay != null)
+                                    Text(
+                                      _maskBaseMac(ap.baseMacDisplay!, ctrl.privacyMode),
+                                      style: monoText(context, size: 11, color: t.muted),
+                                    ),
+                                  if (ap.estimatedRateLabel != null)
+                                    Text(
+                                      '理论峰值 ${ap.estimatedRateLabel}',
+                                      style: monoText(context, size: 11, color: t.muted),
+                                    ),
+                                ],
+                              ),
+                            ],
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 10),
+                  Divider(height: 1, color: t.border),
+                  const SizedBox(height: 8),
+                  for (var i = 0; i < ap.vaps.length; i++) ...[
+                    _buildVapSubRow(
+                      context,
+                      t,
+                      ctrl,
+                      ap.vaps[i],
+                      showRadioHint: ap.isDualBandMerged,
+                      isWide: isWide,
+                    ),
+                    if (i < ap.vaps.length - 1) const SizedBox(height: 5),
+                  ],
+                ],
+              ),
+            ),
+          ),
+          if (expanded) ...[
+            Divider(height: 1, color: t.border),
+            Container(
+              padding: const EdgeInsets.fromLTRB(13, 10, 13, 12),
+              decoration: BoxDecoration(
+                color: t.surface2.withValues(alpha: 0.65),
+                borderRadius: const BorderRadius.vertical(bottom: Radius.circular(13)),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    ap.summary,
+                    style: TextStyle(fontSize: 12, height: 1.45, color: t.ink2),
+                  ),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 6,
+                    children: [
+                      NpGhostButton(
+                        label: '查看体检报告',
+                        icon: Icons.health_and_safety_outlined,
+                        height: 29,
+                        onPressed: () => _openHealthSubpage(report),
+                      ),
+                      NpGhostButton(
+                        label: '复制该 AP 信息',
+                        icon: Icons.copy_rounded,
+                        height: 29,
+                        onPressed: () {
+                          final lines = [
+                            '${ap.displayName} (${ap.vendor ?? '未知厂商'}) ${ap.baseMacDisplay != null ? _maskBaseMac(ap.baseMacDisplay!, ctrl.privacyMode) : ''}',
+                            for (final v in ap.vaps)
+                              '  - ${v.displaySsid} | ${v.bssid != null ? maskMac(v.bssid!, ctrl.privacyMode) : '—'} | ${v.bandShort} CH ${v.channel ?? '—'} ${v.channelWidthMhz}MHz | ${v.effectiveRssiDbm} dBm | ${v.phyMode ?? '—'} | ${v.security ?? '—'}',
+                          ];
+                          copyWithToast(context, lines.join('\n'), label: '已复制 ${ap.displayName} 射频详情');
+                        },
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildVapSubRow(
+    BuildContext context,
+    NetPulseTokens t,
+    AppController ctrl,
+    WifiNetwork v, {
+    required bool showRadioHint,
+    required bool isWide,
+  }) {
+    final bssidTail = v.bssid != null && v.bssid!.length >= 2
+        ? ':${v.bssid!.substring(v.bssid!.length - 2)}'
+        : null;
+    final bssidShown = v.bssid == null
+        ? null
+        : (isWide ? maskMac(v.bssid!, ctrl.privacyMode) : bssidTail);
+    final metaParts = <String>[
+      if (showRadioHint && v.channel != null) '${v.bandShort} CH${v.channel}',
+      ?bssidShown,
+    ];
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 6),
+      decoration: BoxDecoration(
+        color: t.surface2,
+        borderRadius: BorderRadius.circular(8),
+      ),
+      child: Row(
+        children: [
+          Container(
+            width: 6,
+            height: 6,
+            decoration: BoxDecoration(
+              shape: BoxShape.circle,
+              color: v.isCurrent ? t.ok : t.accent,
+            ),
+          ),
+          const SizedBox(width: 7),
+          Expanded(
+            child: isWide
+                ? Row(
+                    children: [
+                      Flexible(
+                        child: Text(
+                          v.displaySsid,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 12.5,
+                            fontWeight: FontWeight.w600,
+                            color: (v.isHidden || v.isRedacted) ? t.muted : t.ink,
+                          ),
+                        ),
+                      ),
+                      if (metaParts.isNotEmpty) ...[
+                        const SizedBox(width: 8),
+                        Text(
+                          metaParts.join(' · '),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: monoText(context, size: 11, color: t.muted),
+                        ),
+                      ],
+                    ],
+                  )
+                : Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        v.displaySsid,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 12.5,
+                          fontWeight: FontWeight.w600,
+                          color: (v.isHidden || v.isRedacted) ? t.muted : t.ink,
+                        ),
+                      ),
+                      if (metaParts.isNotEmpty)
+                        Text(
+                          metaParts.join(' · '),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: monoText(context, size: 10.5, color: t.muted),
+                        ),
+                    ],
+                  ),
+          ),
+          const SizedBox(width: 6),
+          Text(
+            '${v.effectiveRssiDbm} dBm',
+            style: monoText(context, size: 11, color: t.muted),
+          ),
+          if (v.security != null) ...[
+            const SizedBox(width: 6),
+            NpPill(
+              v.security!,
+              tone: v.isOpen ? NpTone.warn : NpTone.muted,
+              rounded: false,
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildSsidRoamingCard(
+    BuildContext context,
+    NetPulseTokens t,
+    AppController ctrl,
+    WifiSsidRoamingGroup g,
+  ) {
+    final highlighted = _highlightSsids.contains(g.ssid);
+    return Container(
+      key: Key('wifi_ssid_card_${g.ssid}'),
+      padding: const EdgeInsets.all(13),
+      decoration: BoxDecoration(
+        color: t.surface,
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(
+          color: highlighted ? t.warn : t.border,
+          width: highlighted ? 1.6 : 1.0,
+        ),
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Wrap(
+            spacing: 6,
+            runSpacing: 5,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Text(
+                g.ssid,
+                style: TextStyle(fontSize: 14, fontWeight: FontWeight.w800, color: t.ink),
+              ),
+              NpPill(
+                '${g.physicalApCount} 台 AP',
+                tone: g.isRoamingCluster ? NpTone.accent : NpTone.muted,
+                rounded: false,
+              ),
+              if (g.rssiSpreadDb > 0)
+                NpPill('Δ${g.rssiSpreadDb} dB', mono: true, rounded: false),
+              if (g.hasCoChannelConflict)
+                const NpPill('同频冲突', tone: NpTone.err, rounded: false),
+              if (g.phyMismatchDetail != null)
+                NpPill(g.phyMismatchDetail!, tone: NpTone.warn, rounded: false),
+              if (g.widthMismatchDetail != null)
+                NpPill(g.widthMismatchDetail!, tone: NpTone.warn, rounded: false),
+            ],
+          ),
+          const SizedBox(height: 10),
+          for (var i = 0; i < g.aps.length; i++) ...[
+            _buildRoamingMemberRow(context, t, ctrl, g.aps[i], bestRssi: g.bestRssiDbm, isStrongest: i == 0),
+            if (i < g.aps.length - 1) const SizedBox(height: 6),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _buildRoamingMemberRow(
+    BuildContext context,
+    NetPulseTokens t,
+    AppController ctrl,
+    WifiNetwork ap, {
+    required int bestRssi,
+    required bool isStrongest,
+  }) {
+    final delta = ap.effectiveRssiDbm - bestRssi;
+    final tone = _toneForQuality(ap.qualityPercent);
+    final (_, fg, _) = toneColors(t, tone);
+    final phyShort = WifiAnalyzer.shortPhyLabel(ap.phyMode);
+    final rate = WifiAnalyzer.estimatePeakRate(ap.phyMode, ap.channelWidthMhz, ap.band);
+
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+      decoration: BoxDecoration(
+        color: t.surface2,
+        borderRadius: BorderRadius.circular(10),
+      ),
+      child: Row(
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Wrap(
+                  spacing: 5,
+                  runSpacing: 4,
+                  crossAxisAlignment: WrapCrossAlignment.center,
+                  children: [
+                    NpPill(
+                      ap.bandShort,
+                      tone: ap.band == '5 GHz'
+                          ? NpTone.accent
+                          : (ap.band == '6 GHz' ? NpTone.violet : NpTone.muted),
+                      mono: true,
+                      rounded: false,
+                    ),
+                    if (ap.channel != null)
+                      NpPill('CH ${ap.channel} · ${ap.channelWidthMhz}MHz', mono: true, rounded: false),
+                    if (phyShort != null) NpPill(phyShort, rounded: false),
+                    if (ap.vendor != null && ap.vendor!.isNotEmpty)
+                      NpPill(ap.vendor!, tone: NpTone.violet, rounded: false),
+                    if (ap.isCurrent) const NpPill('当前', tone: NpTone.ok, dot: true),
+                  ],
+                ),
+                const SizedBox(height: 4),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 2,
+                  children: [
+                    if (ap.bssid != null)
+                      NpCopyable(
+                        display: maskMac(ap.bssid!, ctrl.privacyMode),
+                        rawToCopy: ap.bssid,
+                        style: monoText(context, size: 11, color: t.muted),
+                      ),
+                    if (rate != null)
+                      Text('峰值 $rate', style: monoText(context, size: 11, color: t.muted)),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(width: 8),
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              Text(
+                '${ap.effectiveRssiDbm} dBm',
+                style: monoText(context, size: 12.5, weight: FontWeight.w800, color: fg),
+              ),
+              Text(
+                isStrongest ? '信号最强' : '$delta dB',
+                style: monoText(context, size: 10.5, color: t.muted),
+              ),
+            ],
+          ),
+        ],
+      ),
     );
   }
 
@@ -625,6 +1398,7 @@ class _WifiInfoPageState extends State<WifiInfoPage> {
     final signalIcon = q >= 75
         ? Icons.wifi_rounded
         : (q >= 45 ? Icons.wifi_2_bar_rounded : Icons.wifi_1_bar_rounded);
+    final rate = WifiAnalyzer.estimatePeakRate(n.phyMode, n.channelWidthMhz, n.band);
 
     return Container(
       color: n.isCurrent ? t.accentSoft.withValues(alpha: 0.35) : null,
@@ -668,6 +1442,10 @@ class _WifiInfoPageState extends State<WifiInfoPage> {
                         ),
                       ),
                     ),
+                    if (n.vendor != null && n.vendor!.isNotEmpty) ...[
+                      const SizedBox(width: 6),
+                      NpPill(n.vendor!, tone: NpTone.violet, rounded: false),
+                    ],
                     if (n.isCurrent) ...[
                       const SizedBox(width: 6),
                       const NpPill('当前', tone: NpTone.ok, dot: true),
@@ -702,28 +1480,23 @@ class _WifiInfoPageState extends State<WifiInfoPage> {
                       ),
                   ],
                 ),
-                if (n.bssid != null) ...[
+                if (n.bssid != null || rate != null) ...[
                   const SizedBox(height: 4),
-                  Row(
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 2,
                     children: [
-                      Flexible(
-                        child: NpCopyable(
+                      if (n.bssid != null)
+                        NpCopyable(
                           display: maskMac(n.bssid!, ctrl.privacyMode),
                           rawToCopy: n.bssid,
                           style: monoText(context, size: 11, color: t.muted),
                         ),
-                      ),
-                      if (n.vendor != null && n.vendor!.isNotEmpty) ...[
-                        const SizedBox(width: 6),
-                        Flexible(
-                          child: Text(
-                            '· ${n.vendor!}',
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: TextStyle(fontSize: 11, color: t.muted),
-                          ),
+                      if (rate != null)
+                        Text(
+                          '理论峰值 $rate',
+                          style: monoText(context, size: 11, color: t.muted),
                         ),
-                      ],
                     ],
                   ),
                 ],

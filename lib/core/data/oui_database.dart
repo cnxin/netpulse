@@ -49,7 +49,8 @@ const Map<String, String> kOuiVendors = {
   '14:CC:20': 'TP-Link', '1C:3B:F3': 'TP-Link', '30:B5:C2': 'TP-Link',
   '50:C7:BF': 'TP-Link', '54:A0:50': 'ASUS', '60:E3:27': 'TP-Link',
   '64:66:B3': 'TP-Link', '6C:B0:CE': 'Netgear', '74:DA:38': 'Edimax',
-  '84:16:F9': 'TP-Link', '90:F6:52': 'TP-Link', '98:DA:C4': 'TP-Link',
+  '80:8F:1D': 'TP-Link', '84:16:F9': 'TP-Link', '90:F6:52': 'TP-Link',
+  '98:DA:C4': 'TP-Link',
   'A4:2B:B0': 'TP-Link', 'B0:4E:26': 'TP-Link', 'B0:95:75': 'TP-Link',
   'C0:25:E9': 'TP-Link', 'C4:E9:84': 'TP-Link', 'D8:07:B6': 'TP-Link',
   'E4:D3:32': 'TP-Link', 'E8:94:F6': 'TP-Link', 'EC:08:6B': 'TP-Link',
@@ -79,7 +80,22 @@ const Map<String, String> kOuiVendors = {
   '10:C3:7B': 'ASUS', '1C:87:2C': 'ASUS', '2C:56:DC': 'ASUS',
   '38:D5:47': 'ASUS', '50:46:5D': 'ASUS', '70:8B:CD': 'ASUS',
   'AC:9E:17': 'ASUS', 'B0:6E:BF': 'ASUS', 'D8:5E:D3': 'Giga-Byte',
-  '00:0F:E2': 'H3C', '38:22:D6': 'H3C', '00:1A:A9': 'Ruijie',
+  // H3C (New H3C Technologies)
+  '00:0F:E2': 'H3C', '00:23:89': 'H3C', '04:A9:59': 'H3C',
+  '1C:AB:34': 'H3C', '38:22:D6': 'H3C', '3C:E5:A6': 'H3C',
+  '5C:DD:70': 'H3C', '5C:F7:96': 'H3C', '74:EA:CB': 'H3C',
+  '94:A7:48': 'H3C', 'C4:CA:D9': 'H3C',
+  // Ruijie Networks
+  '00:1A:A9': 'Ruijie', '00:D0:F8': 'Ruijie', '1C:12:B6': 'Ruijie',
+  '78:EC:B5': 'Ruijie', 'CC:D6:F5': 'Ruijie',
+  // Aruba / HPE
+  '00:0B:86': 'Aruba / HPE', '00:1A:1E': 'Aruba / HPE', '00:24:6C': 'Aruba / HPE',
+  '24:DE:C6': 'Aruba / HPE', '6C:3B:E5': 'Aruba / HPE', 'D0:7E:28': 'HP / H3C',
+  // ZTE & FiberHome (ISP ONT / AP)
+  '00:19:C6': 'ZTE', '00:22:93': 'ZTE', '24:7E:51': 'ZTE',
+  '38:94:ED': 'ZTE', '7C:39:53': 'ZTE', 'F0:1B:24': 'ZTE',
+  '2C:95:70': 'FiberHome', '44:94:6F': 'FiberHome', '78:46:5F': 'FiberHome',
+  'F4:57:3E': 'FiberHome',
 
   // PC / NIC / Chipset / VM
   '00:02:B3': 'Intel', '00:15:17': 'Intel', '00:1B:21': 'Intel',

@@ -10,6 +10,7 @@ import '../utils/address_converter.dart';
 import '../utils/platform_info.dart';
 import '../utils/subnet_math.dart';
 import '../utils/system_parsers.dart';
+import '../utils/text_encoding.dart';
 import 'ip_geo_service.dart';
 import 'native_icmp_service.dart';
 
@@ -892,9 +893,7 @@ class TracerouteService {
       // Always drain stderr so the child subprocess can never block on a full pipe.
       unawaited(proc.stderr.drain<void>().catchError((_) {}));
       try {
-        final lines = proc.stdout
-            .transform(const Utf8Decoder(allowMalformed: true))
-            .transform(const LineSplitter());
+        final lines = TextEncodingUtils.decodeByteLines(proc.stdout);
         await for (final line in lines) {
           if (token.isCancelled) {
             proc.kill();

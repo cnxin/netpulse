@@ -4230,14 +4230,15 @@ class _TerminalPageState extends State<TerminalPage> {
                                   if (!e.isDirectory) ...[
                                     _iconBtn(t, Icons.edit_outlined, '在线编辑 (≤ 2 MB)', () async {
                                       try {
-                                        final text = await tab.sftp!.readTextFile(e.fullPath);
+                                        final decoded = await tab.sftp!.readTextFileWithEncoding(e.fullPath);
                                         if (!mounted) return;
                                         final appCtrl = AppScope.of(context);
                                         final changed = await showSftpTextEditorDialog(
                                           context,
                                           sftp: tab.sftp!,
                                           remotePath: e.fullPath,
-                                          initialText: text,
+                                          initialText: decoded.text,
+                                          charset: decoded.charset,
                                           onSendToDiff: (asBefore, content) =>
                                               appCtrl.sendToConfigDiff(asBefore: asBefore, text: content),
                                         );

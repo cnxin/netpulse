@@ -10,6 +10,7 @@ import '../data/oui_database.dart';
 import '../models/batch3_models.dart';
 import '../utils/platform_info.dart';
 import '../utils/system_parsers.dart';
+import '../utils/text_encoding.dart';
 import '../utils/wifi_math.dart';
 
 /// Unified Wi-Fi link & scanner service backed by the native
@@ -295,10 +296,10 @@ class WifiService {
         final res = await Process.run(
           'cmd',
           ['/c', 'chcp 65001>nul & netsh wlan show interfaces'],
-          stdoutEncoding: const Utf8Codec(allowMalformed: true),
-          stderrEncoding: const Utf8Codec(allowMalformed: true),
+          stdoutEncoding: null,
+          stderrEncoding: null,
         ).timeout(const Duration(seconds: 4));
-        final out = res.stdout.toString();
+        final out = TextEncodingUtils.decodeProcessOutput(res.stdout);
         final parsed = SystemParsers.parseWindowsWlan(out);
         if (parsed != null) return parsed;
         if (out.toLowerCase().contains('location') || out.contains('位置权限')) {
@@ -355,10 +356,10 @@ class WifiService {
         final res = await Process.run(
           'cmd',
           ['/c', 'chcp 65001>nul & netsh wlan show networks mode=bssid'],
-          stdoutEncoding: const Utf8Codec(allowMalformed: true),
-          stderrEncoding: const Utf8Codec(allowMalformed: true),
+          stdoutEncoding: null,
+          stderrEncoding: null,
         ).timeout(const Duration(seconds: 5));
-        final out = res.stdout.toString();
+        final out = TextEncodingUtils.decodeProcessOutput(res.stdout);
         final list = SystemParsers.parseWindowsWlanScan(out, currentBssid: normCurrent);
         final needsLoc = list.isEmpty &&
             (out.toLowerCase().contains('location') || out.contains('位置权限'));

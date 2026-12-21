@@ -8,6 +8,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 import '../models/batch3_models.dart';
 import '../utils/codec_utils.dart';
+import '../utils/text_encoding.dart';
 
 /// Unified TCP / TLS / UDP / WebSocket debugging client built purely on `dart:io`.
 class SocketDebugClient {
@@ -321,17 +322,17 @@ class SocketMockRule {
         }
         return false;
       case 'exact':
-        return utf8.decode(data, allowMalformed: true).trim() == pattern.trim();
+        return TextEncodingUtils.decodeNetworkText(data).trim() == pattern.trim();
       case 'regex':
         if (pattern.isEmpty) return false;
         try {
-          return RegExp(pattern).hasMatch(utf8.decode(data, allowMalformed: true));
+          return RegExp(pattern).hasMatch(TextEncodingUtils.decodeNetworkText(data));
         } catch (_) {
           return false;
         }
       default: // contains
         if (pattern.isEmpty) return false;
-        return utf8.decode(data, allowMalformed: true).contains(pattern);
+        return TextEncodingUtils.decodeNetworkText(data).contains(pattern);
     }
   }
 

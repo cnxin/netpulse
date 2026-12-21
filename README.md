@@ -2,7 +2,7 @@
   <img src="assets/icon/netpulse_icon.png" width="84" height="84" alt="NetPulse Logo" />
 </p>
 
-<h1 align="center">NetPulse v2.9.2</h1>
+<h1 align="center">NetPulse v2.9.3</h1>
 
 <p align="center">
   跨平台现代网络诊断、开发与网工运维工具箱，基于 <strong>Flutter</strong> 构建（<strong>MIT 开源许可</strong>）。<br />
@@ -21,7 +21,7 @@
 | **macOS (Apple Silicon)** | `NetPulse-v*-macos-arm64.zip` | [下载最新版](https://github.com/cnxin/netpulse/releases/latest) | 已启用 **Hardened Runtime** 并移除 `get-task-allow`；因无付费 Apple Developer ID 证书故为 Ad-hoc 签名（无公证）。安全起见建议先用下方命令校验源码溯源，或直接从源码自行构建 |
 | **iOS (无签名)** | `NetPulse-v*-ios-unsigned.ipa` | [下载最新版](https://github.com/cnxin/netpulse/releases/latest) | 需使用个人 Apple ID 通过 Sideloadly / AltStore / SideStore / Xcode 签名安装 |
 
-> **二进制溯源校验（推荐）**：每个正式版资产均附带 `SHA256SUMS.txt` 与 GitHub 构建溯源证明，可通过 GitHub CLI 验证二进制确由本仓库公开源码在 GitHub Actions 编译：`gh attestation verify NetPulse-v2.9.2-macos-arm64.zip --repo cnxin/netpulse`。
+> **二进制溯源校验（推荐）**：每个正式版资产均附带 `SHA256SUMS.txt` 与 GitHub 构建溯源证明，可通过 GitHub CLI 验证二进制确由本仓库公开源码在 GitHub Actions 编译：`gh attestation verify NetPulse-v2.9.3-macos-arm64.zip --repo cnxin/netpulse`。
 >
 > 完整产品设计、四端平台权限矩阵与分批路线图见 [docs/design-plan.md](docs/design-plan.md)。Linux 服务器无界面打流伴侣脚本见 [tools/netpulse-bench.py](tools/netpulse-bench.py)（Python 3.8+）与 [tools/netpulse-bench.mjs](tools/netpulse-bench.mjs)（Node.js 18+）。
 
@@ -79,7 +79,11 @@
 
 > 完整更新日志与 Release 自动提取说明见 [CHANGELOG.md](CHANGELOG.md)；各历史版本安装包与 `SHA256SUMS.txt` 请前往 [Releases 页面](https://github.com/cnxin/netpulse/releases)。
 
-### v2.9.2 — 更新 6 线程提速、全局 Apple 弹性按键动效与终端底栏修复（当前版本 ✅）
+### v2.9.3 — 全仓中文编码统一治理与防乱码升级（当前版本 ✅）
+- **配置对比与全仓本地文件自动识别编码**：新增 `TextEncodingUtils`，自动识别 **UTF-8 / UTF-8 BOM / UTF-16 LE & BE / GBK & GB18030 / Latin-1**；「配置对比 Diff」打开 GBK/UTF-16 交换机配置零乱码，并支持标题栏一键切换编码重解与自动去首行 BOM；同步覆盖配置安全体检、快照导入、HAR 导入、私钥导入、Windows `hosts` 与 SFTP 在线编辑（按原编码安全回写）。
+- **网元协议与 HTTP/CLI 全链路防乱码**：修复国产交换机 SNMP 中文端口描述（`ifAlias`）退化为十六进制、Syslog/Socket/SSH 批量抓取 GBK 乱码、API/抓包响应忽略 `charset=gbk`、Dart `http.Response.body` 默认 Latin-1 陷阱，以及 Windows `tracert`/`ping`/`Find-NetRoute`/`netsh` 子进程 CP936 编码问题。
+
+### v2.9.2 — 更新 6 线程提速、全局 Apple 弹性按键动效与终端底栏修复
 - **全局按键交互与微动效升级**：参考 `uinotes.com` 与 Apple HIG 规范，新增统一 `NpInteractive` 交互原语，全端主/次按钮、筛选胶囊、工具卡片、侧栏导航与顶栏图标全面支持 **悬停着色微浮 + 弹性按压缩放**（遵循系统「减弱动态效果」）；升级 `NpSegmented` 为 **Apple 平滑滑动滑块**；终端快捷按钮点击填入命令行增加绿色 `✓ 已填入` 瞬时微闪回馈。
 - **内置更新下载提速**：更新器正式接入 Windows 注册表 / macOS `scutil` 真实系统代理；启用 **6 线程 HTTP `Range` 并发分片下载**（带单片重试与自动降级），合并后继续强制核验官方 `SHA256SUMS.txt` 与 SLSA 构建溯源；120 ms 节流刷新并实时显示下载速率、剩余时间与实际代理路径；设置页内置更新代理切换与可选 HTTPS 镜像前缀（仅加速安装包拉取）。
 - **终端底栏显示修复**：修复「命令行 & 快捷 | SFTP 文件」切换胶囊在 Windows 下被垂直压扁裁切的问题，并将底栏默认高度由 `162px` 优化至 `204px` 使快捷按钮完整显示。

@@ -5,6 +5,7 @@ import '../models/batch2_models.dart';
 import '../models/batch3_models.dart';
 import '../utils/platform_info.dart';
 import '../utils/system_parsers.dart';
+import '../utils/text_encoding.dart';
 import 'wifi_service.dart';
 
 class SystemInfoService {
@@ -27,7 +28,8 @@ class SystemInfoService {
       if (!await file.exists()) {
         return (entries: const <HostEntry>[], note: '未找到 $hostsFilePath');
       }
-      final content = await file.readAsString();
+      final bytes = await file.readAsBytes();
+      final content = TextEncodingUtils.decodeBytes(bytes).text;
       return (entries: SystemParsers.parseHostsFile(content), note: null);
     } catch (e) {
       return (entries: const <HostEntry>[], note: '读取 $hostsFilePath 失败：$e');

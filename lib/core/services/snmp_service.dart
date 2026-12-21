@@ -8,6 +8,7 @@ import '../models/ops_models.dart';
 import '../utils/address_converter.dart';
 import '../utils/formatters.dart';
 import '../utils/platform_info.dart';
+import '../utils/text_encoding.dart';
 
 /// Pure-Dart ASN.1/BER codec for SNMP v1 / v2c messages (zero external dependencies).
 class SnmpCodec {
@@ -227,9 +228,10 @@ class SnmpCodec {
       }
     }
     if (printable) {
-      try {
-        return utf8.decode(bytes).trim();
-      } catch (_) {}
+      final decoded = TextEncodingUtils.tryDecodeStrictText(bytes);
+      if (decoded != null) {
+        return decoded.trim();
+      }
     }
     if (bytes.length == 6) {
       return bytes.map((b) => b.toRadixString(16).padLeft(2, '0').toUpperCase()).join(':');

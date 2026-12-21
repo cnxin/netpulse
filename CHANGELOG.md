@@ -2,6 +2,25 @@
 
 本文件记录 **NetPulse** 每个正式版本的变更内容；GitHub Actions 在检测到 `pubspec.yaml` 版本号升级（对应 `vX.Y.Z` 标签尚未存在）时，会自动提取此处对应 `## vX.Y.Z` 小节作为 GitHub Release 更新说明，并永久保留该版本的各平台安装包与校验文件。
 
+## v2.9.3 — 2026-12-21
+
+### 全仓中文编码统一治理：彻底修复配置对比及 14 处中文乱码隐患
+- **新增统一自动编码引擎 `TextEncodingUtils`**：
+  - 自动识别 **UTF-8、UTF-8 BOM（自动去 BOM）、UTF-16 LE/BE、GBK / GB2312 / GB18030 / CP936 与 Latin-1**，并在混杂异常字节时择优解码，零新增第三方依赖。
+- **配置对比 Diff 与本地文件导入全面防乱码**：
+  - **配置对比 Diff**：打开本地配置文件（`.cfg` / `.txt` / `.conf` / `.log` 等）自动识别 GBK / UTF-16 / UTF-8 BOM 并弹出非 UTF-8 编码提示；编辑器标题栏新增**单侧编码标识与一键切换重解菜单**（`自动 / UTF-8 / GBK / UTF-16 LE / UTF-16 BE / Latin-1`）；`ConfigDiffEngine` 同步去除首行 BOM 避免首行假差异，并开启正则 `unicode: true` 防止行内 Diff 拆断代理对（Emoji / 生僻汉字）。
+  - **配置安全体检、配置快照导入、HAR 抓包导入、私钥导入、系统 `hosts` 读取**：全部由硬编码 UTF-8 升级为自动编码识别，Windows 下含 GBK 中文注释的 `hosts` 与国产交换机导出配置均正常显示。
+  - **SFTP 在线文本编辑**：自动识别并展示远端文件编码（且 `looksBinary` 不再误拦 UTF-16 文本），保存写回与 `.bak` 备份均按**原文件编码**回写，避免编辑 GBK 远端文件后覆盖损坏。
+- **网元协议、终端批量执行与 HTTP 响应乱码治理**：
+  - **SNMP 巡检**：`SnmpCodec.formatOctetString` 优先尝试严格 UTF-8 与 GBK 解码，国产华为/H3C/锐捷交换机的 GBK 中文端口描述（`ifAlias`）与位置（`sysLocation`）不再退化成 `0x HEX` 十六进制乱码。
+  - **Syslog 接收器（UDP/TCP）、Socket 调试与 Mock 规则、端口 Banner 抓取、SSH 批量执行与一键抓快照、WHOIS TCP 43、Base64/Hex/Gzip 解码**：全面支持 GBK/UTF-8 自动解码。
+  - **API 调试台、HTTP 抓包代理、ICP 查询、代理连通测试、站点探测**：按 HTTP `Content-Type` 的 `charset=` 及 HTML `<meta charset>` 智能解码（支持 GBK/GB2312/GB18030），并修复 502 错误头缺失 `charset=utf-8`。
+  - **消除 `package:http` 默认 Latin-1 陷阱**：IP 归属地、首页出口探测与 RDAP 查询改由 `res.bodyBytes` + 统一解码器解析，避免服务端省略 `charset=utf-8` 时中文归属地变成 Latin-1 乱码。
+- **Windows 系统子进程与等宽字体回退增强**：
+  - Windows `tracert`、`ping`、PMTUD、`Find-NetRoute`、`netsh wlan` 均改读原始字节流并自动兼容 CP936/GBK 与 UTF-8，确保中文提示与中文网卡名（如「以太网」「本地连接」）准确解析。
+  - 补全 `kMonoStyle`、`AppTheme` 与 HTML 审计报告中的 `Microsoft YaHei` / `Noto Sans Mono CJK SC` 等中文字体回退链。
+- **测试覆盖升级**：新增 10 项 `v2.9.3` 多编码与跨模块中文乱码回归测试（全量 **`223 / 223`** 项测试通过）；Android 延续固定 RSA-4096 签名（`versionCode` `18 → 19`），支持应用内 6 线程加速升级。
+
 ## v2.9.2 — 2026-12-21
 
 ### 应用内更新 6 线程提速、全局按键微动效升级（uinotes × Apple HIG）与终端底栏修复

@@ -9,6 +9,7 @@ import '../../../core/models/terminal_models.dart';
 import '../../../core/services/inventory_store.dart';
 import '../../../core/theme/app_tokens.dart';
 import '../../../core/utils/formatters.dart';
+import '../../../core/utils/text_encoding.dart';
 import '../../../core/widgets/np_components.dart';
 
 /// Persistent CRUD editor for terminal keyword highlight rules (v2.6.0).
@@ -347,7 +348,7 @@ Future<SnapshotSaveResult?> showCaptureSnapshotDialog(
           });
           try {
             final bytes = await client.run(cmd).timeout(const Duration(seconds: 25));
-            final text = utf8.decode(bytes, allowMalformed: true);
+            final text = TextEncodingUtils.decodeNetworkText(bytes);
             if (text.trim().isEmpty) {
               if (!ctx.mounted) return;
               setDlg(() {

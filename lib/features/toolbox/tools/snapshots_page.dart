@@ -14,6 +14,7 @@ import '../../../core/state/app_controller.dart';
 import '../../../core/theme/app_tokens.dart';
 import '../../../core/utils/config_diff_engine.dart';
 import '../../../core/utils/formatters.dart';
+import '../../../core/utils/text_encoding.dart';
 import '../../../core/widgets/np_components.dart';
 import '../../../core/widgets/vault_dialog.dart';
 
@@ -291,13 +292,17 @@ class _SnapshotsPageState extends State<SnapshotsPage> {
                               if (ctx.mounted) showNotice(ctx, '文件超过 512 KB 上限，未导入');
                               return;
                             }
+                            final decoded = TextEncodingUtils.decodeBytes(bytes);
                             setDlg(() {
-                              contentCtrl.text = utf8.decode(bytes, allowMalformed: true);
+                              contentCtrl.text = decoded.text;
                               source = 'file';
                               if (nameCtrl.text.trim().isEmpty) {
                                 nameCtrl.text = f.name.replaceAll(RegExp(r'\.(cfg|conf|txt|log)$', caseSensitive: false), '');
                               }
                             });
+                            if (decoded.isNonUtf8 && ctx.mounted) {
+                              showNotice(ctx, '已自动按 ${decoded.displayLabel} 编码导入 ${f.name}');
+                            }
                           } catch (e) {
                             if (ctx.mounted) showNotice(ctx, '读取文件失败：$e');
                           }

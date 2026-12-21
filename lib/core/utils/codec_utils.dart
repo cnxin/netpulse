@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import '../models/batch3_models.dart';
+import 'text_encoding.dart';
 
 /// Offline networking codec utilities:
 /// - URL encode/decode + query parsing
@@ -44,7 +45,7 @@ class CodecUtils {
       final pad = (4 - s.length % 4) % 4;
       s += '=' * pad;
       final bytes = base64.decode(s);
-      return (text: utf8.decode(bytes, allowMalformed: true), error: null);
+      return (text: TextEncodingUtils.decodeBytes(bytes).text, error: null);
     } catch (e) {
       return (text: null, error: 'Base64 格式无效：$e');
     }

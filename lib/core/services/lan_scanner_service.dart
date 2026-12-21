@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -10,6 +9,7 @@ import '../models/network_models.dart';
 import '../utils/platform_info.dart';
 import '../utils/subnet_math.dart';
 import '../utils/system_parsers.dart';
+import '../utils/text_encoding.dart';
 
 class LanScanProgress {
   const LanScanProgress({
@@ -377,7 +377,7 @@ class LanScannerService {
         sock.write('HEAD / HTTP/1.0\r\nHost: $host\r\n\r\n');
       }
       final chunk = await sock.first.timeout(const Duration(milliseconds: 300));
-      final text = utf8.decode(chunk, allowMalformed: true);
+      final text = TextEncodingUtils.decodeNetworkText(chunk);
       if (port == 80 || port == 8080 || port == 5000) {
         final srv = RegExp(r'^Server:\s*(.+)$', caseSensitive: false, multiLine: true)
             .firstMatch(text)

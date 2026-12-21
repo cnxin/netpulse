@@ -6,6 +6,7 @@ import 'package:http/http.dart' as http;
 import '../models/network_models.dart';
 import '../utils/address_converter.dart';
 import '../utils/subnet_math.dart';
+import '../utils/text_encoding.dart';
 
 class WhoisService {
   static Future<WhoisResult> query(String raw) async {
@@ -23,7 +24,11 @@ class WhoisService {
         headers: {'Accept': 'application/rdap+json, application/json'},
       ).timeout(const Duration(seconds: 7));
       if (res.statusCode == 200) {
-        final data = jsonDecode(res.body) as Map<String, dynamic>;
+        final rawBody = TextEncodingUtils.decodeHttpBody(
+          res.bodyBytes,
+          contentType: res.headers['content-type'],
+        );
+        final data = jsonDecode(rawBody) as Map<String, dynamic>;
         return _parseRdap(clean, data);
       }
     } catch (_) {}
@@ -127,7 +132,7 @@ class WhoisService {
         chunks.addAll(data);
         if (chunks.length > 128 * 1024) break;
       }
-      return utf8.decode(chunks, allowMalformed: true);
+      return TextEncodingUtils.decodeNetworkText(chunks);
     } finally {
       sock.destroy();
     }

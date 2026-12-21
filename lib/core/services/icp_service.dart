@@ -5,6 +5,7 @@ import 'package:http/http.dart' as http;
 import '../models/network_models.dart';
 import '../utils/address_converter.dart';
 import '../utils/formatters.dart';
+import '../utils/text_encoding.dart';
 
 /// Compliant ICP filing lookup service.
 ///
@@ -85,7 +86,10 @@ class IcpService {
         if (!usingDefault && authHeader.trim().isNotEmpty) 'Authorization': authHeader.trim(),
       };
       final res = await http.get(uri, headers: headers).timeout(const Duration(seconds: 10));
-      final rawBody = utf8.decode(res.bodyBytes, allowMalformed: true);
+      final rawBody = TextEncodingUtils.decodeHttpBody(
+        res.bodyBytes,
+        contentType: res.headers['content-type'],
+      );
       return parseHttpResponse(
         statusCode: res.statusCode,
         rawBody: rawBody,

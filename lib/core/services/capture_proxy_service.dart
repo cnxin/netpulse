@@ -6,6 +6,7 @@ import 'dart:typed_data';
 import '../models/v2_models.dart';
 import '../utils/platform_info.dart';
 import '../utils/system_parsers.dart';
+import '../utils/text_encoding.dart';
 
 /// Pure-Dart zero-root, zero-certificate local HTTP/1.1 forward proxy.
 /// - Plain HTTP: forwards request/response and records headers + body preview.
@@ -409,9 +410,13 @@ class CaptureProxyService {
     } catch (e) {
       sw.stop();
       final msg = 'Bad Gateway: $e';
-      _safeWrite(
+      final msgBytes = utf8.encode(msg);
+      _safeWriteBytes(
         client,
-        'HTTP/1.1 502 Bad Gateway\r\nContent-Type: text/plain\r\nContent-Length: ${utf8.encode(msg).length}\r\nConnection: close\r\n\r\n$msg',
+        utf8.encode(
+          'HTTP/1.1 502 Bad Gateway\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: ${msgBytes.length}\r\nConnection: close\r\n\r\n',
+        ),
+        msgBytes,
       );
       _emit(CaptureEntry(
         id: id,
@@ -452,7 +457,7 @@ class CaptureProxyService {
         view = gzip.decode(bytes);
       } catch (_) {}
     }
-    var text = utf8.decode(view, allowMalformed: true);
+    var text = TextEncodingUtils.decodeHttpBody(view, contentType: contentType);
     if (text.length > maxPreviewChars) {
       text = '${text.substring(0, maxPreviewChars)}\n\n// [超过 128 KB，已截断预览]';
     } else if (ct.contains('json') ||
@@ -468,6 +473,13 @@ class CaptureProxyService {
   void _safeWrite(Socket s, String ascii) {
     try {
       s.add(latin1.encode(ascii));
+    } catch (_) {}
+  }
+
+  void _safeWriteBytes(Socket s, List<int> head, List<int> body) {
+    try {
+      s.add(head);
+      s.add(body);
     } catch (_) {}
   }
 

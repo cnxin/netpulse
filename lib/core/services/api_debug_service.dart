@@ -4,6 +4,7 @@ import 'dart:typed_data';
 
 import '../models/v2_models.dart';
 import '../utils/app_info.dart';
+import '../utils/text_encoding.dart';
 
 class ApiDebugService {
   static const int maxPreviewBytes = 2 * 1024 * 1024;
@@ -239,7 +240,7 @@ class ApiDebugService {
     if (isLikelyBinary) {
       return '// 二进制响应内容（${bytes.length} 字节，Content-Type: $contentType）';
     }
-    return utf8.decode(bytes, allowMalformed: true);
+    return TextEncodingUtils.decodeHttpBody(bytes, contentType: contentType);
   }
 
   static String _shellQuote(String s) => "'${s.replaceAll("'", "'\\''")}'";

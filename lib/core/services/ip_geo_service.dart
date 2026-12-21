@@ -6,6 +6,7 @@ import 'package:http/http.dart' as http;
 import '../models/network_models.dart';
 import '../utils/address_converter.dart';
 import '../utils/subnet_math.dart';
+import '../utils/text_encoding.dart';
 
 class IpGeoService {
   static Future<IpGeoResult> lookupOne(String raw) async {
@@ -32,7 +33,11 @@ class IpGeoService {
           .get(Uri.parse('https://ipwho.is/${Uri.encodeComponent(target)}?lang=zh-CN'))
           .timeout(const Duration(seconds: 5));
       if (res.statusCode == 200) {
-        final m = jsonDecode(res.body) as Map<String, dynamic>;
+        final rawBody = TextEncodingUtils.decodeHttpBody(
+          res.bodyBytes,
+          contentType: res.headers['content-type'],
+        );
+        final m = jsonDecode(rawBody) as Map<String, dynamic>;
         if (m['success'] == true) {
           final conn = m['connection'] as Map<String, dynamic>?;
           final tz = m['timezone'] as Map<String, dynamic>?;
@@ -63,7 +68,11 @@ class IpGeoService {
           .get(Uri.parse('https://freeipapi.com/api/json/${Uri.encodeComponent(target)}'))
           .timeout(const Duration(seconds: 5));
       if (res.statusCode == 200) {
-        final m = jsonDecode(res.body) as Map<String, dynamic>;
+        final rawBody = TextEncodingUtils.decodeHttpBody(
+          res.bodyBytes,
+          contentType: res.headers['content-type'],
+        );
+        final m = jsonDecode(rawBody) as Map<String, dynamic>;
         return IpGeoResult(
           query: query,
           ip: m['ipAddress']?.toString() ?? target,

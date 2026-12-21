@@ -1,9 +1,9 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
 
 import '../models/site_check_models.dart';
+import '../utils/text_encoding.dart';
 import 'proxy_test_service.dart';
 
 /// Concurrent HTTP/HTTPS reachability checker for popular AI/web services
@@ -188,7 +188,10 @@ class SiteCheckService {
               if (bytes.length >= _maxSnippetBytes) break;
             }
           } catch (_) {}
-          snippet = utf8.decode(bytes, allowMalformed: true);
+          snippet = TextEncodingUtils.decodeHttpBody(
+            bytes,
+            contentType: res.headers.value(HttpHeaders.contentTypeHeader),
+          );
         }
 
         final (verdict, detail) = classifyResponse(

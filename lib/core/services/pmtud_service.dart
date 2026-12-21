@@ -7,6 +7,7 @@ import '../models/neteng_models.dart';
 import '../utils/address_converter.dart';
 import '../utils/platform_info.dart';
 import '../utils/system_parsers.dart';
+import '../utils/text_encoding.dart';
 
 typedef PmtudProbeFn = Future<({bool ok, double? rttMs, String? detail})> Function(
   String host,
@@ -63,9 +64,14 @@ class PmtudService {
     }
 
     try {
-      final res = await Process.run(exe, args)
-          .timeout(const Duration(milliseconds: 2200));
-      final out = '${res.stdout}\n${res.stderr}';
+      final res = await Process.run(
+        exe,
+        args,
+        stdoutEncoding: null,
+        stderrEncoding: null,
+      ).timeout(const Duration(milliseconds: 2200));
+      final out =
+          '${TextEncodingUtils.decodeProcessOutput(res.stdout)}\n${TextEncodingUtils.decodeProcessOutput(res.stderr)}';
       final parsed = SystemParsers.parsePingLine(out);
       if (res.exitCode == 0 && parsed.rttMs != null) {
         return (ok: true, rttMs: parsed.rttMs, detail: '通过');

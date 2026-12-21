@@ -222,7 +222,10 @@ const TextStyle kMonoStyle = TextStyle(
     'Courier New',
     'PingFang SC',
     'Microsoft YaHei UI',
+    'Microsoft YaHei',
+    'Noto Sans Mono CJK SC',
     'Noto Sans CJK SC',
+    'SimHei',
   ],
   fontFeatures: [FontFeature.tabularFigures()],
 );

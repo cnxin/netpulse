@@ -12,6 +12,7 @@ import '../../../core/state/app_controller.dart';
 import '../../../core/theme/app_tokens.dart';
 import '../../../core/utils/config_lint_engine.dart';
 import '../../../core/utils/formatters.dart';
+import '../../../core/utils/text_encoding.dart';
 import '../../../core/widgets/np_components.dart';
 
 /// Offline network configuration security & hygiene Lint tool (v2.7.0, Batfish-lite).
@@ -89,8 +90,12 @@ class _ConfigLintPageState extends State<ConfigLintPage> {
         return;
       }
       if (!mounted) return;
-      setState(() => _ctrl.text = utf8.decode(bytes, allowMalformed: true));
+      final decoded = TextEncodingUtils.decodeBytes(bytes);
+      setState(() => _ctrl.text = decoded.text);
       _run();
+      if (decoded.isNonUtf8) {
+        showNotice(context, '已自动按 ${decoded.displayLabel} 编码载入 ${file.name}');
+      }
     } catch (e) {
       if (mounted) showNotice(context, '读取文件失败：$e');
     }

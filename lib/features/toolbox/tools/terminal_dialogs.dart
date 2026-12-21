@@ -6,6 +6,7 @@ import '../../../core/models/terminal_models.dart';
 import '../../../core/services/credential_vault.dart';
 import '../../../core/services/terminal_transport.dart';
 import '../../../core/theme/app_tokens.dart';
+import '../../../core/utils/text_encoding.dart';
 import '../../../core/widgets/np_components.dart';
 import '../../../core/widgets/vault_dialog.dart';
 
@@ -85,7 +86,8 @@ Future<({TerminalSecret secret, String authType, bool saveToVault})?> showSshAut
                             try {
                               final f = await openFile();
                               if (f == null) return;
-                              final content = await f.readAsString();
+                              final bytes = await f.readAsBytes();
+                              final content = TextEncodingUtils.decodeBytes(bytes).text;
                               setS(() => keyCtrl.text = content);
                             } catch (_) {}
                           },

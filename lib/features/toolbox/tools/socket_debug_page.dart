@@ -10,6 +10,7 @@ import '../../../core/state/app_controller.dart';
 import '../../../core/theme/app_tokens.dart';
 import '../../../core/utils/codec_utils.dart';
 import '../../../core/utils/formatters.dart';
+import '../../../core/utils/text_encoding.dart';
 import '../../../core/widgets/np_components.dart';
 
 /// TCP / TLS / UDP / WebSocket debugger + saved packet templates + local rule Mock (v2.7.0).
@@ -398,7 +399,7 @@ class _SocketDebugPageState extends State<SocketDebugPage> {
   }
 
   String _formatBytes(Uint8List bytes, bool hex) =>
-      hex ? CodecUtils.bytesToHex(bytes) : utf8.decode(bytes, allowMalformed: true).trimRight();
+      hex ? CodecUtils.bytesToHex(bytes) : TextEncodingUtils.decodeNetworkText(bytes).trimRight();
 
   String _formatMsg(SocketMessage m) {
     if (m.direction == 'sys') return m.note ?? '';

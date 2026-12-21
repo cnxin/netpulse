@@ -7,6 +7,7 @@ import '../models/network_models.dart';
 import '../utils/platform_info.dart';
 import '../utils/subnet_math.dart';
 import '../utils/system_parsers.dart';
+import '../utils/text_encoding.dart';
 
 T? _firstOrNull<T>(Iterable<T> it) => it.isEmpty ? null : it.first;
 
@@ -448,7 +449,11 @@ class LocalNetworkService {
               .get(Uri.parse('https://ipwho.is/?lang=zh-CN'))
               .timeout(const Duration(seconds: 5));
           if (res.statusCode == 200) {
-            final data = jsonDecode(res.body) as Map<String, dynamic>;
+            final rawBody = TextEncodingUtils.decodeHttpBody(
+              res.bodyBytes,
+              contentType: res.headers['content-type'],
+            );
+            final data = jsonDecode(rawBody) as Map<String, dynamic>;
             if (data['success'] == true) {
               v4 ??= (data['type'] == 'IPv4') ? data['ip']?.toString() : null;
               v6 ??= (data['type'] == 'IPv6') ? data['ip']?.toString() : null;

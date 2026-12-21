@@ -7,6 +7,7 @@ import '../models/network_models.dart';
 import '../utils/address_converter.dart';
 import '../utils/platform_info.dart';
 import '../utils/system_parsers.dart';
+import '../utils/text_encoding.dart';
 import 'native_icmp_service.dart';
 
 enum IpStack { auto, ipv4, ipv6 }
@@ -79,9 +80,14 @@ class ProbeService {
     }
 
     try {
-      final res = await Process.run(exe, args)
-          .timeout(timeout + const Duration(milliseconds: 600));
-      final out = '${res.stdout}\n${res.stderr}';
+      final res = await Process.run(
+        exe,
+        args,
+        stdoutEncoding: null,
+        stderrEncoding: null,
+      ).timeout(timeout + const Duration(milliseconds: 600));
+      final out =
+          '${TextEncodingUtils.decodeProcessOutput(res.stdout)}\n${TextEncodingUtils.decodeProcessOutput(res.stderr)}';
       final parsed = SystemParsers.parsePingLine(out);
       if (res.exitCode == 0 && parsed.rttMs != null) {
         return ProbeSample(

@@ -12,6 +12,7 @@ import '../../../core/state/app_controller.dart';
 import '../../../core/theme/app_tokens.dart';
 import '../../../core/utils/formatters.dart';
 import '../../../core/utils/platform_info.dart';
+import '../../../core/utils/text_encoding.dart';
 import '../../../core/widgets/np_components.dart';
 
 class CapturePage extends StatefulWidget {
@@ -132,7 +133,7 @@ class _CapturePageState extends State<CapturePage> {
         if (mounted) showNotice(context, 'HAR 文件超过 20 MB，请先裁剪后再导入');
         return;
       }
-      final raw = utf8.decode(bytes, allowMalformed: true);
+      final raw = TextEncodingUtils.decodeBytes(bytes).text;
       final analysis = HarService.parseAndAnalyzeHar(raw, sourceName: file.name);
       ctrl.setHarAnalysis(analysis);
       if (mounted) {

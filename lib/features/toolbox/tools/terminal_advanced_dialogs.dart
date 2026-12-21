@@ -14,6 +14,7 @@ import '../../../core/theme/app_tokens.dart';
 import '../../../core/utils/formatters.dart';
 import '../../../core/utils/neteng_utils.dart';
 import '../../../core/utils/platform_info.dart';
+import '../../../core/utils/text_encoding.dart';
 import '../../../core/widgets/np_components.dart';
 
 /// v2.4.0 dialogs: SFTP inline text editor (<= 2 MB, Diff preview, .bak),
@@ -24,6 +25,7 @@ Future<bool> showSftpTextEditorDialog(
   required SftpService sftp,
   required String remotePath,
   required String initialText,
+  String charset = 'utf-8',
   required void Function(bool asBefore, String text) onSendToDiff,
 }) async {
   final ctrl = TextEditingController(text: initialText);
@@ -48,7 +50,12 @@ Future<bool> showSftpTextEditorDialog(
       error = null;
     });
     try {
-      await sftp.writeTextFile(remotePath, current, backupOriginal: backup ? baseline : null);
+      await sftp.writeTextFile(
+        remotePath,
+        current,
+        backupOriginal: backup ? baseline : null,
+        charset: charset,
+      );
       baseline = current;
       savedAny = true;
       if (!ctx.mounted) return;
@@ -113,7 +120,10 @@ Future<bool> showSftpTextEditorDialog(
                     style: monoText(ctx, size: 13.5, weight: FontWeight.w700, color: t.ink),
                   ),
                 ),
-                Text('$lines 行 · ${formatBytes(bytes)}', style: monoText(ctx, size: 11, color: t.muted)),
+                Text(
+                  '$lines 行 · ${formatBytes(bytes)} · ${DecodedTextResult(text: '', charset: charset).displayLabel}',
+                  style: monoText(ctx, size: 11, color: t.muted),
+                ),
               ],
             ),
             content: SizedBox(
@@ -560,7 +570,7 @@ Future<void> showBatchExecDialog(
                                       .runWithResult(cmd, runInPty: false)
                                       .timeout(const Duration(seconds: 10));
                                   sw.stop();
-                                  final text = utf8.decode(r.output, allowMalformed: true).trimRight();
+                                  final text = TextEncodingUtils.decodeNetworkText(r.output).trimRight();
                                   return BatchExecResult(
                                     tabId: target.id,
                                     label: target.label,

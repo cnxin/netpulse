@@ -196,7 +196,7 @@ class ConfigDiffEngine {
     caseSensitive: false,
   );
   static final RegExp _wsRunRe = RegExp(r'\s+');
-  static final RegExp _tokenRe = RegExp(r'\s+|[A-Za-z0-9_./:-]+|.');
+  static final RegExp _tokenRe = RegExp(r'\s+|[A-Za-z0-9_./:-]+|.', unicode: true);
   static final RegExp _blockCloseRe = RegExp(r'^(?:quit|exit|end|return|\}|!|#)$', caseSensitive: false);
   static const int _dpCellLimit = 1500000;
 
@@ -215,7 +215,8 @@ class ConfigDiffEngine {
       trimmed.startsWith('--');
 
   static List<_PrepLine> _prepare(String src, ConfigDiffOptions opts, RegExp? customRe) {
-    final rawLines = src.replaceAll('\r\n', '\n').replaceAll('\r', '\n').split('\n');
+    final cleaned = src.isNotEmpty && src.codeUnitAt(0) == 0xFEFF ? src.substring(1) : src;
+    final rawLines = cleaned.replaceAll('\r\n', '\n').replaceAll('\r', '\n').split('\n');
     final out = <_PrepLine>[];
     String? currentBlock;
     for (var i = 0; i < rawLines.length; i++) {
@@ -1037,7 +1038,7 @@ class ConfigDiffEngine {
   .sa{background:#dcfce7;color:#166534}.sr{background:#fee2e2;color:#991b1b}.sm{background:#fef3c7;color:#92400e}.se{background:#e2e8f0;color:#334155}
   .toc{margin-top:10px;display:flex;flex-wrap:wrap;gap:6px}
   .pill{text-decoration:none;font-size:12px;font-family:monospace;background:#f1f5f9;color:#1e293b;padding:3px 8px;border-radius:6px;border:1px solid #cbd5e1}
-  table{width:100%;border-collapse:collapse;background:#fff;border:1px solid #cbd5e1;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:12px;table-layout:fixed}
+  table{width:100%;border-collapse:collapse;background:#fff;border:1px solid #cbd5e1;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,"PingFang SC","Microsoft YaHei UI","Microsoft YaHei",monospace;font-size:12px;table-layout:fixed}
   th{background:#f1f5f9;text-align:left;padding:6px 8px;border-bottom:1px solid #cbd5e1;color:#334155}
   td{padding:2px 8px;vertical-align:top;white-space:pre-wrap;word-break:break-all;border-bottom:1px solid #f1f5f9}
   td.ln{width:46px;text-align:right;color:#94a3b8;background:#f8fafc;user-select:none;border-right:1px solid #e2e8f0}

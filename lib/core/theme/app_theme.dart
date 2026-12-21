@@ -39,6 +39,7 @@ class AppTheme {
         'PingFang SC',
         'SF Pro Text',
         'Microsoft YaHei UI',
+        'Microsoft YaHei',
         'Segoe UI',
         'Noto Sans CJK SC',
         'Roboto',

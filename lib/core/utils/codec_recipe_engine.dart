@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart' show immutable, kIsWeb;
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'codec_utils.dart';
+import 'text_encoding.dart';
 
 /// Pure-Dart CyberChef-lite composable codec recipe pipeline (v2.7.0).
 
@@ -321,7 +322,7 @@ class CodecRecipeEngine {
       case 'hex_dec':
         final bytes = CodecUtils.hexToBytes(input);
         if (bytes == null) throw const FormatException('Hex 长度必须为偶数且仅含 0-9 / A-F');
-        return utf8.decode(bytes, allowMalformed: true);
+        return TextEncodingUtils.decodeBytes(bytes).text;
       case 'gzip_enc':
         if (kIsWeb) throw const FormatException('Web 端请在 NetPulse Web 中使用异步 Gzip');
         final compressed = gzip.encode(utf8.encode(input));
@@ -336,7 +337,7 @@ class CodecRecipeEngine {
         final decoder = ZLibDecoder().startChunkedConversion(sink);
         decoder.add(raw);
         decoder.close();
-        return utf8.decode(sink.takeBytes(), allowMalformed: true);
+        return TextEncodingUtils.decodeBytes(sink.takeBytes()).text;
       case 'json_pretty':
         final decoded = jsonDecode(input);
         return const JsonEncoder.withIndent('  ').convert(decoded);

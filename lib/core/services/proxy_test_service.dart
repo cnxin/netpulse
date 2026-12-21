@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import '../models/batch2_models.dart';
+import '../utils/text_encoding.dart';
 
 /// Pure-Dart HTTP (via `HttpClient.findProxy`) and SOCKS5 (RFC 1928/1929 via
 /// `RawSocket` + `RawSecureSocket.secure`) proxy connectivity tester.
@@ -181,7 +182,15 @@ class ProxyTestService {
       final req = await client.getUrl(uri).timeout(timeout);
       req.headers.set(HttpHeaders.userAgentHeader, 'NetPulse/2.0');
       final res = await req.close().timeout(timeout);
-      final body = await res.transform(utf8.decoder).join().timeout(timeout);
+      final bytes = <int>[];
+      await for (final chunk in res.timeout(timeout)) {
+        bytes.addAll(chunk);
+        if (bytes.length > 256 * 1024) break;
+      }
+      final body = TextEncodingUtils.decodeHttpBody(
+        bytes,
+        contentType: res.headers.value(HttpHeaders.contentTypeHeader),
+      );
       sw.stop();
       return (statusCode: res.statusCode, body: body, elapsedMs: sw.elapsedMilliseconds);
     } finally {
@@ -366,7 +375,11 @@ class ProxyTestService {
     }
     final isChunked = (headers['transfer-encoding'] ?? '').toLowerCase().contains('chunked');
     final bodyBytes = isChunked ? _decodeChunkedBytes(rawBodyBytes) : rawBodyBytes;
-    return (code, headers, utf8.decode(bodyBytes, allowMalformed: true));
+    return (
+      code,
+      headers,
+      TextEncodingUtils.decodeHttpBody(bodyBytes, contentType: headers['content-type']),
+    );
   }
 
   static List<int> _decodeChunkedBytes(List<int> raw) {

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math' as math;
+import 'dart:typed_data';
 
 import 'package:file_selector/file_selector.dart';
 import 'package:material_ui/material_ui.dart';
@@ -10,6 +11,7 @@ import '../../../core/state/app_controller.dart';
 import '../../../core/theme/app_tokens.dart';
 import '../../../core/utils/config_diff_engine.dart';
 import '../../../core/utils/formatters.dart';
+import '../../../core/utils/text_encoding.dart';
 import '../../../core/widgets/np_components.dart';
 
 class ConfigDiffPage extends StatefulWidget {
@@ -61,6 +63,10 @@ class _ConfigDiffPageState extends State<ConfigDiffPage> {
 
   String _beforeName = 'before.cfg';
   String _afterName = 'after.cfg';
+  Uint8List? _beforeRawBytes;
+  Uint8List? _afterRawBytes;
+  String? _beforeCharset;
+  String? _afterCharset;
   bool _showInputs = true;
   bool _showAdvancedFilters = false;
   bool _syntaxColor = true;
@@ -165,31 +171,64 @@ class _ConfigDiffPageState extends State<ConfigDiffPage> {
         return;
       }
       final bytes = await picked.readAsBytes();
-      final text = utf8.decode(bytes, allowMalformed: true);
+      final decoded = TextEncodingUtils.decodeBytes(bytes);
       if (!mounted) return;
       setState(() {
         if (isBefore) {
-          _beforeCtrl.text = text;
+          _beforeRawBytes = bytes;
+          _beforeCharset = decoded.charset;
+          _beforeCtrl.text = decoded.text;
           _beforeName = picked.name;
         } else {
-          _afterCtrl.text = text;
+          _afterRawBytes = bytes;
+          _afterCharset = decoded.charset;
+          _afterCtrl.text = decoded.text;
           _afterName = picked.name;
         }
         _recomputeSync();
       });
+      if (decoded.isNonUtf8) {
+        showNotice(context, '已自动按 ${decoded.displayLabel} 编码载入 ${picked.name}');
+      }
     } catch (e) {
       if (mounted) showNotice(context, '读取文件失败：$e');
     }
+  }
+
+  void _redecodeSide({required bool isBefore, required String charsetChoice}) {
+    final raw = isBefore ? _beforeRawBytes : _afterRawBytes;
+    if (raw == null) return;
+    final decoded = TextEncodingUtils.decodeBytes(
+      raw,
+      forcedCharset: charsetChoice == 'auto' ? null : charsetChoice,
+    );
+    setState(() {
+      if (isBefore) {
+        _beforeCharset = decoded.charset;
+        _beforeCtrl.text = decoded.text;
+      } else {
+        _afterCharset = decoded.charset;
+        _afterCtrl.text = decoded.text;
+      }
+      _recomputeSync();
+    });
+    showNotice(context, '已切换为 ${decoded.displayLabel} 重新解码');
   }
 
   void _swapSides() {
     setState(() {
       final tmpText = _beforeCtrl.text;
       final tmpName = _beforeName;
+      final tmpRaw = _beforeRawBytes;
+      final tmpCs = _beforeCharset;
       _beforeCtrl.text = _afterCtrl.text;
       _beforeName = _afterName;
+      _beforeRawBytes = _afterRawBytes;
+      _beforeCharset = _afterCharset;
       _afterCtrl.text = tmpText;
       _afterName = tmpName;
+      _afterRawBytes = tmpRaw;
+      _afterCharset = tmpCs;
       _recomputeSync();
     });
   }
@@ -748,8 +787,13 @@ class _ConfigDiffPageState extends State<ConfigDiffPage> {
   Widget _buildEditor(BuildContext context, NetPulseTokens t, {required bool isBefore, required int maxLines}) {
     final ctrl = isBefore ? _beforeCtrl : _afterCtrl;
     final name = isBefore ? _beforeName : _afterName;
+    final rawBytes = isBefore ? _beforeRawBytes : _afterRawBytes;
+    final charset = isBefore ? _beforeCharset : _afterCharset;
     final label = isBefore ? '变更前 (A)' : '变更后 (B)';
     final lines = ctrl.text.isEmpty ? 0 : ctrl.text.split('\n').length;
+    final csLabel = charset == null
+        ? null
+        : DecodedTextResult(text: '', charset: charset).displayLabel;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
@@ -764,14 +808,41 @@ class _ConfigDiffPageState extends State<ConfigDiffPage> {
                 overflow: TextOverflow.ellipsis,
               ),
             ),
+            if (rawBytes != null && csLabel != null) ...[
+              PopupMenuButton<String>(
+                tooltip: '切换文件读取编码（当前：$csLabel）',
+                onSelected: (v) => _redecodeSide(isBefore: isBefore, charsetChoice: v),
+                itemBuilder: (_) => const [
+                  PopupMenuItem(value: 'auto', child: Text('自动识别 (UTF-8 / GBK / UTF-16)')),
+                  PopupMenuItem(value: 'utf-8', child: Text('UTF-8')),
+                  PopupMenuItem(value: 'gbk', child: Text('GBK / GB18030')),
+                  PopupMenuItem(value: 'utf-16le', child: Text('UTF-16 LE')),
+                  PopupMenuItem(value: 'utf-16be', child: Text('UTF-16 BE')),
+                  PopupMenuItem(value: 'latin1', child: Text('Latin-1')),
+                ],
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                  child: NpPill(
+                    '$csLabel ▾',
+                    tone: charset == 'gbk' ? NpTone.accent : NpTone.muted,
+                    mono: true,
+                  ),
+                ),
+              ),
+              const SizedBox(width: 2),
+            ],
             TextButton(
               onPressed: () {
                 ctrl.clear();
                 setState(() {
                   if (isBefore) {
                     _beforeName = 'before.cfg';
+                    _beforeRawBytes = null;
+                    _beforeCharset = null;
                   } else {
                     _afterName = 'after.cfg';
+                    _afterRawBytes = null;
+                    _afterCharset = null;
                   }
                   _recomputeSync();
                 });

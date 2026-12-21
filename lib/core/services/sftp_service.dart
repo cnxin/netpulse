@@ -1,11 +1,11 @@
 import 'dart:async';
-import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:dartssh2/dartssh2.dart';
 
 import '../models/terminal_models.dart';
+import '../utils/text_encoding.dart';
 
 class SftpCancelledException implements Exception {
   const SftpCancelledException();
@@ -25,10 +25,12 @@ class SftpService {
 
   static SftpService attach(SSHClient client) => SftpService._(client);
 
-  /// Heuristic binary detector: checks the first 8 KiB for NUL or excessive C0 control bytes.
+  /// Heuristic binary detector: checks the first 8 KiB for NUL or excessive C0 control bytes,
+  /// while allowing UTF-16 LE/BE BOM text files.
   static bool looksBinary(Uint8List bytes) {
     final len = bytes.length < 8192 ? bytes.length : 8192;
     if (len == 0) return false;
+    if (TextEncodingUtils.hasUtf16Bom(bytes)) return false;
     var ctrl = 0;
     for (var i = 0; i < len; i++) {
       final b = bytes[i];
@@ -130,8 +132,11 @@ class SftpService {
     await sftp.setStat(path, SftpFileAttrs(mode: SftpFileMode.value(octalMode)));
   }
 
-  /// Reads a small remote text file (<= [maxBytes], default 2 MB), rejecting binary payloads.
-  Future<String> readTextFile(String remotePath, {int maxBytes = maxEditableBytes}) async {
+  /// Reads a small remote text file (<= [maxBytes], default 2 MB), returning text + detected charset.
+  Future<DecodedTextResult> readTextFileWithEncoding(
+    String remotePath, {
+    int maxBytes = maxEditableBytes,
+  }) async {
     final sftp = await _ensure();
     try {
       final st = await sftp.stat(remotePath);
@@ -162,11 +167,20 @@ class SftpService {
     if (looksBinary(bytes)) {
       throw const FormatException('检测到二进制内容，为避免损坏文件已拦截在线文本编辑。');
     }
-    return utf8.decode(bytes, allowMalformed: true);
+    return TextEncodingUtils.decodeBytes(bytes);
   }
 
-  /// Writes UTF-8 text to [remotePath], optionally backing up [backupOriginal] to `<path>.bak` first.
-  Future<void> writeTextFile(String remotePath, String content, {String? backupOriginal}) async {
+  /// Reads a small remote text file (<= [maxBytes], default 2 MB), rejecting binary payloads.
+  Future<String> readTextFile(String remotePath, {int maxBytes = maxEditableBytes}) async =>
+      (await readTextFileWithEncoding(remotePath, maxBytes: maxBytes)).text;
+
+  /// Writes text to [remotePath] preserving [charset], optionally backing up [backupOriginal] to `<path>.bak` first.
+  Future<void> writeTextFile(
+    String remotePath,
+    String content, {
+    String? backupOriginal,
+    String charset = 'utf-8',
+  }) async {
     final sftp = await _ensure();
     if (backupOriginal != null) {
       final bak = await sftp.open(
@@ -174,7 +188,7 @@ class SftpService {
         mode: SftpFileOpenMode.create | SftpFileOpenMode.write | SftpFileOpenMode.truncate,
       );
       try {
-        await bak.writeBytes(Uint8List.fromList(utf8.encode(backupOriginal)));
+        await bak.writeBytes(TextEncodingUtils.encodeText(backupOriginal, charset: charset));
       } finally {
         try {
           await bak.close();
@@ -186,7 +200,7 @@ class SftpService {
       mode: SftpFileOpenMode.create | SftpFileOpenMode.write | SftpFileOpenMode.truncate,
     );
     try {
-      await remote.writeBytes(Uint8List.fromList(utf8.encode(content)));
+      await remote.writeBytes(TextEncodingUtils.encodeText(content, charset: charset));
     } finally {
       try {
         await remote.close();

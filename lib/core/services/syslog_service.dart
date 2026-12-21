@@ -5,6 +5,7 @@ import 'dart:io';
 import '../models/ops_models.dart';
 import '../utils/formatters.dart';
 import '../utils/platform_info.dart';
+import '../utils/text_encoding.dart';
 
 /// RFC 5424 & RFC 3164 (plus lenient Cisco/Huawei/H3C vendor) Syslog parser.
 class SyslogParser {
@@ -249,7 +250,7 @@ class SyslogServer {
     while (true) {
       final dg = udpSocket?.receive();
       if (dg == null) break;
-      final text = utf8.decode(dg.data, allowMalformed: true);
+      final text = TextEncodingUtils.decodeNetworkText(dg.data);
       _emit(text, dg.address.address, dg.port, 'UDP');
     }
   }
@@ -283,7 +284,7 @@ class SyslogServer {
               final len = int.parse(ascii.decode(buf.sublist(0, spIdx)));
               if (len > 0 && len <= _maxTcpBuffer) {
                 if (buf.length < spIdx + 1 + len) return; // wait for rest of frame
-                final frame = utf8.decode(buf.sublist(spIdx + 1, spIdx + 1 + len), allowMalformed: true);
+                final frame = TextEncodingUtils.decodeNetworkText(buf.sublist(spIdx + 1, spIdx + 1 + len));
                 buf.removeRange(0, spIdx + 1 + len);
                 _emit(frame, ip, port, 'TCP');
                 continue;
@@ -294,7 +295,7 @@ class SyslogServer {
 
         final nl = buf.indexOf(0x0A);
         if (nl < 0) return;
-        final line = utf8.decode(buf.sublist(0, nl), allowMalformed: true);
+        final line = TextEncodingUtils.decodeNetworkText(buf.sublist(0, nl));
         buf.removeRange(0, nl + 1);
         _emit(line, ip, port, 'TCP');
       }
@@ -306,14 +307,14 @@ class SyslogServer {
         drainFrames();
         if (buf.length > _maxTcpBuffer) {
           // Guard against unbounded line growth without LF.
-          final flushed = utf8.decode(buf, allowMalformed: true);
+          final flushed = TextEncodingUtils.decodeNetworkText(buf);
           buf.clear();
           _emit(flushed, ip, port, 'TCP');
         }
       },
       onDone: () {
         if (buf.isNotEmpty) {
-          _emit(utf8.decode(buf, allowMalformed: true), ip, port, 'TCP');
+          _emit(TextEncodingUtils.decodeNetworkText(buf), ip, port, 'TCP');
           buf.clear();
         }
         _clients.remove(sock);

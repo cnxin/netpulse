@@ -4,6 +4,7 @@ import '../models/network_models.dart';
 import '../utils/address_converter.dart';
 import '../utils/platform_info.dart';
 import '../utils/system_parsers.dart';
+import '../utils/text_encoding.dart';
 
 class RouteService {
   static Future<({List<RouteEntry> routes, String? note})> loadRoutes() async {
@@ -93,14 +94,19 @@ class RouteService {
         );
       }
       if (PlatformInfo.isWindows) {
-        // Use Find-NetRoute via PowerShell on Windows 10/11
+        // Use Find-NetRoute via PowerShell on Windows 10/11 (force UTF-8 + auto-decode bytes for Chinese adapter names).
         final safeIp = resolved ?? target;
-        final res = await Process.run('powershell', [
-          '-NoProfile',
-          '-Command',
-          'Find-NetRoute -RemoteIPAddress "$safeIp" | Select-Object -First 1 DestinationPrefix,NextHop,InterfaceAlias | ConvertTo-Json',
-        ]).timeout(const Duration(seconds: 4));
-        final out = res.stdout.toString();
+        final res = await Process.run(
+          'powershell',
+          [
+            '-NoProfile',
+            '-Command',
+            '[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; Find-NetRoute -RemoteIPAddress "$safeIp" | Select-Object -First 1 DestinationPrefix,NextHop,InterfaceAlias | ConvertTo-Json',
+          ],
+          stdoutEncoding: null,
+          stderrEncoding: null,
+        ).timeout(const Duration(seconds: 4));
+        final out = TextEncodingUtils.decodeProcessOutput(res.stdout);
         final dest = RegExp(r'"DestinationPrefix"\s*:\s*"([^"]+)"').firstMatch(out)?.group(1);
         final gw = RegExp(r'"NextHop"\s*:\s*"([^"]+)"').firstMatch(out)?.group(1);
         final iface = RegExp(r'"InterfaceAlias"\s*:\s*"([^"]+)"').firstMatch(out)?.group(1);

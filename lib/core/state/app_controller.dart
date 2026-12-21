@@ -138,6 +138,7 @@ class AppController extends ChangeNotifier {
   static const _kDnsProxyPort = 'np_dns_proxy_port';
   static const _kDnsProxyOverseasOnly = 'np_dns_proxy_overseas_only';
   static const _kAutoCheckUpdates = 'np_auto_check_updates';
+  static const _kUpdateMirrorUrl = 'np_update_mirror_url';
   static const _kDesktopSidebarCollapsed = 'np_desktop_sidebar_collapsed';
   static const _kIcpCredsInvalidated = 'np_icp_creds_invalidated_v1';
   static const _kApiReqLockedMutations = 'np_api_req_locked_mutations_v1';
@@ -160,6 +161,7 @@ class AppController extends ChangeNotifier {
   bool _offlineMode = false;
   bool _privacyMode = false;
   bool _autoCheckUpdates = true;
+  String _updateMirrorUrl = '';
   bool _desktopSidebarCollapsed = false;
   bool _terminalZenMode = false;
   UpdateCheckResult? _latestUpdate;
@@ -240,6 +242,7 @@ class AppController extends ChangeNotifier {
   bool get offlineMode => _offlineMode;
   bool get privacyMode => _privacyMode;
   bool get autoCheckUpdates => _autoCheckUpdates;
+  String get updateMirrorUrl => _updateMirrorUrl;
   bool get desktopSidebarCollapsed => _desktopSidebarCollapsed;
   bool get terminalZenMode =>
       _terminalZenMode && _activeTab == MainTab.toolbox && _activeToolId == ToolIds.terminal;
@@ -453,6 +456,8 @@ class AppController extends ChangeNotifier {
     };
     _offlineMode = _prefs!.getBool(_kOffline) ?? false;
     _privacyMode = _prefs!.getBool(_kPrivacy) ?? false;
+    final rawMirror = (_prefs!.getString(_kUpdateMirrorUrl) ?? '').trim();
+    _updateMirrorUrl = UpdateService.isValidMirrorPrefix(rawMirror) ? rawMirror : '';
     _autoCheckUpdates = _prefs!.getBool(_kAutoCheckUpdates) ?? true;
     _desktopSidebarCollapsed = _prefs!.getBool(_kDesktopSidebarCollapsed) ?? false;
     _traceLabelsZh = _prefs!.getBool(_kTraceLabelsZh) ?? true;
@@ -823,6 +828,17 @@ class AppController extends ChangeNotifier {
     _autoCheckUpdates = value;
     _prefs?.setBool(_kAutoCheckUpdates, value);
     notifyListeners();
+  }
+
+  String? setUpdateMirrorUrl(String raw) {
+    final clean = raw.trim();
+    if (!UpdateService.isValidMirrorPrefix(clean)) {
+      return '加速前缀必须为 https:// 地址且不能包含账号凭据或空白字符';
+    }
+    _updateMirrorUrl = clean;
+    _prefs?.setString(_kUpdateMirrorUrl, clean);
+    notifyListeners();
+    return null;
   }
 
   Future<UpdateCheckResult> checkForUpdates({bool silent = false}) async {

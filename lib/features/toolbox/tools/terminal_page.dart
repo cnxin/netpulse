@@ -218,7 +218,7 @@ class _TerminalPageState extends State<TerminalPage> {
   static const _kUiShowLeft = 'np_term_ui_show_left';
   static const _kUiShowBottom = 'np_term_ui_show_bottom';
   static const _kUiLeftWidth = 'np_term_ui_left_width';
-  static const _kUiBottomHeight = 'np_term_ui_bottom_height';
+  static const _kUiBottomHeight = 'np_term_ui_bottom_height_v2';
   static const _kUiFontSize = 'np_term_ui_font_size';
   static const _kUiRightClickDirect = 'np_term_ui_rc_direct';
   static const _kUiQuickBtnDirect = 'np_term_ui_qb_direct';
@@ -234,7 +234,7 @@ class _TerminalPageState extends State<TerminalPage> {
   bool _showConnectBar = true;
   bool _showBottom = true;
   double _leftWidth = 220.0;
-  double _bottomHeight = 162.0;
+  double _bottomHeight = 204.0;
   double _fontSize = 13.5;
   bool _rightClickDirectPaste = false; // A1: false = context menu; true = 网工极速模式
   bool _quickBtnDirectSend = false; // A3: false = fill bottom command editor; true = direct send (except high-risk)
@@ -260,6 +260,8 @@ class _TerminalPageState extends State<TerminalPage> {
   final _sessionFilterCtrl = TextEditingController();
   int _lastGridW = 0;
   int _lastGridH = 0;
+  String? _flashedQuickBtnId;
+  Timer? _quickFlashTimer;
 
   _TermTab get _tab => _tabs[_activeIdx.clamp(0, _tabs.length - 1)];
 
@@ -333,6 +335,7 @@ class _TerminalPageState extends State<TerminalPage> {
 
   @override
   void dispose() {
+    _quickFlashTimer?.cancel();
     _broadcastCtrl.dispose();
     _cmdCtrl.dispose();
     _cmdFocusNode.dispose();
@@ -394,7 +397,7 @@ class _TerminalPageState extends State<TerminalPage> {
       _showLeft = savedShowLeft ?? loadedProfiles.isNotEmpty;
       _showBottom = prefs.getBool(_kUiShowBottom) ?? true;
       _leftWidth = (prefs.getDouble(_kUiLeftWidth) ?? 220.0).clamp(160.0, 360.0).toDouble();
-      _bottomHeight = (prefs.getDouble(_kUiBottomHeight) ?? 162.0).clamp(124.0, 340.0).toDouble();
+      _bottomHeight = (prefs.getDouble(_kUiBottomHeight) ?? 204.0).clamp(144.0, 360.0).toDouble();
       _fontSize = (prefs.getDouble(_kUiFontSize) ?? 13.5).clamp(10.0, 24.0).toDouble();
       _rightClickDirectPaste = prefs.getBool(_kUiRightClickDirect) ?? false;
       _quickBtnDirectSend = prefs.getBool(_kUiQuickBtnDirect) ?? false;
@@ -1688,16 +1691,28 @@ class _TerminalPageState extends State<TerminalPage> {
     return out;
   }
 
+  void _triggerQuickBtnFlash(String id) {
+    _quickFlashTimer?.cancel();
+    setState(() => _flashedQuickBtnId = id);
+    _quickFlashTimer = Timer(const Duration(milliseconds: 460), () {
+      if (mounted && _flashedQuickBtnId == id) {
+        setState(() => _flashedQuickBtnId = null);
+      }
+    });
+  }
+
   void _onQuickButtonTap(_TermTab tab, QuickButton btn) {
     final isDangerous = _dangerousCmdRe.hasMatch(btn.command);
     if (!_quickBtnDirectSend || isDangerous) {
       final formatted = _formatQuickCommandForEditor(btn.command);
       _putIntoCommandEditor(formatted);
+      _triggerQuickBtnFlash(btn.id);
       if (isDangerous && _quickBtnDirectSend) {
         showNotice(context, '高危命令「${btn.label}」已填入命令行，请核对后手动发送');
       }
       return;
     }
+    _triggerQuickBtnFlash(btn.id);
     _sendQuickButton(tab, btn);
   }
 
@@ -2510,8 +2525,8 @@ class _TerminalPageState extends State<TerminalPage> {
       builder: (context, bc) {
         final maxLeftW = math.max(160.0, math.min(360.0, bc.maxWidth * 0.4));
         final leftW = _leftWidth.clamp(160.0, maxLeftW).toDouble();
-        final maxBottomH = math.max(124.0, math.min(340.0, bc.maxHeight * 0.54));
-        final bottomH = _bottomHeight.clamp(124.0, maxBottomH).toDouble();
+        final maxBottomH = math.max(144.0, math.min(360.0, bc.maxHeight * 0.56));
+        final bottomH = _bottomHeight.clamp(144.0, maxBottomH).toDouble();
 
         return Row(
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -2593,12 +2608,12 @@ class _TerminalPageState extends State<TerminalPage> {
                           behavior: HitTestBehavior.opaque,
                           onVerticalDragUpdate: (d) {
                             setState(() {
-                              _bottomHeight = (_bottomHeight - d.delta.dy).clamp(124.0, maxBottomH).toDouble();
+                              _bottomHeight = (_bottomHeight - d.delta.dy).clamp(144.0, maxBottomH).toDouble();
                             });
                           },
                           onVerticalDragEnd: (_) => unawaited(_saveUiPrefs()),
                           onDoubleTap: () {
-                            setState(() => _bottomHeight = 162.0);
+                            setState(() => _bottomHeight = 204.0);
                             unawaited(_saveUiPrefs());
                           },
                           child: SizedBox(
@@ -2635,94 +2650,91 @@ class _TerminalPageState extends State<TerminalPage> {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        SizedBox(
-          height: 30,
-          child: Row(
-            children: [
-              NpSegmented<String>(
-                value: _bottomPane,
-                items: const [('buttons', '命令行 & 快捷'), ('sftp', 'SFTP 文件')],
-                onChanged: (v) {
-                  setState(() => _bottomPane = v);
-                  if (v == 'sftp' && tab.isConnected && tab.sftp != null && tab.sftpEntries.isEmpty) {
-                    unawaited(_loadSftp(tab, resolveHome: true));
-                  }
-                },
-              ),
-              const SizedBox(width: 8),
-              if (_bottomPane == 'buttons')
-                Expanded(
-                  child: Align(
-                    alignment: Alignment.centerRight,
-                    child: SingleChildScrollView(
-                      scrollDirection: Axis.horizontal,
-                      child: Row(
-                        children: [
-                          Tooltip(
-                            message: '切换命令发送范围（广播全部前会弹出二次确认）',
-                            child: InkWell(
-                              key: const Key('cmd_target_toggle'),
-                              onTap: () => setState(() => _cmdTargetAll = !_cmdTargetAll),
-                              borderRadius: BorderRadius.circular(6),
-                              child: Container(
-                                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
-                                decoration: BoxDecoration(
-                                  color: _cmdTargetAll ? t.errSoft : t.surface2,
-                                  borderRadius: BorderRadius.circular(6),
-                                  border: Border.all(color: _cmdTargetAll ? t.err : t.border),
-                                ),
-                                child: Text(
-                                  _cmdTargetAll ? '发送至：全部已连接' : '发送至：当前标签',
-                                  style: TextStyle(
-                                    fontSize: 11,
-                                    fontWeight: _cmdTargetAll ? FontWeight.w600 : FontWeight.w500,
-                                    color: _cmdTargetAll ? t.err : t.ink2,
-                                  ),
+        Row(
+          children: [
+            NpSegmented<String>(
+              value: _bottomPane,
+              items: const [('buttons', '命令行 & 快捷'), ('sftp', 'SFTP 文件')],
+              onChanged: (v) {
+                setState(() => _bottomPane = v);
+                if (v == 'sftp' && tab.isConnected && tab.sftp != null && tab.sftpEntries.isEmpty) {
+                  unawaited(_loadSftp(tab, resolveHome: true));
+                }
+              },
+            ),
+            const SizedBox(width: 8),
+            if (_bottomPane == 'buttons')
+              Expanded(
+                child: Align(
+                  alignment: Alignment.centerRight,
+                  child: SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: [
+                        Tooltip(
+                          message: '切换命令发送范围（广播全部前会弹出二次确认）',
+                          child: InkWell(
+                            key: const Key('cmd_target_toggle'),
+                            onTap: () => setState(() => _cmdTargetAll = !_cmdTargetAll),
+                            borderRadius: BorderRadius.circular(6),
+                            child: Container(
+                              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                              decoration: BoxDecoration(
+                                color: _cmdTargetAll ? t.errSoft : t.surface2,
+                                borderRadius: BorderRadius.circular(6),
+                                border: Border.all(color: _cmdTargetAll ? t.err : t.border),
+                              ),
+                              child: Text(
+                                _cmdTargetAll ? '发送至：全部已连接' : '发送至：当前标签',
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: _cmdTargetAll ? FontWeight.w600 : FontWeight.w500,
+                                  color: _cmdTargetAll ? t.err : t.ink2,
                                 ),
                               ),
                             ),
                           ),
-                          const SizedBox(width: 4),
-                          _miniToggle(
+                        ),
+                        const SizedBox(width: 4),
+                        _miniToggle(
+                          t,
+                          _cmdMultiline ? '多行脚本' : '单行',
+                          _cmdMultiline,
+                          () {
+                            setState(() => _cmdMultiline = !_cmdMultiline);
+                            unawaited(_saveUiPrefs());
+                          },
+                          key: const Key('cmd_multiline_toggle'),
+                        ),
+                        const SizedBox(width: 4),
+                        Tooltip(
+                          message: '默认点击快捷按钮先填入命令行以便修改参数；开启「快捷直发」后点击安全命令直接发送（高危命令始终先填入）',
+                          child: _miniToggle(
                             t,
-                            _cmdMultiline ? '多行脚本' : '单行',
-                            _cmdMultiline,
+                            _quickBtnDirectSend ? '快捷直发' : '快捷先填入',
+                            _quickBtnDirectSend,
                             () {
-                              setState(() => _cmdMultiline = !_cmdMultiline);
+                              setState(() => _quickBtnDirectSend = !_quickBtnDirectSend);
                               unawaited(_saveUiPrefs());
                             },
-                            key: const Key('cmd_multiline_toggle'),
+                            key: const Key('quick_btn_mode_toggle'),
                           ),
-                          const SizedBox(width: 4),
-                          Tooltip(
-                            message: '默认点击快捷按钮先填入命令行以便修改参数；开启「快捷直发」后点击安全命令直接发送（高危命令始终先填入）',
-                            child: _miniToggle(
-                              t,
-                              _quickBtnDirectSend ? '快捷直发' : '快捷先填入',
-                              _quickBtnDirectSend,
-                              () {
-                                setState(() => _quickBtnDirectSend = !_quickBtnDirectSend);
-                                unawaited(_saveUiPrefs());
-                              },
-                              key: const Key('quick_btn_mode_toggle'),
-                            ),
-                          ),
-                        ],
-                      ),
+                        ),
+                      ],
                     ),
                   ),
-                )
-              else
-                const Spacer(),
-              const SizedBox(width: 4),
-              _iconBtn(t, Icons.keyboard_arrow_down_rounded, '收起底栏', () {
-                setState(() => _showBottom = false);
-                unawaited(_saveUiPrefs());
-              }),
-            ],
-          ),
+                ),
+              )
+            else
+              const Spacer(),
+            const SizedBox(width: 4),
+            _iconBtn(t, Icons.keyboard_arrow_down_rounded, '收起底栏', () {
+              setState(() => _showBottom = false);
+              unawaited(_saveUiPrefs());
+            }),
+          ],
         ),
-        const SizedBox(height: 5),
+        const SizedBox(height: 6),
         Expanded(
           child: _bottomPane == 'sftp' ? _buildSftpPane(t, tab) : _buildButtonsPane(t, tab, isDesktopDock: true),
         ),
@@ -3764,21 +3776,43 @@ class _TerminalPageState extends State<TerminalPage> {
                 children: [
                   Tooltip(
                     message: _cmdMultiline ? '立即发送全部行 (Ctrl/Cmd+Enter)' : '发送到终端 (Enter)',
-                    child: InkWell(
-                      key: const Key('terminal_cmd_send'),
-                      onTap: () => unawaited(_sendCommandEditor(tab, slow: false)),
-                      borderRadius: BorderRadius.circular(6),
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
-                        decoration: BoxDecoration(
-                          color: _cmdTargetAll ? t.err : t.accent,
+                    child: NpInteractive(
+                      pressScale: 0.95,
+                      hoverLiftY: -0.75,
+                      builder: (_, hovered, pressed) {
+                        final baseColor = _cmdTargetAll ? t.err : t.accent;
+                        final bg = pressed
+                            ? Color.lerp(baseColor, Colors.black, 0.16)!
+                            : (hovered ? Color.lerp(baseColor, Colors.white, 0.12)! : baseColor);
+                        return InkWell(
+                          key: const Key('terminal_cmd_send'),
+                          onTap: () => unawaited(_sendCommandEditor(tab, slow: false)),
                           borderRadius: BorderRadius.circular(6),
-                        ),
-                        child: const Text(
-                          '发送',
-                          style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: Colors.white),
-                        ),
-                      ),
+                          hoverColor: Colors.transparent,
+                          child: AnimatedContainer(
+                            duration: const Duration(milliseconds: 140),
+                            curve: NpInteractive.springCurve,
+                            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                            decoration: BoxDecoration(
+                              color: bg,
+                              borderRadius: BorderRadius.circular(6),
+                              boxShadow: hovered && !pressed
+                                  ? [
+                                      BoxShadow(
+                                        color: baseColor.withValues(alpha: 0.30),
+                                        blurRadius: 10,
+                                        offset: const Offset(0, 3),
+                                      ),
+                                    ]
+                                  : null,
+                            ),
+                            child: const Text(
+                              '发送',
+                              style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: Colors.white),
+                            ),
+                          ),
+                        );
+                      },
                     ),
                   ),
                   const SizedBox(width: 4),
@@ -3804,34 +3838,75 @@ class _TerminalPageState extends State<TerminalPage> {
 
   Widget _buildQuickButtonChip(NetPulseTokens t, _TermTab tab, QuickButton b) {
     final isDanger = _dangerousCmdRe.hasMatch(b.command);
+    final flashed = _flashedQuickBtnId == b.id;
     final modeHint = (!_quickBtnDirectSend || isDanger) ? '点击填入命令行' : '点击直接发送';
     return Tooltip(
       message: '${b.group} · $modeHint\n${b.command}',
-      child: InkWell(
-        onTap: () => _onQuickButtonTap(tab, b),
-        onLongPress: b.id.startsWith('qb_')
-            ? () async {
-                final next = _quickButtons.where((x) => x.id != b.id).toList();
-                await TerminalStore.saveQuickButtons(next);
-                if (mounted) {
-                  setState(() => _quickButtons = next);
-                  showNotice(context, '已删除按钮「${b.label}」');
-                }
-              }
-            : null,
-        borderRadius: BorderRadius.circular(7),
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
-          decoration: BoxDecoration(
-            color: isDanger ? t.warnSoft.withValues(alpha: 0.45) : t.surface2,
+      child: NpInteractive(
+        pressScale: 0.95,
+        hoverLiftY: -0.75,
+        builder: (_, hovered, pressed) {
+          final Color bg;
+          final Color bd;
+          final Color fg;
+          if (flashed) {
+            bg = t.okSoft;
+            bd = t.okBorder;
+            fg = t.ok;
+          } else if (isDanger) {
+            bg = hovered || pressed ? t.warnSoft : t.warnSoft.withValues(alpha: 0.45);
+            bd = hovered ? t.warn : t.warn.withValues(alpha: 0.45);
+            fg = t.warn;
+          } else {
+            bg = pressed
+                ? Color.lerp(t.accentSoft, t.accent, 0.16)!
+                : (hovered ? t.accentSoft : t.surface2);
+            bd = hovered ? t.accentBorder : t.border;
+            fg = hovered ? t.accent : t.ink;
+          }
+          return InkWell(
+            onTap: () => _onQuickButtonTap(tab, b),
+            onLongPress: b.id.startsWith('qb_')
+                ? () async {
+                    final next = _quickButtons.where((x) => x.id != b.id).toList();
+                    await TerminalStore.saveQuickButtons(next);
+                    if (mounted) {
+                      setState(() => _quickButtons = next);
+                      showNotice(context, '已删除按钮「${b.label}」');
+                    }
+                  }
+                : null,
             borderRadius: BorderRadius.circular(7),
-            border: Border.all(color: isDanger ? t.warn.withValues(alpha: 0.45) : t.border),
-          ),
-          child: Text(
-            b.label,
-            style: TextStyle(fontSize: 11.5, color: isDanger ? t.warn : t.ink),
-          ),
-        ),
+            hoverColor: Colors.transparent,
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 140),
+              curve: NpInteractive.springCurve,
+              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+              decoration: BoxDecoration(
+                color: bg,
+                borderRadius: BorderRadius.circular(7),
+                border: Border.all(color: bd),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  if (flashed) ...[
+                    Icon(Icons.check_rounded, size: 12.5, color: fg),
+                    const SizedBox(width: 3),
+                  ],
+                  Text(
+                    flashed ? '已填入' : b.label,
+                    style: TextStyle(
+                      fontSize: 11.5,
+                      fontWeight: flashed ? FontWeight.w600 : FontWeight.w500,
+                      color: fg,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
       ),
     );
   }
@@ -3851,7 +3926,7 @@ class _TerminalPageState extends State<TerminalPage> {
     List<QuickButton> visible,
   ) {
     return SizedBox(
-      height: 28,
+      height: 32,
       child: Row(
         children: [
           PopupMenuButton<String>(
@@ -3945,7 +4020,7 @@ class _TerminalPageState extends State<TerminalPage> {
             Expanded(
               child: LayoutBuilder(
                 builder: (context, qc) {
-                  if (qc.maxHeight < 62) {
+                  if (qc.maxHeight < 68) {
                     return Align(
                       alignment: Alignment.centerLeft,
                       child: _buildCompactQuickButtonsRow(t, tab, groups, visible),
@@ -3954,42 +4029,39 @@ class _TerminalPageState extends State<TerminalPage> {
                   return Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      SizedBox(
-                        height: 26,
-                        child: Row(
-                          children: [
-                            Expanded(
-                              child: SingleChildScrollView(
-                                scrollDirection: Axis.horizontal,
-                                child: Row(
-                                  children: [
-                                    for (final g in groups)
-                                      Padding(
-                                        padding: const EdgeInsets.only(right: 5),
-                                        child: _miniToggle(
-                                          t,
-                                          g,
-                                          g == _buttonGroup,
-                                          () => setState(() => _buttonGroup = g),
-                                        ),
+                      Row(
+                        children: [
+                          Expanded(
+                            child: SingleChildScrollView(
+                              scrollDirection: Axis.horizontal,
+                              child: Row(
+                                children: [
+                                  for (final g in groups)
+                                    Padding(
+                                      padding: const EdgeInsets.only(right: 5),
+                                      child: _miniToggle(
+                                        t,
+                                        g,
+                                        g == _buttonGroup,
+                                        () => setState(() => _buttonGroup = g),
                                       ),
-                                  ],
-                                ),
+                                    ),
+                                ],
                               ),
                             ),
-                            const SizedBox(width: 4),
-                            _miniIconToggle(
-                              t,
-                              icon: Icons.add_rounded,
-                              label: '新增',
-                              active: false,
-                              tooltip: '新增自定义快捷按钮',
-                              onTap: () => unawaited(_openAddQuickButton()),
-                            ),
-                          ],
-                        ),
+                          ),
+                          const SizedBox(width: 4),
+                          _miniIconToggle(
+                            t,
+                            icon: Icons.add_rounded,
+                            label: '新增',
+                            active: false,
+                            tooltip: '新增自定义快捷按钮',
+                            onTap: () => unawaited(_openAddQuickButton()),
+                          ),
+                        ],
                       ),
-                      const SizedBox(height: 5),
+                      const SizedBox(height: 6),
                       Expanded(
                         child: SingleChildScrollView(
                           child: Wrap(
@@ -4265,22 +4337,41 @@ class _TerminalPageState extends State<TerminalPage> {
         ],
       );
 
-  Widget _miniToggle(NetPulseTokens t, String label, bool active, VoidCallback onTap, {Key? key}) => InkWell(
-        key: key,
-        onTap: onTap,
-        borderRadius: BorderRadius.circular(6),
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
-          decoration: BoxDecoration(
-            color: active ? t.accentSoft : t.surface2,
+  Widget _miniToggle(NetPulseTokens t, String label, bool active, VoidCallback onTap, {Key? key}) => NpInteractive(
+        pressScale: 0.95,
+        hoverLiftY: -0.5,
+        builder: (_, hovered, pressed) {
+          final bg = active
+              ? (hovered ? Color.lerp(t.accentSoft, t.accent, 0.14)! : t.accentSoft)
+              : (pressed ? t.surfaceHover : (hovered ? t.surfaceHover : t.surface2));
+          final bd = active
+              ? (hovered ? t.accent : t.accentBorder)
+              : (hovered ? t.borderStrong : t.border);
+          return InkWell(
+            key: key,
+            onTap: onTap,
             borderRadius: BorderRadius.circular(6),
-            border: Border.all(color: active ? t.accentBorder : t.border),
-          ),
-          child: Text(
-            label,
-            style: TextStyle(fontSize: 11.5, fontWeight: active ? FontWeight.w600 : FontWeight.w500, color: active ? t.accent : t.ink2),
-          ),
-        ),
+            hoverColor: Colors.transparent,
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 140),
+              curve: NpInteractive.springCurve,
+              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3.5),
+              decoration: BoxDecoration(
+                color: bg,
+                borderRadius: BorderRadius.circular(6),
+                border: Border.all(color: bd),
+              ),
+              child: Text(
+                label,
+                style: TextStyle(
+                  fontSize: 11.5,
+                  fontWeight: active ? FontWeight.w600 : FontWeight.w500,
+                  color: active ? t.accent : (hovered ? t.ink : t.ink2),
+                ),
+              ),
+            ),
+          );
+        },
       );
 
   Widget _miniIconToggle(
@@ -4294,44 +4385,82 @@ class _TerminalPageState extends State<TerminalPage> {
   }) =>
       Tooltip(
         message: tooltip,
-        child: InkWell(
-          key: key,
-          onTap: onTap,
-          borderRadius: BorderRadius.circular(6),
-          child: Container(
-            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
-            decoration: BoxDecoration(
-              color: active ? t.accentSoft : t.surface2,
+        child: NpInteractive(
+          pressScale: 0.95,
+          hoverLiftY: -0.5,
+          builder: (_, hovered, pressed) {
+            final bg = active
+                ? (hovered ? Color.lerp(t.accentSoft, t.accent, 0.14)! : t.accentSoft)
+                : (pressed ? t.surfaceHover : (hovered ? t.surfaceHover : t.surface2));
+            final bd = active
+                ? (hovered ? t.accent : t.accentBorder)
+                : (hovered ? t.borderStrong : t.border);
+            final fg = active ? t.accent : (hovered ? t.ink : t.ink2);
+            return InkWell(
+              key: key,
+              onTap: onTap,
               borderRadius: BorderRadius.circular(6),
-              border: Border.all(color: active ? t.accentBorder : t.border),
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                Icon(icon, size: 13, color: active ? t.accent : t.ink2),
-                const SizedBox(width: 3),
-                Text(
-                  label,
-                  style: TextStyle(
-                    fontSize: 11.5,
-                    fontWeight: active ? FontWeight.w600 : FontWeight.w500,
-                    color: active ? t.accent : t.ink2,
-                  ),
+              hoverColor: Colors.transparent,
+              child: AnimatedContainer(
+                duration: const Duration(milliseconds: 140),
+                curve: NpInteractive.springCurve,
+                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3.5),
+                decoration: BoxDecoration(
+                  color: bg,
+                  borderRadius: BorderRadius.circular(6),
+                  border: Border.all(color: bd),
                 ),
-              ],
-            ),
-          ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(icon, size: 13, color: fg),
+                    const SizedBox(width: 3),
+                    Text(
+                      label,
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: active ? FontWeight.w600 : FontWeight.w500,
+                        color: fg,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            );
+          },
         ),
       );
 
   Widget _iconBtn(NetPulseTokens t, IconData icon, String tooltip, VoidCallback? onTap) => Tooltip(
         message: tooltip,
-        child: InkWell(
-          onTap: onTap,
-          borderRadius: BorderRadius.circular(8),
-          child: Padding(
-            padding: const EdgeInsets.all(5),
-            child: Icon(icon, size: 16, color: onTap == null ? t.muted.withValues(alpha: 0.4) : t.ink2),
+        child: NpInteractive(
+          enabled: onTap != null,
+          pressScale: 0.90,
+          hoverLiftY: 0,
+          hoverScale: 1.04,
+          builder: (_, hovered, pressed) => InkWell(
+            onTap: onTap,
+            borderRadius: BorderRadius.circular(8),
+            hoverColor: Colors.transparent,
+            child: AnimatedContainer(
+              duration: const Duration(milliseconds: 140),
+              curve: NpInteractive.springCurve,
+              padding: const EdgeInsets.all(5),
+              decoration: BoxDecoration(
+                color: onTap == null
+                    ? Colors.transparent
+                    : (pressed ? t.surfaceHover : (hovered ? t.surface2 : Colors.transparent)),
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(
+                  color: onTap != null && hovered ? t.border : Colors.transparent,
+                ),
+              ),
+              child: Icon(
+                icon,
+                size: 16,
+                color: onTap == null ? t.muted.withValues(alpha: 0.4) : (hovered ? t.ink : t.ink2),
+              ),
+            ),
           ),
         ),
       );

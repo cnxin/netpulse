@@ -511,46 +511,63 @@ class _SidebarNavTile extends StatelessWidget {
     final t = NetPulseTokens.of(context);
     return Padding(
       padding: const EdgeInsets.only(bottom: 2),
-      child: Material(
-        color: active ? t.accentSoft : Colors.transparent,
-        borderRadius: BorderRadius.circular(10),
-        child: InkWell(
-          borderRadius: BorderRadius.circular(10),
-          hoverColor: active ? t.accentSoft : t.surfaceHover,
-          onTap: onTap,
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
-            child: Row(
-              children: [
-                Icon(icon, size: 18, color: active ? t.accent : t.muted),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Text(
-                    label,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      fontSize: 13.5,
-                      fontWeight: active ? FontWeight.w600 : FontWeight.w500,
-                      color: active ? t.accent : t.ink2,
-                    ),
-                  ),
+      child: NpInteractive(
+        pressScale: 0.98,
+        hoverLiftY: 0,
+        builder: (_, hovered, pressed) {
+          final bg = active
+              ? (hovered ? Color.lerp(t.accentSoft, t.accent, 0.10)! : t.accentSoft)
+              : (pressed ? t.surfaceHover : (hovered ? t.surface2 : Colors.transparent));
+          return Material(
+            color: Colors.transparent,
+            borderRadius: BorderRadius.circular(10),
+            child: InkWell(
+              borderRadius: BorderRadius.circular(10),
+              hoverColor: Colors.transparent,
+              splashColor: t.accent.withValues(alpha: 0.08),
+              onTap: onTap,
+              child: AnimatedContainer(
+                duration: const Duration(milliseconds: 140),
+                curve: NpInteractive.springCurve,
+                padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 9),
+                decoration: BoxDecoration(
+                  color: bg,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: active ? t.accentBorder : Colors.transparent),
                 ),
-                if (trailing != null)
-                  trailing!
-                else if (count != null)
-                  Text(
-                    '$count',
-                    style: monoText(
-                      context,
-                      size: 11.5,
-                      color: active ? t.accent.withValues(alpha: 0.85) : t.muted,
+                child: Row(
+                  children: [
+                    Icon(icon, size: 18, color: active ? t.accent : (hovered ? t.ink : t.muted)),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Text(
+                        label,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: 13.5,
+                          fontWeight: active ? FontWeight.w600 : FontWeight.w500,
+                          color: active ? t.accent : (hovered ? t.ink : t.ink2),
+                        ),
+                      ),
                     ),
-                  ),
-              ],
+                    if (trailing != null)
+                      trailing!
+                    else if (count != null)
+                      Text(
+                        '$count',
+                        style: monoText(
+                          context,
+                          size: 11.5,
+                          color: active ? t.accent.withValues(alpha: 0.85) : t.muted,
+                        ),
+                      ),
+                  ],
+                ),
+              ),
             ),
-          ),
-        ),
+          );
+        },
       ),
     );
   }
@@ -726,38 +743,56 @@ class _ToolBreadcrumb extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final t = NetPulseTokens.of(context);
-    return Row(
-      children: [
-        InkWell(
-          onTap: () => ctrl.openToolboxCategory('all'),
-          borderRadius: BorderRadius.circular(6),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
-            child: Text('工具箱', style: TextStyle(fontSize: 13, color: t.muted)),
-          ),
-        ),
-        Icon(Icons.chevron_right_rounded, size: 16, color: t.muted),
-        InkWell(
-          onTap: () => ctrl.openToolboxCategory(tool.category),
-          borderRadius: BorderRadius.circular(6),
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
-            child: Text(tool.categoryLabel, style: TextStyle(fontSize: 13, color: t.muted)),
-          ),
-        ),
-        Icon(Icons.chevron_right_rounded, size: 16, color: t.muted),
-        Flexible(
-          child: Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 4),
-            child: Text(
-              tool.title,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: t.ink),
+    return LayoutBuilder(
+      builder: (context, c) {
+        final showRoot = c.maxWidth >= 220;
+        final showCategory = c.maxWidth >= 140;
+        return Row(
+          children: [
+            if (showRoot) ...[
+              InkWell(
+                onTap: () => ctrl.openToolboxCategory('all'),
+                borderRadius: BorderRadius.circular(6),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                  child: Text('工具箱', style: TextStyle(fontSize: 13, color: t.muted)),
+                ),
+              ),
+              Icon(Icons.chevron_right_rounded, size: 16, color: t.muted),
+            ],
+            if (showCategory) ...[
+              Flexible(
+                flex: 0,
+                child: InkWell(
+                  onTap: () => ctrl.openToolboxCategory(tool.category),
+                  borderRadius: BorderRadius.circular(6),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                    child: Text(
+                      tool.categoryLabel,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(fontSize: 13, color: t.muted),
+                    ),
+                  ),
+                ),
+              ),
+              Icon(Icons.chevron_right_rounded, size: 16, color: t.muted),
+            ],
+            Flexible(
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 4),
+                child: Text(
+                  tool.title,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: t.ink),
+                ),
+              ),
             ),
-          ),
-        ),
-      ],
+          ],
+        );
+      },
     );
   }
 }
@@ -770,33 +805,42 @@ class _SearchTrigger extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final t = NetPulseTokens.of(context);
-    return InkWell(
-      onTap: onTap,
-      borderRadius: BorderRadius.circular(10),
-      child: Container(
-        width: width,
-        height: 34,
-        padding: const EdgeInsets.symmetric(horizontal: 10),
-        decoration: BoxDecoration(
-          color: t.surface2,
+    return SizedBox(
+      width: width,
+      height: 34,
+      child: NpInteractive(
+        pressScale: 0.985,
+        hoverLiftY: 0,
+        builder: (_, hovered, pressed) => InkWell(
+          onTap: onTap,
           borderRadius: BorderRadius.circular(10),
-          border: Border.all(color: t.border),
-        ),
-        child: Row(
-          children: [
-            Icon(Icons.search_rounded, size: 16, color: t.muted),
-            const SizedBox(width: 8),
-            Expanded(
-              child: Text(
-                '搜索工具、IP 或域名...',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(fontSize: 12.5, color: t.muted),
-              ),
+          hoverColor: Colors.transparent,
+          child: AnimatedContainer(
+            duration: const Duration(milliseconds: 140),
+            curve: NpInteractive.springCurve,
+            padding: const EdgeInsets.symmetric(horizontal: 10),
+            decoration: BoxDecoration(
+              color: pressed ? t.surfaceHover : (hovered ? t.surfaceHover : t.surface2),
+              borderRadius: BorderRadius.circular(10),
+              border: Border.all(color: hovered ? t.accentBorder : t.border),
             ),
-            const SizedBox(width: 6),
-            Text(PlatformInfo.shortcutHint, style: monoText(context, size: 11, color: t.muted)),
-          ],
+            child: Row(
+              children: [
+                Icon(Icons.search_rounded, size: 16, color: hovered ? t.accent : t.muted),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    '搜索工具、IP 或域名...',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(fontSize: 12.5, color: hovered ? t.ink2 : t.muted),
+                  ),
+                ),
+                const SizedBox(width: 6),
+                Text(PlatformInfo.shortcutHint, style: monoText(context, size: 11, color: t.muted)),
+              ],
+            ),
+          ),
         ),
       ),
     );
@@ -824,34 +868,55 @@ class _TopIconBtn extends StatelessWidget {
     final t = NetPulseTokens.of(context);
     return Tooltip(
       message: tooltip,
-      child: Material(
-        color: active ? t.accentSoft : Colors.transparent,
-        borderRadius: BorderRadius.circular(10),
-        child: InkWell(
-          onTap: onTap,
-          borderRadius: BorderRadius.circular(10),
-          hoverColor: active ? t.accentSoft : t.surfaceHover,
-          child: SizedBox(
-            width: 34,
-            height: 34,
-            child: Stack(
-              alignment: Alignment.center,
-              children: [
-                Icon(icon, size: 18, color: active ? t.accent : t.ink2),
-                if (showDot)
-                  Positioned(
-                    top: 6,
-                    right: 6,
-                    child: Container(
-                      width: 6,
-                      height: 6,
-                      decoration: BoxDecoration(color: t.accent, shape: BoxShape.circle),
-                    ),
-                  ),
-              ],
+      child: NpInteractive(
+        pressScale: 0.90,
+        hoverLiftY: 0,
+        hoverScale: 1.04,
+        builder: (_, hovered, pressed) {
+          final bg = active
+              ? (hovered ? Color.lerp(t.accentSoft, t.accent, 0.14)! : t.accentSoft)
+              : (pressed ? t.surfaceHover : (hovered ? t.surface2 : Colors.transparent));
+          final bd = active
+              ? (hovered ? t.accent : t.accentBorder)
+              : (hovered ? t.border : Colors.transparent);
+          return Material(
+            color: Colors.transparent,
+            borderRadius: BorderRadius.circular(10),
+            child: InkWell(
+              onTap: onTap,
+              borderRadius: BorderRadius.circular(10),
+              hoverColor: Colors.transparent,
+              splashColor: t.accent.withValues(alpha: 0.10),
+              child: AnimatedContainer(
+                duration: const Duration(milliseconds: 140),
+                curve: NpInteractive.springCurve,
+                width: 34,
+                height: 34,
+                decoration: BoxDecoration(
+                  color: bg,
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: bd),
+                ),
+                child: Stack(
+                  alignment: Alignment.center,
+                  children: [
+                    Icon(icon, size: 18, color: active ? t.accent : (hovered ? t.ink : t.ink2)),
+                    if (showDot)
+                      Positioned(
+                        top: 6,
+                        right: 6,
+                        child: Container(
+                          width: 6,
+                          height: 6,
+                          decoration: BoxDecoration(color: t.accent, shape: BoxShape.circle),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
             ),
-          ),
-        ),
+          );
+        },
       ),
     );
   }

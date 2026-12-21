@@ -25,8 +25,12 @@ class _SettingsPageState extends State<SettingsPage> {
   final _icpKeyCtrl = TextEditingController();
   final _icpAuthCtrl = TextEditingController();
   final _v6ProbeCtrl = TextEditingController();
+  final _updateProxyHostCtrl = TextEditingController();
+  final _updateProxyPortCtrl = TextEditingController();
+  final _updateMirrorCtrl = TextEditingController();
   double _concurrency = 64;
   bool _includeSecretsExport = false;
+  bool _showUpdateNetOptions = false;
   bool _initialized = false;
 
   // In-app updater state
@@ -52,6 +56,9 @@ class _SettingsPageState extends State<SettingsPage> {
     _icpKeyCtrl.text = ctrl.icpApiKey;
     _icpAuthCtrl.text = ctrl.icpAuthHeader;
     _v6ProbeCtrl.text = ctrl.v6ProbeUrl;
+    _updateProxyHostCtrl.text = ctrl.dnsProxyHost;
+    _updateProxyPortCtrl.text = '${ctrl.dnsProxyPort}';
+    _updateMirrorCtrl.text = ctrl.updateMirrorUrl;
     _concurrency = ctrl.scanConcurrency.toDouble();
   }
 
@@ -62,6 +69,9 @@ class _SettingsPageState extends State<SettingsPage> {
     _icpKeyCtrl.dispose();
     _icpAuthCtrl.dispose();
     _v6ProbeCtrl.dispose();
+    _updateProxyHostCtrl.dispose();
+    _updateProxyPortCtrl.dispose();
+    _updateMirrorCtrl.dispose();
     super.dispose();
   }
 
@@ -213,6 +223,7 @@ class _SettingsPageState extends State<SettingsPage> {
       proxyMode: ctrl.dnsProxyMode,
       proxyHost: ctrl.dnsProxyHost,
       proxyPort: ctrl.dnsProxyPort,
+      mirrorPrefix: ctrl.updateMirrorUrl,
       cancelToken: token,
       onProgress: (p) {
         if (mounted) setState(() => _dlProgress = p);
@@ -308,6 +319,21 @@ class _SettingsPageState extends State<SettingsPage> {
     }
   }
 
+  String _formatSpeed(double bps) {
+    if (bps <= 0) return '测速中…';
+    if (bps >= 1024 * 1024) return '${(bps / (1024 * 1024)).toStringAsFixed(2)} MB/s';
+    if (bps >= 1024) return '${(bps / 1024).toStringAsFixed(0)} KB/s';
+    return '${bps.round()} B/s';
+  }
+
+  String _formatEta(int? sec) {
+    if (sec == null || sec <= 0) return '';
+    if (sec < 60) return '剩余 ${sec}s';
+    final m = sec ~/ 60;
+    final s = sec % 60;
+    return '剩余 $m 分 ${s}s';
+  }
+
   Widget _buildUpdateCard(BuildContext context, NetPulseTokens t, AppController ctrl) {
     final rel = ctrl.latestUpdate;
     final hasUpdate = rel?.hasUpdate == true;
@@ -339,7 +365,7 @@ class _SettingsPageState extends State<SettingsPage> {
                   ),
                   const SizedBox(height: 3),
                   Text(
-                    '仅从官方 GitHub Releases（HTTPS 白名单）获取，强制比对 SHA256SUMS.txt 后再安装',
+                    '默认读取系统代理并启用 6 线程 HTTP Range 并发加速，强制核验官方 SHA256SUMS.txt 与 SLSA 溯源',
                     style: TextStyle(fontSize: 12, color: t.muted),
                   ),
                 ],
@@ -372,10 +398,171 @@ class _SettingsPageState extends State<SettingsPage> {
           SwitchListTile(
             contentPadding: EdgeInsets.zero,
             title: Text('启动时自动检查更新', style: TextStyle(fontSize: 13, color: t.ink)),
-            subtitle: Text('开启「纯离线模式」时自动禁用；遵循 DNS/网络代理设置', style: TextStyle(fontSize: 12, color: t.muted)),
+            subtitle: Text('开启「纯离线模式」时自动禁用；自动读取系统代理（Windows/macOS）', style: TextStyle(fontSize: 12, color: t.muted)),
             value: ctrl.autoCheckUpdates,
             onChanged: ctrl.setAutoCheckUpdates,
           ),
+          const SizedBox(height: 2),
+          Row(
+            children: [
+              InkWell(
+                key: const Key('update_net_options_toggle'),
+                onTap: () => setState(() => _showUpdateNetOptions = !_showUpdateNetOptions),
+                borderRadius: BorderRadius.circular(8),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 2),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        _showUpdateNetOptions ? Icons.expand_less_rounded : Icons.tune_rounded,
+                        size: 16,
+                        color: t.accent,
+                      ),
+                      const SizedBox(width: 5),
+                      Text(
+                        '下载代理与加速镜像设置',
+                        style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w600, color: t.accent),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              const SizedBox(width: 8),
+              if (ctrl.updateMirrorUrl.isNotEmpty) const NpPill('已配置加速镜像', tone: NpTone.accent),
+            ],
+          ),
+          if (_showUpdateNetOptions) ...[
+            const SizedBox(height: 8),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.all(12),
+              decoration: BoxDecoration(
+                color: t.surface2,
+                borderRadius: BorderRadius.circular(10),
+                border: Border.all(color: t.border),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('网络代理模式（与 DNS 多源解析共用）', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: t.ink2)),
+                  const SizedBox(height: 6),
+                  SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: NpSegmented<String>(
+                      value: ctrl.dnsProxyMode == 'socks5' ? 'http' : ctrl.dnsProxyMode,
+                      items: const [
+                        ('system', '跟随系统代理'),
+                        ('direct', '直连'),
+                        ('http', '手动 HTTP 代理'),
+                      ],
+                      onChanged: (m) {
+                        ctrl.saveDnsProxy(mode: m);
+                        showNotice(context, m == 'system' ? '已切换为自动读取系统代理' : (m == 'direct' ? '已切换为直连模式' : '请填写下方 HTTP 代理地址并保存'));
+                      },
+                    ),
+                  ),
+                  if (ctrl.dnsProxyMode == 'http' || ctrl.dnsProxyMode == 'socks5') ...[
+                    const SizedBox(height: 8),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 8,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        SizedBox(
+                          width: 170,
+                          height: 36,
+                          child: TextField(
+                            controller: _updateProxyHostCtrl,
+                            style: monoText(context, size: 12),
+                            decoration: const InputDecoration(
+                              hintText: '127.0.0.1',
+                              isDense: true,
+                              contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                            ),
+                          ),
+                        ),
+                        SizedBox(
+                          width: 82,
+                          height: 36,
+                          child: TextField(
+                            controller: _updateProxyPortCtrl,
+                            keyboardType: TextInputType.number,
+                            style: monoText(context, size: 12),
+                            decoration: const InputDecoration(
+                              hintText: '7890',
+                              isDense: true,
+                              contentPadding: EdgeInsets.symmetric(horizontal: 8, vertical: 8),
+                            ),
+                          ),
+                        ),
+                        NpGhostButton(
+                          label: '保存代理',
+                          height: 34,
+                          onPressed: () {
+                            final port = int.tryParse(_updateProxyPortCtrl.text.trim()) ?? 0;
+                            if (_updateProxyHostCtrl.text.trim().isEmpty || port < 1 || port > 65535) {
+                              showNotice(context, '请输入有效的代理主机与端口（1-65535）');
+                              return;
+                            }
+                            ctrl.saveDnsProxy(
+                              mode: 'http',
+                              host: _updateProxyHostCtrl.text.trim(),
+                              port: port,
+                            );
+                            showNotice(context, '已保存代理 ${_updateProxyHostCtrl.text.trim()}:$port');
+                          },
+                        ),
+                      ],
+                    ),
+                  ],
+                  const SizedBox(height: 10),
+                  Text('自定义下载加速镜像前缀（HTTPS，可选）', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: t.ink2)),
+                  const SizedBox(height: 4),
+                  Text(
+                    '留空则始终直连官方 GitHub；如无代理且直连较慢，可填自建 Worker 或可信镜像前缀（仅加速安装包拉取，SHA-256 清单与 SLSA 构建溯源仍强制走官方源校验）。',
+                    style: TextStyle(fontSize: 11.5, color: t.muted, height: 1.4),
+                  ),
+                  const SizedBox(height: 6),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: SizedBox(
+                          height: 36,
+                          child: TextField(
+                            key: const Key('update_mirror_input'),
+                            controller: _updateMirrorCtrl,
+                            style: monoText(context, size: 12),
+                            decoration: const InputDecoration(
+                              hintText: '留空走官方（示例：https://your-mirror.example.com/）',
+                              isDense: true,
+                              contentPadding: EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      NpGhostButton(
+                        label: '保存',
+                        height: 34,
+                        onPressed: () {
+                          final err = ctrl.setUpdateMirrorUrl(_updateMirrorCtrl.text);
+                          if (err != null) {
+                            showNotice(context, err);
+                          } else {
+                            showNotice(
+                              context,
+                              ctrl.updateMirrorUrl.isEmpty ? '已恢复官方 GitHub 默认下载源' : '已保存自定义下载加速前缀',
+                            );
+                          }
+                        },
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          ],
           if (rel?.error != null) ...[
             const SizedBox(height: 8),
             NpBanner(
@@ -430,18 +617,44 @@ class _SettingsPageState extends State<SettingsPage> {
                     LinearProgressIndicator(value: _dlProgress!.fraction),
                     const SizedBox(height: 6),
                     Row(
-                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      crossAxisAlignment: CrossAxisAlignment.center,
                       children: [
-                        Text(
-                          switch (_dlProgress!.stage) {
-                            'checksums' => '正在获取 SHA256SUMS.txt 校验清单…',
-                            'verifying' => '正在校验安装包 SHA-256 哈希与压缩包安全…',
-                            'attestation' => '正在核验 GitHub SLSA 构建来源证明…',
-                            _ =>
-                              '下载中 ${formatBytes(_dlProgress!.receivedBytes)}${_dlProgress!.totalBytes > 0 ? " / ${formatBytes(_dlProgress!.totalBytes)}" : ""}',
-                          },
-                          style: TextStyle(fontSize: 12, color: t.muted),
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                switch (_dlProgress!.stage) {
+                                  'checksums' => '正在获取官方 SHA256SUMS.txt 校验清单…',
+                                  'verifying' => '正在合并分片并校验安装包 SHA-256 与压缩包安全…',
+                                  'attestation' => '正在核验官方 GitHub SLSA 构建来源证明…',
+                                  _ => () {
+                                      final pct = _dlProgress!.fraction != null
+                                          ? ' ${(_dlProgress!.fraction! * 100).toStringAsFixed(0)}%'
+                                          : '';
+                                      final spd = _dlProgress!.bytesPerSecond > 0
+                                          ? ' · ${_formatSpeed(_dlProgress!.bytesPerSecond)}'
+                                          : '';
+                                      final eta = _formatEta(_dlProgress!.etaSeconds);
+                                      final etaStr = eta.isNotEmpty ? ' · $eta' : '';
+                                      return '下载中$pct  ${formatBytes(_dlProgress!.receivedBytes)}'
+                                          '${_dlProgress!.totalBytes > 0 ? " / ${formatBytes(_dlProgress!.totalBytes)}" : ""}'
+                                          '$spd$etaStr';
+                                    }(),
+                                },
+                                style: monoText(context, size: 11.5, color: t.ink2),
+                              ),
+                              if (_dlProgress!.routeLabel.isNotEmpty) ...[
+                                const SizedBox(height: 2),
+                                Text(
+                                  '${_dlProgress!.routeLabel} · ${_dlProgress!.threads} 线程并发',
+                                  style: TextStyle(fontSize: 11, color: t.muted),
+                                ),
+                              ],
+                            ],
+                          ),
                         ),
+                        const SizedBox(width: 8),
                         NpGhostButton(
                           label: '取消',
                           height: 28,

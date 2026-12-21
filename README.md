@@ -2,7 +2,7 @@
   <img src="assets/icon/netpulse_icon.png" width="84" height="84" alt="NetPulse Logo" />
 </p>
 
-<h1 align="center">NetPulse v2.9.1</h1>
+<h1 align="center">NetPulse v2.9.2</h1>
 
 <p align="center">
   跨平台现代网络诊断、开发与网工运维工具箱，基于 <strong>Flutter</strong> 构建（<strong>MIT 开源许可</strong>）。<br />
@@ -21,7 +21,7 @@
 | **macOS (Apple Silicon)** | `NetPulse-v*-macos-arm64.zip` | [下载最新版](https://github.com/cnxin/netpulse/releases/latest) | 已启用 **Hardened Runtime** 并移除 `get-task-allow`；因无付费 Apple Developer ID 证书故为 Ad-hoc 签名（无公证）。安全起见建议先用下方命令校验源码溯源，或直接从源码自行构建 |
 | **iOS (无签名)** | `NetPulse-v*-ios-unsigned.ipa` | [下载最新版](https://github.com/cnxin/netpulse/releases/latest) | 需使用个人 Apple ID 通过 Sideloadly / AltStore / SideStore / Xcode 签名安装 |
 
-> **二进制溯源校验（推荐）**：每个正式版资产均附带 `SHA256SUMS.txt` 与 GitHub 构建溯源证明，可通过 GitHub CLI 验证二进制确由本仓库公开源码在 GitHub Actions 编译：`gh attestation verify NetPulse-v2.9.1-macos-arm64.zip --repo cnxin/netpulse`。
+> **二进制溯源校验（推荐）**：每个正式版资产均附带 `SHA256SUMS.txt` 与 GitHub 构建溯源证明，可通过 GitHub CLI 验证二进制确由本仓库公开源码在 GitHub Actions 编译：`gh attestation verify NetPulse-v2.9.2-macos-arm64.zip --repo cnxin/netpulse`。
 >
 > 完整产品设计、四端平台权限矩阵与分批路线图见 [docs/design-plan.md](docs/design-plan.md)。Linux 服务器无界面打流伴侣脚本见 [tools/netpulse-bench.py](tools/netpulse-bench.py)（Python 3.8+）与 [tools/netpulse-bench.mjs](tools/netpulse-bench.mjs)（Node.js 18+）。
 
@@ -79,7 +79,12 @@
 
 > 完整更新日志与 Release 自动提取说明见 [CHANGELOG.md](CHANGELOG.md)；各历史版本安装包与 `SHA256SUMS.txt` 请前往 [Releases 页面](https://github.com/cnxin/netpulse/releases)。
 
-### v2.9.1 — 全协议终端粘贴防误回车修复（当前版本 ✅）
+### v2.9.2 — 更新 6 线程提速、全局 Apple 弹性按键动效与终端底栏修复（当前版本 ✅）
+- **全局按键交互与微动效升级**：参考 `uinotes.com` 与 Apple HIG 规范，新增统一 `NpInteractive` 交互原语，全端主/次按钮、筛选胶囊、工具卡片、侧栏导航与顶栏图标全面支持 **悬停着色微浮 + 弹性按压缩放**（遵循系统「减弱动态效果」）；升级 `NpSegmented` 为 **Apple 平滑滑动滑块**；终端快捷按钮点击填入命令行增加绿色 `✓ 已填入` 瞬时微闪回馈。
+- **内置更新下载提速**：更新器正式接入 Windows 注册表 / macOS `scutil` 真实系统代理；启用 **6 线程 HTTP `Range` 并发分片下载**（带单片重试与自动降级），合并后继续强制核验官方 `SHA256SUMS.txt` 与 SLSA 构建溯源；120 ms 节流刷新并实时显示下载速率、剩余时间与实际代理路径；设置页内置更新代理切换与可选 HTTPS 镜像前缀（仅加速安装包拉取）。
+- **终端底栏显示修复**：修复「命令行 & 快捷 | SFTP 文件」切换胶囊在 Windows 下被垂直压扁裁切的问题，并将底栏默认高度由 `162px` 优化至 `204px` 使快捷按钮完整显示。
+
+### v2.9.1 — 全协议终端粘贴防误回车修复
 - **单行自动去尾随回车**：从 Excel / 记事本 / 网页 / 终端复制带 `\r\n` 或 `\n` 的单行文本粘贴到终端时自动剥离末尾换行，停留在提示符等待人工核对回车；纯空白换行剪贴板直接拦截。
 - **多行粘贴防最后一行误执行 & 防双回车**：多行粘贴确认框默认勾选「去除末尾回车」，并将 `\r\n` 统一转为当前会话协议行尾（避免交换机把 Windows `CRLF` 当成双回车）。
 - **复制与系统剪贴板全路径净化**：清理终端选区复制的行尾空白与误扫换行；将 `Win+V` 与输入法剪贴板粘贴同样接入安全粘贴防线。

@@ -1,14 +1,18 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart' show kIsWeb, immutable, visibleForTesting;
 import 'package:flutter/services.dart';
 
+import '../models/batch2_models.dart';
 import '../utils/app_info.dart';
 import '../utils/platform_info.dart';
+import 'dns_service.dart';
+import 'system_info_service.dart';
 
 /// Strict HTTPS host allowlist for official GitHub Releases metadata and assets.
 const Set<String> kAllowedUpdateHosts = {
@@ -65,11 +69,19 @@ class UpdateDownloadProgress {
     required this.receivedBytes,
     required this.totalBytes,
     this.stage = 'downloading', // checksums | downloading | verifying | attestation
+    this.bytesPerSecond = 0,
+    this.etaSeconds,
+    this.threads = 1,
+    this.routeLabel = '',
   });
 
   final int receivedBytes;
   final int totalBytes;
   final String stage;
+  final double bytesPerSecond;
+  final int? etaSeconds;
+  final int threads;
+  final String routeLabel;
 
   double? get fraction => totalBytes > 0 ? (receivedBytes / totalBytes).clamp(0.0, 1.0) : null;
 }
@@ -155,6 +167,9 @@ class UpdateService {
   static const int _maxChecksumsBytes = 128 * 1024;
   static const int _maxAttestationBytes = 512 * 1024;
   static const int _maxAssetBytes = 250 * 1024 * 1024; // 250 MB safety cap
+  static const int defaultParallelThreads = 6;
+  static const int defaultMinParallelBytes = 2 * 1024 * 1024; // 2 MB threshold for Range parallelism
+  static const int _minChunkBytes = 512 * 1024; // avoid tiny chunks on medium files
 
   static final RegExp _safeAssetNameRe = RegExp(r'^NetPulse-v[0-9A-Za-z._-]+\.(?:apk|zip|ipa)$');
 
@@ -165,6 +180,98 @@ class UpdateService {
     if (uri.scheme.toLowerCase() != 'https') return false;
     final host = uri.host.toLowerCase();
     return kAllowedUpdateHosts.contains(host);
+  }
+
+  /// Validates an optional user-configured HTTPS mirror/accelerator prefix.
+  /// Empty string means official GitHub direct (default).
+  static bool isValidMirrorPrefix(String rawPrefix) {
+    final s = rawPrefix.trim();
+    if (s.isEmpty) return true;
+    if (RegExp(r'[\s\x00-\x1F\x7F]').hasMatch(s)) return false;
+    final probe = s.contains('{url}') ? s.replaceAll('{url}', 'https://github.com/test') : s;
+    final uri = Uri.tryParse(probe);
+    if (uri == null) return false;
+    if (uri.scheme.toLowerCase() != 'https') return false;
+    if (uri.host.trim().isEmpty) return false;
+    if (uri.userInfo.isNotEmpty) return false;
+    return true;
+  }
+
+  /// Builds the asset download URL when an optional HTTPS mirror prefix is configured.
+  /// Only used for the large binary asset (NEVER for SHA256SUMS.txt or SLSA attestation).
+  static String buildMirroredAssetUrl(String officialAssetUrl, String mirrorPrefix) {
+    if (!isAllowedOfficialUrl(officialAssetUrl)) {
+      throw StateError('拦截到非官方更新资产链接：$officialAssetUrl');
+    }
+    final prefix = mirrorPrefix.trim();
+    if (prefix.isEmpty) return officialAssetUrl;
+    if (!isValidMirrorPrefix(prefix)) {
+      throw StateError('自定义加速前缀无效（必须为 https:// 地址且不含凭据）');
+    }
+    if (prefix.contains('{url}')) {
+      return prefix.replaceAll('{url}', Uri.encodeComponent(officialAssetUrl));
+    }
+    final normalizedPrefix = prefix.endsWith('/') ? prefix : '$prefix/';
+    return '$normalizedPrefix$officialAssetUrl';
+  }
+
+  /// Resolves the effective HTTP proxy directive by reading OS system proxy settings
+  /// (Windows Registry `Internet Settings`, macOS `scutil --proxy`, Linux env vars)
+  /// instead of relying solely on `HttpClient.findProxyFromEnvironment`.
+  static Future<({String proxyDirective, String routeLabel})> resolveEffectiveProxy({
+    String proxyMode = 'system',
+    String proxyHost = '127.0.0.1',
+    int proxyPort = 7890,
+    Future<SystemProxyInfo> Function()? systemProxyReader,
+    Map<String, String>? envOverride,
+  }) async {
+    if (proxyMode == 'direct') {
+      return (proxyDirective: 'DIRECT', routeLabel: '直连');
+    }
+    if (proxyMode == 'http' || proxyMode == 'socks5') {
+      final h = proxyHost.trim();
+      if (h.isNotEmpty && proxyPort >= 1 && proxyPort <= 65535) {
+        final fmtHost = h.contains(':') && !h.startsWith('[') ? '[$h]' : h;
+        return (
+          proxyDirective: 'PROXY $fmtHost:$proxyPort',
+          routeLabel: '代理 $fmtHost:$proxyPort',
+        );
+      }
+      return (proxyDirective: 'DIRECT', routeLabel: '直连');
+    }
+
+    // `system` mode: query real OS proxy settings first (Windows Registry / macOS scutil).
+    try {
+      final info = await (systemProxyReader ?? SystemInfoService.readSystemProxy)();
+      final parsed = DnsService.parseSystemProxy(info);
+      if (parsed != null && parsed.mode == 'http') {
+        final fmtHost = parsed.host.contains(':') && !parsed.host.startsWith('[')
+            ? '[${parsed.host}]'
+            : parsed.host;
+        return (
+          proxyDirective: 'PROXY $fmtHost:${parsed.port}',
+          routeLabel: '系统代理 $fmtHost:${parsed.port}',
+        );
+      }
+    } catch (_) {}
+
+    // Fallback to standard HTTP(S)_PROXY environment variables.
+    final env = envOverride ?? Platform.environment;
+    final rawEnv = env['HTTPS_PROXY'] ?? env['https_proxy'] ?? env['HTTP_PROXY'] ?? env['http_proxy'];
+    if (rawEnv != null && rawEnv.trim().isNotEmpty) {
+      final parsed = DnsService.parseProxyAddress(rawEnv, defaultMode: 'http');
+      if (parsed != null && parsed.mode == 'http') {
+        final fmtHost = parsed.host.contains(':') && !parsed.host.startsWith('[')
+            ? '[${parsed.host}]'
+            : parsed.host;
+        return (
+          proxyDirective: 'PROXY $fmtHost:${parsed.port}',
+          routeLabel: '环境代理 $fmtHost:${parsed.port}',
+        );
+      }
+    }
+
+    return (proxyDirective: 'DIRECT', routeLabel: '直连');
   }
 
   /// Compares two semantic versions (`v2.8.0+14`, `2.9.0`, etc.).
@@ -303,38 +410,48 @@ class UpdateService {
     );
   }
 
-  static HttpClient _buildHttpClient({
+  static Future<({HttpClient client, String routeLabel})> _createConfiguredHttpClient({
     String proxyMode = 'system',
     String proxyHost = '127.0.0.1',
     int proxyPort = 7890,
-  }) {
+    bool autoUncompress = true,
+  }) async {
+    final resolved = await resolveEffectiveProxy(
+      proxyMode: proxyMode,
+      proxyHost: proxyHost,
+      proxyPort: proxyPort,
+    );
     final client = HttpClient()
       ..connectionTimeout = const Duration(seconds: 15)
+      ..idleTimeout = const Duration(seconds: 20)
+      ..maxConnectionsPerHost = 8
+      ..autoUncompress = autoUncompress
       ..userAgent = kAppUserAgent;
-    if (proxyMode == 'direct') {
-      client.findProxy = (_) => 'DIRECT';
-    } else if (proxyMode == 'http' && proxyHost.trim().isNotEmpty && proxyPort > 0) {
-      final h = proxyHost.trim();
-      client.findProxy = (_) => 'PROXY $h:$proxyPort';
-    } else {
-      client.findProxy = HttpClient.findProxyFromEnvironment;
-    }
-    return client;
+    client.findProxy = (_) => resolved.proxyDirective;
+    return (client: client, routeLabel: resolved.routeLabel);
   }
 
-  /// Performs a manual-redirect HTTPS GET while re-checking [isAllowedOfficialUrl] on every hop.
-  static Future<HttpClientResponse> _getAllowlisted(
+  /// Performs a manual-redirect HTTPS GET while re-checking URL policy on every hop.
+  static Future<({HttpClientResponse response, String finalUrl})> _getManualRedirects(
     HttpClient client,
     String initialUrl, {
     Map<String, String> headers = const {},
-    int maxRedirects = 5,
+    int maxRedirects = 6,
+    bool requireOfficialHost = true,
+    bool requireHttps = true,
   }) async {
     var currentUrl = initialUrl;
     for (var hop = 0; hop <= maxRedirects; hop++) {
-      if (!isAllowedOfficialUrl(currentUrl)) {
+      final uri = Uri.tryParse(currentUrl);
+      if (uri == null) {
+        throw StateError('无效的更新下载链接：$currentUrl');
+      }
+      if (requireHttps && uri.scheme.toLowerCase() != 'https') {
+        throw StateError('拦截到非 HTTPS 更新链接：$currentUrl');
+      }
+      if (requireOfficialHost && !isAllowedOfficialUrl(currentUrl)) {
         throw StateError('拦截到非官方更新域名：$currentUrl');
       }
-      final uri = Uri.parse(currentUrl);
       final req = await client.getUrl(uri);
       req.followRedirects = false;
       headers.forEach((k, v) => req.headers.set(k, v));
@@ -352,9 +469,329 @@ class UpdateService {
         currentUrl = uri.resolve(loc.trim()).toString();
         continue;
       }
-      return res;
+      return (response: res, finalUrl: currentUrl);
     }
     throw StateError('更新下载重定向次数过多');
+  }
+
+  /// Performs a manual-redirect HTTPS GET while re-checking [isAllowedOfficialUrl] on every hop.
+  static Future<HttpClientResponse> _getAllowlisted(
+    HttpClient client,
+    String initialUrl, {
+    Map<String, String> headers = const {},
+    int maxRedirects = 5,
+  }) async {
+    final res = await _getManualRedirects(
+      client,
+      initialUrl,
+      headers: headers,
+      maxRedirects: maxRedirects,
+      requireOfficialHost: true,
+      requireHttps: true,
+    );
+    return res.response;
+  }
+
+  /// Parses total byte size from an HTTP `Content-Range: bytes 0-0/12345` header.
+  static int? parseContentRangeTotal(String? header) {
+    if (header == null) return null;
+    final m = RegExp(r'bytes\s+\d+-\d+/(\d+)', caseSensitive: false).firstMatch(header.trim());
+    if (m == null) return null;
+    return int.tryParse(m.group(1)!);
+  }
+
+  /// Downloads a binary asset to [targetFile] using multi-connection HTTP Range parallelism
+  /// (when supported by the server and size >= [minParallelBytes]), falling back seamlessly
+  /// to single-stream download, and returns `(sha256Hex, totalBytes, usedThreads)`.
+  @visibleForTesting
+  static Future<({String sha256Hex, int totalBytes, int usedThreads})> downloadBinaryToFile({
+    required HttpClient client,
+    required String url,
+    required File targetFile,
+    int expectedSizeHint = 0,
+    bool requireOfficialHost = true,
+    bool requireHttps = true,
+    int maxThreads = defaultParallelThreads,
+    int minParallelBytes = defaultMinParallelBytes,
+    int minChunkBytes = _minChunkBytes,
+    String routeLabel = '',
+    void Function(UpdateDownloadProgress progress)? onProgress,
+    UpdateCancelToken? cancelToken,
+  }) async {
+    final sw = Stopwatch()..start();
+    final speedSamples = <(int ms, int bytes)>[];
+    var lastEmitMs = -1000;
+
+    void emitThrottled({
+      required int received,
+      required int total,
+      required int threads,
+      bool force = false,
+      String stage = 'downloading',
+    }) {
+      final nowMs = sw.elapsedMilliseconds;
+      if (!force && nowMs - lastEmitMs < 120) return;
+      lastEmitMs = nowMs;
+      speedSamples.add((nowMs, received));
+      while (speedSamples.length > 2 && nowMs - speedSamples.first.$1 > 1500) {
+        speedSamples.removeAt(0);
+      }
+      double bps = 0;
+      if (speedSamples.length >= 2) {
+        final dtMs = speedSamples.last.$1 - speedSamples.first.$1;
+        final db = speedSamples.last.$2 - speedSamples.first.$2;
+        if (dtMs > 0 && db > 0) {
+          bps = db * 1000.0 / dtMs;
+        }
+      } else if (nowMs > 0 && received > 0) {
+        bps = received * 1000.0 / nowMs;
+      }
+      int? eta;
+      if (bps > 100 && total > received) {
+        eta = ((total - received) / bps).ceil();
+      }
+      onProgress?.call(UpdateDownloadProgress(
+        receivedBytes: received,
+        totalBytes: total,
+        stage: stage,
+        bytesPerSecond: bps,
+        etaSeconds: eta,
+        threads: threads,
+        routeLabel: routeLabel,
+      ));
+    }
+
+    // Probe Range support & resolve final signed CDN URL in a single round-trip.
+    // Using GET with `Range: bytes=0-0` avoids HEAD 403 errors on signed S3/Azure/GitHub URLs.
+    final probe = await _getManualRedirects(
+      client,
+      url,
+      headers: const {'Range': 'bytes=0-0'},
+      requireOfficialHost: requireOfficialHost,
+      requireHttps: requireHttps,
+    ).timeout(const Duration(seconds: 30));
+    final probeRes = probe.response;
+    final finalUrl = probe.finalUrl;
+
+    // Case A: Server returned 206 Partial Content -> check if large enough for parallel Range download.
+    if (probeRes.statusCode == 206) {
+      final total = parseContentRangeTotal(probeRes.headers.value(HttpHeaders.contentRangeHeader)) ??
+          expectedSizeHint;
+      await probeRes.drain<void>();
+
+      if (total > _maxAssetBytes) {
+        throw StateError('安装包响应体积超过安全上限（250 MB）');
+      }
+
+      if (total >= minParallelBytes && maxThreads > 1) {
+        final effectiveChunkMin = math.max(1024, minChunkBytes);
+        final threads = math.min(maxThreads, math.max(2, (total / effectiveChunkMin).ceil()));
+        final baseChunk = total ~/ threads;
+        final partFiles = <File>[];
+        final partReceived = List<int>.filled(threads, 0);
+
+        int sumReceived() {
+          var s = 0;
+          for (final v in partReceived) {
+            s += v;
+          }
+          return s;
+        }
+
+        Future<void> downloadRangePart(int idx, int start, int end, File partFile) async {
+          final expectedLen = end - start + 1;
+          Object? lastErr;
+          for (var attempt = 0; attempt < 3; attempt++) {
+            if (cancelToken?.isCancelled ?? false) {
+              throw StateError('已取消下载');
+            }
+            partReceived[idx] = 0;
+            IOSink? sink;
+            try {
+              if (await partFile.exists()) await partFile.delete();
+              final partResPair = await _getManualRedirects(
+                client,
+                finalUrl,
+                headers: {'Range': 'bytes=$start-$end'},
+                requireOfficialHost: requireOfficialHost,
+                requireHttps: requireHttps,
+              ).timeout(const Duration(seconds: 30));
+              final partRes = partResPair.response;
+              if (partRes.statusCode != 206) {
+                await partRes.drain<void>();
+                throw HttpException('分片 #$idx 未返回 206（HTTP ${partRes.statusCode}）');
+              }
+              sink = partFile.openWrite();
+              var got = 0;
+              await for (final chunk in partRes) {
+                if (cancelToken?.isCancelled ?? false) {
+                  throw StateError('已取消下载');
+                }
+                got += chunk.length;
+                if (got > expectedLen) {
+                  throw StateError('分片 #$idx 返回字节数越界');
+                }
+                sink.add(chunk);
+                partReceived[idx] = got;
+                emitThrottled(received: sumReceived(), total: total, threads: threads);
+              }
+              await sink.flush();
+              await sink.close();
+              sink = null;
+              if (got != expectedLen) {
+                throw HttpException('分片 #$idx 不完整（$got / $expectedLen B）');
+              }
+              return;
+            } catch (e) {
+              try {
+                await sink?.close();
+              } catch (_) {}
+              lastErr = e;
+              if (cancelToken?.isCancelled ?? false) rethrow;
+              if (attempt < 2) {
+                await Future<void>.delayed(Duration(milliseconds: 400 * (attempt + 1)));
+              }
+            }
+          }
+          throw lastErr ?? StateError('分片 #$idx 下载失败');
+        }
+
+        try {
+          final tasks = <Future<void>>[];
+          for (var i = 0; i < threads; i++) {
+            final start = i * baseChunk;
+            final end = (i == threads - 1) ? total - 1 : (start + baseChunk - 1);
+            final pf = File('${targetFile.path}.part$i');
+            partFiles.add(pf);
+            tasks.add(downloadRangePart(i, start, end, pf));
+          }
+          emitThrottled(received: 0, total: total, threads: threads, force: true);
+          await Future.wait(tasks, eagerError: true);
+          emitThrottled(received: total, total: total, threads: threads, force: true);
+
+          // Sequentially assemble parts into targetFile while streaming into SHA-256 (low memory).
+          emitThrottled(received: total, total: total, threads: threads, force: true, stage: 'verifying');
+          Digest? digest;
+          final digestSink = _SingleDigestSink((d) => digest = d);
+          final hashInput = sha256.startChunkedConversion(digestSink);
+          final outSink = targetFile.openWrite();
+          var written = 0;
+          try {
+            for (final pf in partFiles) {
+              await for (final chunk in pf.openRead()) {
+                outSink.add(chunk);
+                hashInput.add(chunk);
+                written += chunk.length;
+              }
+            }
+            await outSink.flush();
+            await outSink.close();
+            hashInput.close();
+          } catch (_) {
+            await outSink.close();
+            rethrow;
+          }
+          if (written != total) {
+            throw StateError('合并后安装包体积异常（$written / $total B）');
+          }
+          return (
+            sha256Hex: digest?.toString().toLowerCase() ?? '',
+            totalBytes: written,
+            usedThreads: threads,
+          );
+        } finally {
+          for (final pf in partFiles) {
+            try {
+              if (await pf.exists()) await pf.delete();
+            } catch (_) {}
+          }
+        }
+      }
+
+      // Small file (< minParallelBytes): fetch cleanly in 1 stream from finalUrl.
+      final singlePair = await _getManualRedirects(
+        client,
+        finalUrl,
+        requireOfficialHost: requireOfficialHost,
+        requireHttps: requireHttps,
+      ).timeout(const Duration(seconds: 30));
+      final singleRes = singlePair.response;
+      if (singleRes.statusCode != 200) {
+        await singleRes.drain<void>();
+        throw HttpException('下载安装包失败（HTTP ${singleRes.statusCode}）');
+      }
+      return _streamResponseToFile(
+        res: singleRes,
+        targetFile: targetFile,
+        expectedTotal: singleRes.contentLength > 0 ? singleRes.contentLength : total,
+        emit: ({required received, required total, force = false}) =>
+            emitThrottled(received: received, total: total, threads: 1, force: force),
+        cancelToken: cancelToken,
+      );
+    }
+
+    // Case B: Server ignored Range and returned 200 OK -> stream this exact response (zero wasted bytes!).
+    if (probeRes.statusCode == 200) {
+      final total = probeRes.contentLength > 0 ? probeRes.contentLength : expectedSizeHint;
+      if (total > _maxAssetBytes) {
+        await probeRes.drain<void>();
+        throw StateError('安装包响应体积超过安全上限（250 MB）');
+      }
+      return _streamResponseToFile(
+        res: probeRes,
+        targetFile: targetFile,
+        expectedTotal: total,
+        emit: ({required received, required total, force = false}) =>
+            emitThrottled(received: received, total: total, threads: 1, force: force),
+        cancelToken: cancelToken,
+      );
+    }
+
+    await probeRes.drain<void>();
+    throw HttpException('下载安装包失败（HTTP ${probeRes.statusCode}）');
+  }
+
+  static Future<({String sha256Hex, int totalBytes, int usedThreads})> _streamResponseToFile({
+    required HttpClientResponse res,
+    required File targetFile,
+    required int expectedTotal,
+    required void Function({required int received, required int total, bool force}) emit,
+    UpdateCancelToken? cancelToken,
+  }) async {
+    Digest? digest;
+    final digestSink = _SingleDigestSink((d) => digest = d);
+    final hashInput = sha256.startChunkedConversion(digestSink);
+    final sink = targetFile.openWrite();
+    var received = 0;
+
+    try {
+      emit(received: 0, total: expectedTotal, force: true);
+      await for (final chunk in res) {
+        if (cancelToken?.isCancelled ?? false) {
+          throw StateError('已取消下载');
+        }
+        received += chunk.length;
+        if (received > _maxAssetBytes) {
+          throw StateError('下载体积超过 250 MB 上限，已中止');
+        }
+        sink.add(chunk);
+        hashInput.add(chunk);
+        emit(received: received, total: expectedTotal);
+      }
+      await sink.flush();
+      await sink.close();
+      hashInput.close();
+      emit(received: received, total: expectedTotal > 0 ? expectedTotal : received, force: true);
+      return (
+        sha256Hex: digest?.toString().toLowerCase() ?? '',
+        totalBytes: received,
+        usedThreads: 1,
+      );
+    } catch (_) {
+      await sink.close();
+      if (await targetFile.exists()) await targetFile.delete();
+      rethrow;
+    }
   }
 
   /// Checks GitHub Releases for the latest stable version.
@@ -371,11 +808,12 @@ class UpdateService {
         error: '网页版刷新页面即可获取最新版本',
       );
     }
-    final client = _buildHttpClient(
+    final built = await _createConfiguredHttpClient(
       proxyMode: proxyMode,
       proxyHost: proxyHost,
       proxyPort: proxyPort,
     );
+    final client = built.client;
     try {
       final res = await _getAllowlisted(
         client,
@@ -436,6 +874,7 @@ class UpdateService {
     String proxyMode = 'system',
     String proxyHost = '127.0.0.1',
     int proxyPort = 7890,
+    String mirrorPrefix = '',
     void Function(UpdateDownloadProgress progress)? onProgress,
     UpdateCancelToken? cancelToken,
   }) async {
@@ -454,18 +893,31 @@ class UpdateService {
       return (package: null, error: '安装包体积超过安全上限（250 MB）');
     }
 
-    final client = _buildHttpClient(
+    final cleanMirror = mirrorPrefix.trim();
+    if (!isValidMirrorPrefix(cleanMirror)) {
+      return (package: null, error: '自定义下载加速前缀无效（必须为 https:// 地址且不含凭据）');
+    }
+    final usingMirror = cleanMirror.isNotEmpty;
+    final assetDownloadUrl = usingMirror
+        ? buildMirroredAssetUrl(asset.downloadUrl, cleanMirror)
+        : asset.downloadUrl;
+
+    final built = await _createConfiguredHttpClient(
       proxyMode: proxyMode,
       proxyHost: proxyHost,
       proxyPort: proxyPort,
+      autoUncompress: false,
     );
+    final client = built.client;
+    final routeLabel = usingMirror ? '加速镜像 · ${built.routeLabel}' : built.routeLabel;
     File? targetFile;
     try {
-      // 1. Download SHA256SUMS.txt first
-      onProgress?.call(const UpdateDownloadProgress(
+      // 1. Download official SHA256SUMS.txt directly from official GitHub (NEVER mirrored).
+      onProgress?.call(UpdateDownloadProgress(
         receivedBytes: 0,
         totalBytes: 0,
         stage: 'checksums',
+        routeLabel: built.routeLabel,
       ));
       final sumRes = await _getAllowlisted(client, checksumsAsset.downloadUrl)
           .timeout(const Duration(seconds: 20));
@@ -488,67 +940,35 @@ class UpdateService {
         return (package: null, error: 'SHA256SUMS.txt 中未包含 ${asset.name} 的校验值，已拒绝下载');
       }
 
-      // 2. Stream asset to safe directory while computing incremental SHA-256
+      // 2. Download asset using up to 6 parallel HTTP Range streams (auto-fallback to single stream).
       final cacheDir = await resolveUpdateCacheDir();
       targetFile = File('${cacheDir.path}${Platform.pathSeparator}${asset.name}');
       if (await targetFile.exists()) {
         await targetFile.delete();
       }
 
-      final res = await _getAllowlisted(client, asset.downloadUrl)
-          .timeout(const Duration(seconds: 30));
-      if (res.statusCode != 200) {
-        return (package: null, error: '下载安装包失败（HTTP ${res.statusCode}）');
-      }
-      final total = res.contentLength > 0 ? res.contentLength : asset.sizeBytes;
-      if (total > _maxAssetBytes) {
-        await res.drain<void>();
-        return (package: null, error: '安装包响应体积超过安全上限（250 MB）');
-      }
+      final dl = await downloadBinaryToFile(
+        client: client,
+        url: assetDownloadUrl,
+        targetFile: targetFile,
+        expectedSizeHint: asset.sizeBytes,
+        requireOfficialHost: !usingMirror,
+        requireHttps: true,
+        routeLabel: routeLabel,
+        onProgress: onProgress,
+        cancelToken: cancelToken,
+      );
+      final received = dl.totalBytes;
+      final actualSha = dl.sha256Hex;
 
-      Digest? digest;
-      final digestSink = _SingleDigestSink((d) => digest = d);
-      final hashInput = sha256.startChunkedConversion(digestSink);
-      final sink = targetFile.openWrite();
-      var received = 0;
-
-      try {
-        await for (final chunk in res) {
-          if (cancelToken?.isCancelled ?? false) {
-            await sink.close();
-            if (await targetFile.exists()) await targetFile.delete();
-            return (package: null, error: '已取消下载');
-          }
-          received += chunk.length;
-          if (received > _maxAssetBytes) {
-            await sink.close();
-            if (await targetFile.exists()) await targetFile.delete();
-            return (package: null, error: '下载体积超过 250 MB 上限，已中止');
-          }
-          sink.add(chunk);
-          hashInput.add(chunk);
-          onProgress?.call(UpdateDownloadProgress(
-            receivedBytes: received,
-            totalBytes: total,
-            stage: 'downloading',
-          ));
-        }
-        await sink.flush();
-        await sink.close();
-        hashInput.close();
-      } catch (e) {
-        await sink.close();
-        if (await targetFile.exists()) await targetFile.delete();
-        rethrow;
-      }
-
-      // 3. Enforce strict SHA-256 integrity match
+      // 3. Enforce strict SHA-256 integrity match against official SHA256SUMS.txt
       onProgress?.call(UpdateDownloadProgress(
         receivedBytes: received,
-        totalBytes: total,
+        totalBytes: received,
         stage: 'verifying',
+        threads: dl.usedThreads,
+        routeLabel: routeLabel,
       ));
-      final actualSha = digest?.toString().toLowerCase() ?? '';
       if (actualSha != expectedSha) {
         if (await targetFile.exists()) await targetFile.delete();
         return (
@@ -567,12 +987,13 @@ class UpdateService {
       }
 
       // 5. Verify official GitHub SLSA Build Provenance Attestation (v2.8.1 P2-6).
-      // Hybrid policy: forged/mismatched provenance is HARD-BLOCKED and file deleted;
-      // network/rate-limit unavailability falls back to amber warning + user confirmation.
+      // Always fetched from official api.github.com (never mirrored).
       onProgress?.call(UpdateDownloadProgress(
         receivedBytes: received,
-        totalBytes: total,
+        totalBytes: received,
         stage: 'attestation',
+        threads: dl.usedThreads,
+        routeLabel: built.routeLabel,
       ));
       final attestation = await fetchAndVerifyAttestation(
         sha256Hex: actualSha,
@@ -601,7 +1022,8 @@ class UpdateService {
           await targetFile.delete();
         } catch (_) {}
       }
-      return (package: null, error: '下载或校验失败：$e');
+      final msg = '$e'.replaceFirst(RegExp(r'^(StateError|HttpException):\s*'), '');
+      return (package: null, error: msg == '已取消下载' ? '已取消下载' : '下载或校验失败：$msg');
     } finally {
       client.close(force: true);
     }
@@ -795,7 +1217,12 @@ class UpdateService {
   }) async {
     final ownClient = client == null;
     final httpClient = client ??
-        _buildHttpClient(proxyMode: proxyMode, proxyHost: proxyHost, proxyPort: proxyPort);
+        (await _createConfiguredHttpClient(
+          proxyMode: proxyMode,
+          proxyHost: proxyHost,
+          proxyPort: proxyPort,
+        ))
+            .client;
     try {
       final url = '$attestationsApiPrefix${sha256Hex.trim().toLowerCase()}';
       final res = await _getAllowlisted(

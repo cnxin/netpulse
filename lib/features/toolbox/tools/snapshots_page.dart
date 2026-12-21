@@ -282,7 +282,7 @@ class _SnapshotsPageState extends State<SnapshotsPage> {
                       NpGhostButton(
                         label: '从本地文件导入 (≤512KB)',
                         icon: Icons.upload_file_outlined,
-                        height: 40,
+                        height: 38,
                         onPressed: () async {
                           try {
                             final f = await openFile();
@@ -662,7 +662,7 @@ class _SnapshotsPageState extends State<SnapshotsPage> {
                       if (_selectedIds.isNotEmpty)
                         NpGhostButton(
                           label: '清空选择',
-                          height: 32,
+                          height: 34,
                           onPressed: () => setState(() => _selectedIds.clear()),
                         ),
                     ],

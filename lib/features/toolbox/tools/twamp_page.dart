@@ -171,6 +171,7 @@ class _TwampPageState extends State<TwampPage> {
                       NpCtaButton(
                         label: _reflector == null ? '启动反射端' : '停止反射端',
                         icon: _reflector == null ? Icons.play_arrow_rounded : Icons.stop_rounded,
+                        height: 36,
                         onPressed: _toggleReflector,
                       ),
                       if (_reflector != null)
@@ -241,6 +242,7 @@ class _TwampPageState extends State<TwampPage> {
                       NpCtaButton(
                         label: _running ? '停止' : '开始探测',
                         icon: _running ? Icons.stop_rounded : Icons.play_arrow_rounded,
+                        height: 36,
                         onPressed: _running ? _stop : _start,
                       ),
                     ],

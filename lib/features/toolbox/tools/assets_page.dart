@@ -600,7 +600,7 @@ class _AssetsPageState extends State<AssetsPage> {
                           _searchCtrl.text.isNotEmpty)
                         NpGhostButton(
                           label: '重置筛选',
-                          height: 32,
+                          height: 34,
                           onPressed: () => setState(() {
                             _groupFilter = '全部';
                             _vendorFilter = 'all';
@@ -632,6 +632,8 @@ class _AssetsPageState extends State<AssetsPage> {
                       NpGhostButton(
                         label: '同步会话/WOL',
                         icon: Icons.sync_rounded,
+                        height: 40,
+                        pill: true,
                         onPressed: () => unawaited(_importFromExisting(ctrl)),
                       ),
                       NpCtaButton(

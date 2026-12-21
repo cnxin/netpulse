@@ -279,6 +279,7 @@ class _SnmpPageState extends State<SnmpPage> {
                         NpCtaButton(
                           label: '立即采集',
                           icon: Icons.radar_rounded,
+                          height: 36,
                           loading: _polling,
                           onPressed: _polling ? null : _pollOnce,
                         ),
@@ -559,7 +560,7 @@ class _SnmpPageState extends State<SnmpPage> {
                   if (_oidResults.isNotEmpty)
                     NpGhostButton(
                       label: '复制 TSV',
-                      height: 32,
+                      height: 36,
                       onPressed: () => copyWithToast(context, SnmpService.exportVarBindsTsv(_oidResults), label: '已复制 OID 结果'),
                     ),
                 ],

@@ -630,7 +630,7 @@ class _SocketDebugPageState extends State<SocketDebugPage> {
                     NpGhostButton(
                       label: '存为模板',
                       icon: Icons.bookmark_add_outlined,
-                      height: 32,
+                      height: 36,
                       onPressed: () => unawaited(_saveCurrentAsTemplate()),
                     ),
                   ],

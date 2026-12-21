@@ -95,6 +95,7 @@ class _HttpDiagPageState extends State<HttpDiagPage> {
                     children: [
                       NpDropdown<String>(
                         value: _method,
+                        height: 40,
                         items: const [('GET', 'GET'), ('HEAD', 'HEAD')],
                         onChanged: (v) => setState(() => _method = v),
                         mono: true,

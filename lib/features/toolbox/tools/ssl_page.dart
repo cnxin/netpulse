@@ -377,13 +377,13 @@ class _SslPageState extends State<SslPage> {
                     children: [
                       NpDropdown<int>(
                         value: _batchConcurrency,
-                        height: 34,
+                        height: 36,
                         items: const [(4, '4 并发'), (6, '6 并发'), (10, '10 并发')],
                         onChanged: (v) => setState(() => _batchConcurrency = v),
                       ),
                       NpGhostButton(
                         label: '仅保存清单',
-                        height: 34,
+                        height: 36,
                         onPressed: () async {
                           await SslService.saveBatchWatchlist(_batchCtrl.text);
                           if (context.mounted) showNotice(context, '已保存 SSL 巡检清单');
@@ -394,6 +394,7 @@ class _SslPageState extends State<SslPage> {
                   NpCtaButton(
                     label: _batchRunning ? '停止巡检' : '开始批量巡检',
                     icon: _batchRunning ? Icons.stop_rounded : Icons.playlist_play_rounded,
+                    height: 36,
                     onPressed: _batchRunning ? _stopBatch : () => _startBatch(ctrl),
                   ),
                 ],

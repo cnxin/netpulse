@@ -360,8 +360,9 @@ class NpCtaButton extends StatelessWidget {
     final t = NetPulseTokens.of(context);
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final enabled = !loading && onPressed != null;
+    final compact = height <= 34;
     final labelStyle = (Theme.of(context).textTheme.labelLarge ?? const TextStyle()).copyWith(
-      fontSize: 13,
+      fontSize: compact ? 12 : 13,
       fontWeight: FontWeight.w600,
     );
     final hoverBg = Color.lerp(t.ctaBg, Colors.white, isDark ? 0.22 : 0.12)!;
@@ -413,7 +414,7 @@ class NpCtaButton extends StatelessWidget {
                 }
                 return BorderSide.none;
               }),
-              padding: const WidgetStatePropertyAll(EdgeInsets.symmetric(horizontal: 18)),
+              padding: WidgetStatePropertyAll(EdgeInsets.symmetric(horizontal: compact ? 14 : 18)),
               elevation: const WidgetStatePropertyAll(0),
               textStyle: WidgetStatePropertyAll(labelStyle),
             ),
@@ -422,17 +423,17 @@ class NpCtaButton extends StatelessWidget {
               children: [
                 if (loading) ...[
                   SizedBox(
-                    width: 14,
-                    height: 14,
+                    width: compact ? 13 : 14,
+                    height: compact ? 13 : 14,
                     child: CircularProgressIndicator(strokeWidth: 2, color: t.ctaFg),
                   ),
-                  const SizedBox(width: 8),
+                  const SizedBox(width: 7),
                 ] else if (icon != null) ...[
                   AnimatedScale(
                     scale: enabled && hovered && !pressed ? 1.07 : 1.0,
                     duration: const Duration(milliseconds: 150),
                     curve: NpInteractive.springCurve,
-                    child: Icon(icon, size: 16),
+                    child: Icon(icon, size: compact ? 15 : 16),
                   ),
                   const SizedBox(width: 6),
                 ],
@@ -468,9 +469,10 @@ class NpGhostButton extends StatelessWidget {
   Widget build(BuildContext context) {
     final t = NetPulseTokens.of(context);
     final enabled = onPressed != null;
+    final large = height >= 38;
     final labelStyle = (Theme.of(context).textTheme.labelLarge ?? const TextStyle()).copyWith(
-      fontSize: 12,
-      fontWeight: active ? FontWeight.w600 : FontWeight.w500,
+      fontSize: large ? 13 : 12,
+      fontWeight: active ? FontWeight.w600 : (large ? FontWeight.w600 : FontWeight.w500),
     );
     final activeHoverBg = Color.lerp(t.accentSoft, t.accent, 0.12)!;
     final pressBg = active
@@ -509,15 +511,17 @@ class NpGhostButton extends StatelessWidget {
                     ? const StadiumBorder()
                     : RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
               ),
-              padding: const WidgetStatePropertyAll(EdgeInsets.symmetric(horizontal: 12)),
+              padding: WidgetStatePropertyAll(
+                EdgeInsets.symmetric(horizontal: pill ? (large ? 16 : 14) : (large ? 14 : 12)),
+              ),
               textStyle: WidgetStatePropertyAll(labelStyle),
             ),
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
                 if (icon != null) ...[
-                  Icon(icon, size: 15),
-                  const SizedBox(width: 5),
+                  Icon(icon, size: large ? 16 : 15),
+                  SizedBox(width: large ? 6 : 5),
                 ],
                 Text(label),
               ],

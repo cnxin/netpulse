@@ -2,7 +2,9 @@ import 'dart:async';
 
 import 'package:material_ui/material_ui.dart';
 
+import '../../../core/models/batch2_models.dart';
 import '../../../core/models/site_check_models.dart';
+import '../../../core/services/dns_service.dart';
 import '../../../core/services/site_check_service.dart';
 import '../../../core/state/app_controller.dart';
 import '../../../core/theme/app_tokens.dart';
@@ -10,17 +12,25 @@ import '../../../core/utils/formatters.dart';
 import '../../../core/widgets/np_components.dart';
 
 class SiteCheckPage extends StatefulWidget {
-  const SiteCheckPage({super.key});
+  const SiteCheckPage({
+    super.key,
+    this.systemProxyLoader,
+  });
+
+  final Future<SystemProxyInfo> Function()? systemProxyLoader;
 
   @override
   State<SiteCheckPage> createState() => _SiteCheckPageState();
 }
 
 class _SiteCheckPageState extends State<SiteCheckPage> {
-  String _proxyMode = 'direct'; // direct | http | socks5
+  String _proxyMode = 'system'; // system | direct | http | socks5
   final _proxyHostCtrl = TextEditingController(text: '127.0.0.1');
   final _proxyPortCtrl = TextEditingController(text: '7890');
   int _timeoutSec = 6;
+  bool _showModeGuide = false;
+  bool _detectingProxy = false;
+  DnsProxySpec? _detectedSysProxy;
 
   bool _running = false;
   bool _cancelled = false;
@@ -29,6 +39,29 @@ class _SiteCheckPageState extends State<SiteCheckPage> {
   final Set<String> _testingIds = {};
   final Map<String, SiteCheckResult> _results = {};
   StreamSubscription<SiteCheckResult>? _sub;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_refreshSystemProxy());
+  }
+
+  Future<void> _refreshSystemProxy() async {
+    if (_detectingProxy) return;
+    if (mounted) setState(() => _detectingProxy = true);
+    try {
+      final spec = await SiteCheckService.detectSystemProxy(
+        systemProxyLoader: widget.systemProxyLoader,
+      );
+      if (!mounted) return;
+      setState(() {
+        _detectedSysProxy = spec;
+        _detectingProxy = false;
+      });
+    } catch (_) {
+      if (mounted) setState(() => _detectingProxy = false);
+    }
+  }
 
   @override
   void dispose() {
@@ -46,7 +79,7 @@ class _SiteCheckPageState extends State<SiteCheckPage> {
       showNotice(context, '当前处于纯离线模式，请先关闭后再进行联网连通性测试');
       return false;
     }
-    if (_proxyMode != 'direct') {
+    if (_proxyMode == 'http' || _proxyMode == 'socks5') {
       final host = _proxyHostCtrl.text.trim();
       final port = int.tryParse(_proxyPortCtrl.text.trim());
       if (host.isEmpty || port == null || port < 1 || port > 65535) {
@@ -78,6 +111,7 @@ class _SiteCheckPageState extends State<SiteCheckPage> {
       proxyPort: _proxyPort,
       timeout: Duration(seconds: _timeoutSec),
       isCancelled: () => _cancelled,
+      systemProxyLoader: widget.systemProxyLoader,
     ).listen(
       (res) {
         if (!mounted) return;
@@ -109,6 +143,7 @@ class _SiteCheckPageState extends State<SiteCheckPage> {
       proxyHost: _proxyHostCtrl.text,
       proxyPort: _proxyPort,
       timeout: Duration(seconds: _timeoutSec),
+      systemProxyLoader: widget.systemProxyLoader,
     );
     if (!mounted) return;
     setState(() {
@@ -290,14 +325,18 @@ class _SiteCheckPageState extends State<SiteCheckPage> {
                 crossAxisAlignment: WrapCrossAlignment.center,
                 children: [
                   NpGhostButton(
+                    key: const Key('site_check_add_btn'),
                     label: '添加站点',
                     icon: Icons.add_rounded,
                     pill: true,
+                    height: 40,
                     onPressed: () => _openEditor(ctrl),
                   ),
                   NpCtaButton(
+                    key: const Key('site_check_run_btn'),
                     label: _running ? '停止' : '全部测试',
                     icon: _running ? Icons.stop_rounded : Icons.play_arrow_rounded,
+                    height: 40,
                     onPressed: _running ? _stop : () => _runTargets(ctrl, targets),
                   ),
                 ],
@@ -320,13 +359,20 @@ class _SiteCheckPageState extends State<SiteCheckPage> {
                       SingleChildScrollView(
                         scrollDirection: Axis.horizontal,
                         child: NpSegmented<String>(
+                          key: const Key('site_check_proxy_mode'),
                           value: _proxyMode,
                           items: const [
-                            ('direct', '当前网络'),
+                            ('system', '系统代理'),
+                            ('direct', '直连 / TUN'),
                             ('http', 'HTTP 代理'),
                             ('socks5', 'SOCKS5 代理'),
                           ],
-                          onChanged: (v) => setState(() => _proxyMode = v),
+                          onChanged: (v) {
+                            setState(() => _proxyMode = v);
+                            if (v == 'system' || v == 'direct') {
+                              unawaited(_refreshSystemProxy());
+                            }
+                          },
                         ),
                       ),
                       Wrap(
@@ -349,7 +395,7 @@ class _SiteCheckPageState extends State<SiteCheckPage> {
                       ),
                     ],
                   ),
-                  if (_proxyMode != 'direct') ...[
+                  if (_proxyMode == 'http' || _proxyMode == 'socks5') ...[
                     const SizedBox(height: 14),
                     Row(
                       children: [
@@ -372,13 +418,141 @@ class _SiteCheckPageState extends State<SiteCheckPage> {
                         ),
                       ],
                     ),
-                    const SizedBox(height: 6),
-                    Text('常见本地端口参考：Clash 7890 · Surge 6152 · v2rayN 10809', style: TextStyle(fontSize: 12, color: t.muted)),
-                  ] else ...[
-                    const SizedBox(height: 10),
+                    const SizedBox(height: 8),
                     Text(
-                      '使用当前系统网络（TUN / 环境变量代理自动生效）；如需指定本地代理端口，请切换至 HTTP 或 SOCKS5。如实反馈 HTTP 状态与验证/地区限制，不做绕过。',
-                      style: TextStyle(fontSize: 12, color: t.muted, height: 1.4),
+                      _proxyMode == 'http'
+                          ? 'HTTP 代理：手动走指定 HTTP/HTTPS 代理端口（常见：Clash 7890/7897 · Surge 6152 · v2rayN 10809），不受系统代理开关影响。'
+                          : 'SOCKS5 代理：手动走指定 SOCKS5 端口（常见：Clash 7891 · v2rayN 10808），由代理端完成远端域名解析，可避开本机 DNS 污染。',
+                      style: TextStyle(fontSize: 12, color: t.muted, height: 1.45),
+                    ),
+                  ] else if (_proxyMode == 'system') ...[
+                    const SizedBox(height: 12),
+                    Wrap(
+                      spacing: 8,
+                      runSpacing: 6,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        if (_detectedSysProxy != null)
+                          NpPill(
+                            '已检测系统 ${_detectedSysProxy!.mode == 'socks5' ? 'SOCKS5' : 'HTTP'} 代理：${_detectedSysProxy!.host}:${_detectedSysProxy!.port}',
+                            tone: NpTone.ok,
+                            mono: true,
+                            dot: true,
+                          )
+                        else
+                          NpPill(
+                            _detectingProxy ? '正在读取系统代理…' : '未检测到系统代理（将走本机网卡 / TUN）',
+                            tone: NpTone.muted,
+                          ),
+                        InkWell(
+                          onTap: _detectingProxy ? null : () => unawaited(_refreshSystemProxy()),
+                          borderRadius: BorderRadius.circular(6),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                            child: Text(
+                              '重新探测',
+                              style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: t.accent),
+                            ),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    Text(
+                      '系统代理（推荐）：自动读取 Windows / macOS 系统代理设置，与浏览器上网路径一致；若未开系统代理则自动回退本机网卡或 VPN 的 TUN 虚拟网卡。',
+                      style: TextStyle(fontSize: 12, color: t.muted, height: 1.45),
+                    ),
+                  ] else ...[
+                    const SizedBox(height: 12),
+                    Text(
+                      '直连 / TUN：强制绕过系统代理，直接从本机物理网卡或 VPN 的 TUN 虚拟网卡发出请求；若 VPN 仅开启了「系统代理」而未启用 TUN，此模式下测海外站点会不通。',
+                      style: TextStyle(fontSize: 12, color: t.muted, height: 1.45),
+                    ),
+                    if (_detectedSysProxy != null) ...[
+                      const SizedBox(height: 10),
+                      NpBanner(
+                        key: const Key('site_check_direct_vpn_hint'),
+                        tone: NpTone.warn,
+                        message:
+                            '检测到本机已开启系统代理（${_detectedSysProxy!.host}:${_detectedSysProxy!.port}），当前「直连 / TUN」会绕过该代理；若想测试 VPN 代理链路请切换「系统代理」。',
+                        action: NpGhostButton(
+                          label: '切至系统代理',
+                          height: 30,
+                          onPressed: () => setState(() => _proxyMode = 'system'),
+                        ),
+                      ),
+                    ],
+                  ],
+                  const SizedBox(height: 8),
+                  Align(
+                    alignment: Alignment.centerLeft,
+                    child: InkWell(
+                      key: const Key('site_check_mode_guide_toggle'),
+                      onTap: () => setState(() => _showModeGuide = !_showModeGuide),
+                      borderRadius: BorderRadius.circular(6),
+                      child: Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 2, horizontal: 2),
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            Icon(Icons.help_outline_rounded, size: 14, color: t.accent),
+                            const SizedBox(width: 4),
+                            Text(
+                              _showModeGuide ? '收起四种网络模式区别' : '四种网络模式有什么区别？',
+                              style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: t.accent),
+                            ),
+                            Icon(
+                              _showModeGuide ? Icons.expand_less_rounded : Icons.expand_more_rounded,
+                              size: 16,
+                              color: t.accent,
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                  if (_showModeGuide) ...[
+                    const SizedBox(height: 8),
+                    Container(
+                      key: const Key('site_check_mode_guide_box'),
+                      padding: const EdgeInsets.all(12),
+                      decoration: BoxDecoration(
+                        color: t.surface2,
+                        borderRadius: BorderRadius.circular(10),
+                        border: Border.all(color: t.border),
+                      ),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          _ModeGuideRow(
+                            title: '系统代理',
+                            tag: 'VPN 日常首选',
+                            tone: NpTone.ok,
+                            desc: '自动跟随操作系统「系统代理」开关（如 Clash / v2rayN / Surge），与浏览器实际访问路径一致；未开系统代理时自动回退直连/TUN。',
+                          ),
+                          Divider(height: 14, color: t.border),
+                          _ModeGuideRow(
+                            title: '直连 / TUN',
+                            tag: '绕过系统代理',
+                            tone: NpTone.warn,
+                            desc: '强制跳过系统代理，仅走本机物理网卡或 VPN 的 TUN 虚拟网卡模式。用来排查裸网直连或验证 TUN 全局接管是否生效（仅开系统代理的 VPN 在此模式下无法代理流量）。',
+                          ),
+                          Divider(height: 14, color: t.border),
+                          _ModeGuideRow(
+                            title: 'HTTP 代理',
+                            tag: '指定本地端口',
+                            tone: NpTone.accent,
+                            desc: '手动经由指定 HTTP/HTTPS 代理端口转发（如 127.0.0.1:7890），无需开启系统代理即可单独测试某条代理出站。',
+                          ),
+                          Divider(height: 14, color: t.border),
+                          _ModeGuideRow(
+                            title: 'SOCKS5 代理',
+                            tag: '远端 DNS 解析',
+                            tone: NpTone.violet,
+                            desc: '手动经由 SOCKS5 协议端口转发（如 127.0.0.1:7891），域名直接交由代理远端解析，可排查本机 DNS 污染或劫持。',
+                          ),
+                        ],
+                      ),
                     ),
                   ],
                   if (_running && _totalCount > 0) ...[
@@ -670,6 +844,47 @@ class _SiteCard extends StatelessWidget {
           ),
         ],
       ),
+    );
+  }
+}
+
+class _ModeGuideRow extends StatelessWidget {
+  const _ModeGuideRow({
+    required this.title,
+    required this.tag,
+    required this.tone,
+    required this.desc,
+  });
+
+  final String title;
+  final String tag;
+  final NpTone tone;
+  final String desc;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = NetPulseTokens.of(context);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Wrap(
+          spacing: 6,
+          runSpacing: 4,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            Text(
+              title,
+              style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: t.ink),
+            ),
+            NpPill(tag, tone: tone, rounded: false),
+          ],
+        ),
+        const SizedBox(height: 3),
+        Text(
+          desc,
+          style: TextStyle(fontSize: 12, color: t.muted, height: 1.45),
+        ),
+      ],
     );
   }
 }

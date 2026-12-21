@@ -415,7 +415,7 @@ class DnsService {
     required String proxyMode,
     String proxyHost = '',
     int proxyPort = 7890,
-    @visibleForTesting Future<SystemProxyInfo> Function()? systemProxyLoader,
+    Future<SystemProxyInfo> Function()? systemProxyLoader,
   }) async {
     if (proxyMode == 'direct') return null;
     if (proxyMode == 'http' || proxyMode == 'socks5') {

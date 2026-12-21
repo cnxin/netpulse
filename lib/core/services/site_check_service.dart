@@ -2,8 +2,10 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
 
+import '../models/batch2_models.dart';
 import '../models/site_check_models.dart';
 import '../utils/text_encoding.dart';
+import 'dns_service.dart';
 import 'proxy_test_service.dart';
 
 /// Concurrent HTTP/HTTPS reachability checker for popular AI/web services
@@ -107,12 +109,26 @@ class SiteCheckService {
     return text.length > 60 ? '${text.substring(0, 60)}...' : text;
   }
 
+  /// Detects the active OS / environment system proxy (`http` or `socks5`),
+  /// or returns `null` when no system proxy is enabled.
+  static Future<DnsProxySpec?> detectSystemProxy({
+    Future<SystemProxyInfo> Function()? systemProxyLoader,
+  }) {
+    return DnsService.resolveActiveProxy(
+      proxyMode: 'system',
+      systemProxyLoader: systemProxyLoader,
+    );
+  }
+
   static Future<SiteCheckResult> checkOne(
     SiteCheckTarget target, {
-    String proxyMode = 'direct', // 'direct' | 'http' | 'socks5'
+    String proxyMode = 'system', // 'system' | 'direct' | 'http' | 'socks5'
     String proxyHost = '',
     int proxyPort = 7890,
     Duration timeout = const Duration(seconds: 6),
+    DnsProxySpec? preResolvedProxy,
+    bool hasPreResolvedProxy = false,
+    Future<SystemProxyInfo> Function()? systemProxyLoader,
   }) async {
     final now = DateTime.now();
     final uri = normalizeUrl(target.url);
@@ -125,9 +141,9 @@ class SiteCheckService {
       );
     }
 
-    final useProxy = proxyMode == 'http' || proxyMode == 'socks5';
+    final useManualProxy = proxyMode == 'http' || proxyMode == 'socks5';
     final cleanProxy = proxyHost.trim();
-    if (useProxy && (cleanProxy.isEmpty || proxyPort < 1 || proxyPort > 65535)) {
+    if (useManualProxy && (cleanProxy.isEmpty || proxyPort < 1 || proxyPort > 65535)) {
       return SiteCheckResult(
         targetId: target.id,
         verdict: SiteCheckVerdict.error,
@@ -136,11 +152,23 @@ class SiteCheckService {
       );
     }
 
+    DnsProxySpec? activeProxy;
+    if (proxyMode == 'http' || proxyMode == 'socks5') {
+      final disp = cleanProxy.contains(':') ? '[$cleanProxy]' : cleanProxy;
+      activeProxy = (mode: proxyMode, host: cleanProxy, port: proxyPort, label: '$disp:$proxyPort');
+    } else if (proxyMode == 'system') {
+      activeProxy = hasPreResolvedProxy
+          ? preResolvedProxy
+          : await detectSystemProxy(systemProxyLoader: systemProxyLoader);
+    } else {
+      activeProxy = null; // 'direct': intentionally bypass OS & env proxies
+    }
+
     try {
-      if (proxyMode == 'socks5') {
+      if (activeProxy != null && activeProxy.mode == 'socks5') {
         final res = await ProxyTestService.probeSocks5(
-          proxyHost: cleanProxy,
-          proxyPort: proxyPort,
+          proxyHost: activeProxy.host,
+          proxyPort: activeProxy.port,
           uri: uri,
           timeout: timeout,
           maxBytes: _maxSnippetBytes,
@@ -162,10 +190,12 @@ class SiteCheckService {
       }
 
       final client = HttpClient()..connectionTimeout = timeout;
-      if (proxyMode == 'http') {
-        client.findProxy = (_) => 'PROXY $cleanProxy:$proxyPort';
+      if (activeProxy != null && activeProxy.mode == 'http') {
+        final h = activeProxy.host;
+        final fmtHost = h.contains(':') && !h.startsWith('[') ? '[$h]' : h;
+        client.findProxy = (_) => 'PROXY $fmtHost:${activeProxy!.port}';
       } else {
-        client.findProxy = HttpClient.findProxyFromEnvironment;
+        client.findProxy = (_) => 'DIRECT';
       }
 
       try {
@@ -224,12 +254,13 @@ class SiteCheckService {
   /// Runs connectivity checks concurrently and emits each result as soon as it finishes.
   static Stream<SiteCheckResult> checkAll(
     List<SiteCheckTarget> targets, {
-    String proxyMode = 'direct',
+    String proxyMode = 'system',
     String proxyHost = '',
     int proxyPort = 7890,
     Duration timeout = const Duration(seconds: 6),
     int concurrency = 6,
     bool Function()? isCancelled,
+    Future<SystemProxyInfo> Function()? systemProxyLoader,
   }) {
     final controller = StreamController<SiteCheckResult>();
     if (targets.isEmpty) {
@@ -240,26 +271,37 @@ class SiteCheckService {
     var cursor = 0;
     final workerCount = math.min(concurrency.clamp(1, 12), targets.length);
 
-    Future<void> worker() async {
-      while (true) {
-        if (isCancelled?.call() == true || controller.isClosed) return;
-        final idx = cursor++;
-        if (idx >= targets.length) return;
-        final res = await checkOne(
-          targets[idx],
-          proxyMode: proxyMode,
-          proxyHost: proxyHost,
-          proxyPort: proxyPort,
-          timeout: timeout,
-        );
-        if (isCancelled?.call() == true || controller.isClosed) return;
-        controller.add(res);
+    () async {
+      DnsProxySpec? resolvedSysProxy;
+      var hasPreResolved = false;
+      if (proxyMode == 'system') {
+        resolvedSysProxy = await detectSystemProxy(systemProxyLoader: systemProxyLoader);
+        hasPreResolved = true;
       }
-    }
 
-    Future.wait(List.generate(workerCount, (_) => worker())).whenComplete(() {
+      Future<void> worker() async {
+        while (true) {
+          if (isCancelled?.call() == true || controller.isClosed) return;
+          final idx = cursor++;
+          if (idx >= targets.length) return;
+          final res = await checkOne(
+            targets[idx],
+            proxyMode: proxyMode,
+            proxyHost: proxyHost,
+            proxyPort: proxyPort,
+            timeout: timeout,
+            preResolvedProxy: resolvedSysProxy,
+            hasPreResolvedProxy: hasPreResolved,
+            systemProxyLoader: systemProxyLoader,
+          );
+          if (isCancelled?.call() == true || controller.isClosed) return;
+          controller.add(res);
+        }
+      }
+
+      await Future.wait(List.generate(workerCount, (_) => worker()));
       if (!controller.isClosed) controller.close();
-    });
+    }();
 
     return controller.stream;
   }

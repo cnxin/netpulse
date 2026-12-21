@@ -257,7 +257,7 @@ class _CodecRecipeViewState extends State<CodecRecipeView> {
             if (_steps.isNotEmpty)
               NpGhostButton(
                 label: '清空步骤',
-                height: 32,
+                height: 34,
                 onPressed: () {
                   _steps = [];
                   _recompute(force: true);

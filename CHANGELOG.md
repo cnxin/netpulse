@@ -2,6 +2,21 @@
 
 本文件记录 **NetPulse** 每个正式版本的变更内容；GitHub Actions 在检测到 `pubspec.yaml` 版本号升级（对应 `vX.Y.Z` 标签尚未存在）时，会自动提取此处对应 `## vX.Y.Z` 小节作为 GitHub Release 更新说明，并永久保留该版本的各平台安装包与校验文件。
 
+## v2.10.1 — 2026-12-21
+
+### 修复检查更新连接异常、全局统一按钮尺寸对齐与站点连通性系统代理升级
+- **彻底修复「无法连接 GitHub 检查更新：FormatException: Filter error, bad data」**：
+  - 根因定位：Dart `HttpClient` 开启 `autoUncompress = true` 时会自动解压响应流为明文 JSON，但响应头仍保留原始 `Content-Encoding: gzip`；`UpdateService.decodeHttpTextBytes` 此前仅凭响应头再次调用 `gzip.decoder`，导致对已解压的明文 JSON 二次解压报错。
+  - 修复方案：改为严格依据 RFC 1952 `0x1F 0x8B` gzip 魔数与 RFC 1950 zlib 头判断是否真正仍处于压缩态，兼容 `autoUncompress = true / false` 两种场景且保留防 gzip 炸弹上限校验。
+- **全局核查并统一全仓按钮与下拉框尺寸对齐**：
+  - 优化 `NpCtaButton` 与 `NpGhostButton` 高度档位自适应字号、图标与内边距比例（`height >= 38` 自动与主按钮视觉等重，`height <= 34` 紧凑对齐）。
+  - 全面排查并修复全仓 **14 个页面、19 处** 同排按钮/下拉框高度不一致问题（涵盖站点连通性测试、连通性诊断、定时掉线监控、资产台账、打流中心、网段矩阵、SNMP、测速、SSL 巡检、HTTP 诊断、Socket 调试、配置快照、Syslog、TWAMP 与编解码配方）。
+- **站点 / AI 连通性测试新增「系统代理」默认模式与四种网络模式说明**：
+  - 新增并默认启用 **「系统代理」** 模式，自动读取 Windows 注册表 / macOS `scutil` 系统代理（支持 HTTP / SOCKS5）及环境变量，解决开启系统代理型 VPN 时测试海外站点却直连失败的困惑。
+  - 将原「当前网络」更名为更明确的 **「直连 / TUN」**（强制绕过系统代理，仅走物理网卡或 VPN TUN 虚拟网卡）；若在「直连 / TUN」模式下检测到本机正开启系统代理，自动弹出提示条并支持一键切换回「系统代理」。
+  - 卡片内新增可展开的 **「四种网络模式有什么区别？」** 简明对比卡片，清晰说明 `系统代理 / 直连 TUN / HTTP 代理 / SOCKS5 代理` 的适用场景与 DNS 解析差异。
+- **回归测试覆盖**：新增 `test/v2_10_1_fixes_test.dart` 覆盖真实本地 `HttpServer` + `HttpClient(autoUncompress: true/false)` gzip/deflate 解码、`SiteCheckService` 系统代理转发与直连绕过、以及 `SiteCheckPage` 按钮等高与双端布局断言；Android 延续固定 RSA-4096 签名（`versionCode` `22 → 23`）。
+
 ## v2.10.0 — 2026-12-21
 
 ### Wi-Fi 扫描与分析全面重构：物理 AP 自动聚合、SSID 漫游对比与独立射频健康体检子页

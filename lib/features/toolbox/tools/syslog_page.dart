@@ -204,6 +204,7 @@ class _SyslogPageState extends State<SyslogPage> {
                     NpCtaButton(
                       label: running ? '停止监听' : '开始监听',
                       icon: running ? Icons.stop_rounded : Icons.play_arrow_rounded,
+                      height: 36,
                       onPressed: _toggleServer,
                     ),
                   ],

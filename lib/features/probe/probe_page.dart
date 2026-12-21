@@ -369,6 +369,7 @@ class _ProbePageState extends State<ProbePage> {
                     children: [
                       NpDropdown<IpStack>(
                         value: _stack,
+                        height: 40,
                         items: const [
                           (IpStack.auto, '自动栈'),
                           (IpStack.ipv4, '仅 IPv4'),

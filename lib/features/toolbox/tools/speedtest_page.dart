@@ -360,6 +360,7 @@ class _SpeedtestPageState extends State<SpeedtestPage> {
                       NpCtaButton(
                         label: _running ? '停止测速' : '开始测速',
                         icon: _running ? Icons.stop_rounded : Icons.play_arrow_rounded,
+                        height: 36,
                         onPressed: _running ? _stop : () => _start(ctrl),
                       ),
                     ],

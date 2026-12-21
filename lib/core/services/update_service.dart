@@ -492,8 +492,10 @@ class UpdateService {
     return res.response;
   }
 
-  /// Safely decodes an HTTP text/JSON payload even if the underlying [HttpClient]
-  /// had `autoUncompress = false` or an upstream proxy returned `gzip` / `deflate`.
+  /// Safely decodes an HTTP text/JSON payload whether the underlying [HttpClient]
+  /// already transparently decompressed it (`autoUncompress = true`, where Dart
+  /// retains the `Content-Encoding: gzip` response header even though the body
+  /// stream is already plain UTF-8!) or left it compressed (`autoUncompress = false`).
   /// Enforces [maxOutputBytes] on decompressed output to guard against gzip bombs.
   @visibleForTesting
   static String decodeHttpTextBytes(
@@ -503,14 +505,22 @@ class UpdateService {
   }) {
     if (raw.isEmpty) return '';
     final ce = (contentEncoding ?? '').trim().toLowerCase();
+    // Only run gzip.decoder when payload bytes actually start with RFC 1952 magic
+    // `0x1F 0x8B` — never double-decompress plain JSON just because the header
+    // still says `Content-Encoding: gzip` after HttpClient autoUncompress.
     final isGzipMagic = raw.length >= 2 && raw[0] == 0x1F && raw[1] == 0x8B;
-    final wantsGzip = isGzipMagic || ce.contains('gzip');
-    final wantsDeflate = !wantsGzip && ce.contains('deflate');
+    // Only run zlib.decoder when Content-Encoding indicates deflate AND payload
+    // starts with a valid RFC 1950 zlib header (CM=8, (CMF*256+FLG) % 31 == 0).
+    final isZlibMagic = !isGzipMagic &&
+        ce.contains('deflate') &&
+        raw.length >= 2 &&
+        (raw[0] & 0x0F) == 0x08 &&
+        ((raw[0] << 8) | raw[1]) % 31 == 0;
 
     List<int> plain = raw;
-    if (wantsGzip || wantsDeflate) {
+    if (isGzipMagic || isZlibMagic) {
       final sink = _BoundedBytesSink(maxOutputBytes);
-      final conv = (wantsGzip ? gzip.decoder : zlib.decoder).startChunkedConversion(sink);
+      final conv = (isGzipMagic ? gzip.decoder : zlib.decoder).startChunkedConversion(sink);
       conv.add(raw);
       conv.close();
       plain = sink.takeBytes();

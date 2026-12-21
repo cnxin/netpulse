@@ -750,6 +750,7 @@ class _BenchPageState extends State<BenchPage> {
             NpCtaButton(
               label: running ? '停止服务端' : '启动服务端',
               icon: running ? Icons.stop_rounded : Icons.play_arrow_rounded,
+              height: 36,
               onPressed: _toggleBenchServer,
             ),
           ],
@@ -1242,6 +1243,7 @@ class _BenchPageState extends State<BenchPage> {
                     NpCtaButton(
                       label: srvRunning ? '停止服务端' : '启动 iperf3 -s',
                       icon: srvRunning ? Icons.stop_rounded : Icons.play_arrow_rounded,
+                      height: 36,
                       onPressed: canExec ? _toggleIperfServer : null,
                     ),
                     if (_iperfServerLogs.isNotEmpty) ...[

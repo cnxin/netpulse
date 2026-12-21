@@ -167,17 +167,18 @@ class _MonitorPageState extends State<MonitorPage> {
                 children: [
                   NpDropdown<int>(
                     value: _intervalSec,
-                    height: 36,
+                    height: 38,
                     items: const [(5, '每 5 秒'), (10, '每 10 秒'), (30, '每 30 秒'), (60, '每 60 秒')],
                     onChanged: (v) {
                       setState(() => _intervalSec = v);
                       if (_running) _start(ctrl);
                     },
                   ),
-                  NpGhostButton(label: '新增', icon: Icons.add_rounded, height: 36, onPressed: () => _addTargetDialog(ctrl)),
+                  NpGhostButton(label: '新增', icon: Icons.add_rounded, height: 38, pill: true, onPressed: () => _addTargetDialog(ctrl)),
                   NpCtaButton(
                     label: _running ? '停止监控' : '开始监控',
                     icon: _running ? Icons.stop_rounded : Icons.play_arrow_rounded,
+                    height: 38,
                     onPressed: _running ? _stop : () => _start(ctrl),
                   ),
                 ],

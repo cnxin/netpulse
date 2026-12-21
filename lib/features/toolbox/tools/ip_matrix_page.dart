@@ -245,13 +245,13 @@ class _IpMatrixPageState extends State<IpMatrixPage> {
                       children: [
                         NpDropdown<int>(
                           value: _concurrency,
-                          height: 34,
+                          height: 36,
                           items: const [(16, '16 并发'), (32, '32 并发'), (64, '64 并发')],
                           onChanged: (v) => setState(() => _concurrency = v),
                         ),
                         NpDropdown<int>(
                           value: _timeoutMs,
-                          height: 34,
+                          height: 36,
                           items: const [(600, '超时 600ms'), (900, '超时 900ms'), (1500, '超时 1.5s'), (2500, '超时 2.5s')],
                           onChanged: (v) => setState(() => _timeoutMs = v),
                         ),
@@ -260,6 +260,7 @@ class _IpMatrixPageState extends State<IpMatrixPage> {
                     NpCtaButton(
                       label: _running ? '停止扫描' : '开始扫描',
                       icon: _running ? Icons.stop_rounded : Icons.grid_on_rounded,
+                      height: 36,
                       onPressed: _running ? _stop : _start,
                     ),
                   ],

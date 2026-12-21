@@ -334,65 +334,167 @@ class _SettingsPageState extends State<SettingsPage> {
     return '剩余 $m 分 ${s}s';
   }
 
+  Widget _buildReleaseNotes(BuildContext context, NetPulseTokens t, String raw) {
+    final lines = raw.replaceAll('\r\n', '\n').trim().split('\n');
+    final children = <Widget>[];
+    final inlineRe = RegExp(r'\*\*(.+?)\*\*|`([^`]+)`');
+
+    List<InlineSpan> parseInline(String line, TextStyle base) {
+      final spans = <InlineSpan>[];
+      var cursor = 0;
+      for (final m in inlineRe.allMatches(line)) {
+        if (m.start > cursor) {
+          spans.add(TextSpan(text: line.substring(cursor, m.start)));
+        }
+        if (m.group(1) != null) {
+          spans.add(TextSpan(
+            text: m.group(1),
+            style: base.copyWith(fontWeight: FontWeight.w600, color: t.ink),
+          ));
+        } else if (m.group(2) != null) {
+          spans.add(TextSpan(
+            text: m.group(2),
+            style: monoText(context, size: 11.5, color: t.accent),
+          ));
+        }
+        cursor = m.end;
+      }
+      if (cursor < line.length) {
+        spans.add(TextSpan(text: line.substring(cursor)));
+      }
+      return spans;
+    }
+
+    final baseStyle = TextStyle(fontSize: 12, height: 1.5, color: t.ink2);
+    for (final rawLine in lines) {
+      final trimmed = rawLine.trim();
+      if (trimmed.isEmpty) {
+        children.add(const SizedBox(height: 5));
+        continue;
+      }
+      if (trimmed.startsWith('### ') || trimmed.startsWith('## ')) {
+        final text = trimmed.replaceFirst(RegExp(r'^#{2,3}\s+'), '');
+        children.add(Padding(
+          padding: const EdgeInsets.only(top: 6, bottom: 3),
+          child: Text(
+            text,
+            style: TextStyle(fontSize: 12.5, fontWeight: FontWeight.w700, color: t.ink),
+          ),
+        ));
+        continue;
+      }
+      final bulletMatch = RegExp(r'^(\s*)[-*]\s+(.*)$').firstMatch(rawLine);
+      if (bulletMatch != null) {
+        final indentLevel = (bulletMatch.group(1)!.length ~/ 2).clamp(0, 2);
+        final body = bulletMatch.group(2)!;
+        children.add(Padding(
+          padding: EdgeInsets.only(left: indentLevel * 12.0, bottom: 2.5),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(indentLevel == 0 ? '• ' : '◦ ', style: baseStyle.copyWith(color: t.muted)),
+              Expanded(
+                child: Text.rich(TextSpan(style: baseStyle, children: parseInline(body, baseStyle))),
+              ),
+            ],
+          ),
+        ));
+        continue;
+      }
+      children.add(Padding(
+        padding: const EdgeInsets.only(bottom: 2.5),
+        child: Text.rich(TextSpan(style: baseStyle, children: parseInline(trimmed, baseStyle))),
+      ));
+    }
+
+    return SelectionArea(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: children,
+      ),
+    );
+  }
+
   Widget _buildUpdateCard(BuildContext context, NetPulseTokens t, AppController ctrl) {
     final rel = ctrl.latestUpdate;
     final hasUpdate = rel?.hasUpdate == true;
+
+    final versionHeader = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Wrap(
+          spacing: 8,
+          runSpacing: 6,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: [
+            Text(
+              '当前版本 $kAppShortVersion',
+              style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600, color: t.ink),
+            ),
+            if (hasUpdate && rel?.latestVersion != null)
+              NpPill('有新版 v${rel!.latestVersion}', tone: NpTone.ok)
+            else if (rel != null && rel.error == null)
+              const NpPill('已是最新', tone: NpTone.accent),
+          ],
+        ),
+        const SizedBox(height: 3),
+        Text(
+          '默认读取系统代理并启用 6 线程 HTTP Range 并发加速，强制核验官方 SHA256SUMS.txt 与 SLSA 溯源',
+          style: TextStyle(fontSize: 12, color: t.muted, height: 1.4),
+        ),
+      ],
+    );
+
+    final checkButton = NpCtaButton(
+      key: const Key('settings_check_update_btn'),
+      label: ctrl.checkingUpdate ? '检查中…' : '检查更新',
+      icon: Icons.system_update_alt_rounded,
+      height: 36,
+      onPressed: ctrl.checkingUpdate || _downloading
+          ? null
+          : () async {
+              setState(() {
+                _dlError = null;
+                _verifiedPkg = null;
+              });
+              final res = await ctrl.checkForUpdates(silent: false);
+              if (!context.mounted) return;
+              if (res.error != null) {
+                showNotice(context, res.error!);
+              } else if (res.hasUpdate) {
+                showNotice(context, '发现新版本 v${res.latestVersion}');
+              } else {
+                showNotice(context, '当前已是最新版本（$kAppShortVersion）');
+              }
+            },
+    );
 
     return NpCard(
       padding: const EdgeInsets.all(20),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Wrap(
-            alignment: WrapAlignment.spaceBetween,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            spacing: 12,
-            runSpacing: 10,
-            children: [
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+          LayoutBuilder(
+            builder: (context, c) {
+              if (c.maxWidth < 520) {
+                return Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    versionHeader,
+                    const SizedBox(height: 10),
+                    checkButton,
+                  ],
+                );
+              }
+              return Row(
+                crossAxisAlignment: CrossAxisAlignment.center,
                 children: [
-                  Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Text('当前版本 $kAppShortVersion', style: TextStyle(fontSize: 13.5, fontWeight: FontWeight.w600, color: t.ink)),
-                      const SizedBox(width: 8),
-                      if (hasUpdate && rel?.latestVersion != null)
-                        NpPill('有新版 v${rel!.latestVersion}', tone: NpTone.ok)
-                      else if (rel != null && rel.error == null)
-                        const NpPill('已是最新', tone: NpTone.accent),
-                    ],
-                  ),
-                  const SizedBox(height: 3),
-                  Text(
-                    '默认读取系统代理并启用 6 线程 HTTP Range 并发加速，强制核验官方 SHA256SUMS.txt 与 SLSA 溯源',
-                    style: TextStyle(fontSize: 12, color: t.muted),
-                  ),
+                  Expanded(child: versionHeader),
+                  const SizedBox(width: 16),
+                  checkButton,
                 ],
-              ),
-              NpCtaButton(
-                label: ctrl.checkingUpdate ? '检查中…' : '检查更新',
-                icon: Icons.system_update_alt_rounded,
-                height: 36,
-                onPressed: ctrl.checkingUpdate || _downloading
-                    ? null
-                    : () async {
-                        setState(() {
-                          _dlError = null;
-                          _verifiedPkg = null;
-                        });
-                        final res = await ctrl.checkForUpdates(silent: false);
-                        if (!context.mounted) return;
-                        if (res.error != null) {
-                          showNotice(context, res.error!);
-                        } else if (res.hasUpdate) {
-                          showNotice(context, '发现新版本 v${res.latestVersion}');
-                        } else {
-                          showNotice(context, '当前已是最新版本（$kAppShortVersion）');
-                        }
-                      },
-              ),
-            ],
+              );
+            },
           ),
           const SizedBox(height: 8),
           SwitchListTile(
@@ -603,12 +705,9 @@ class _SettingsPageState extends State<SettingsPage> {
                   if (rel.releaseNotes.isNotEmpty) ...[
                     const SizedBox(height: 8),
                     ConstrainedBox(
-                      constraints: const BoxConstraints(maxHeight: 160),
+                      constraints: const BoxConstraints(maxHeight: 170),
                       child: SingleChildScrollView(
-                        child: SelectableText(
-                          rel.releaseNotes,
-                          style: TextStyle(fontSize: 12, height: 1.45, color: t.ink2),
-                        ),
+                        child: _buildReleaseNotes(context, t, rel.releaseNotes),
                       ),
                     ),
                   ],

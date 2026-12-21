@@ -2,6 +2,17 @@
 
 本文件记录 **NetPulse** 每个正式版本的变更内容；GitHub Actions 在检测到 `pubspec.yaml` 版本号升级（对应 `vX.Y.Z` 标签尚未存在）时，会自动提取此处对应 `## vX.Y.Z` 小节作为 GitHub Release 更新说明，并永久保留该版本的各平台安装包与校验文件。
 
+## v2.9.4 — 2026-12-21
+
+### 修复内置更新 SLSA 溯源解析异常并优化设置页更新卡片排版
+- **彻底修复「构建来源证明解析异常，已拦截安装」Bug**：
+  - 根因定位：`v2.9.2` 为支持 6 线程 HTTP `Range` 并发下载将更新器 `HttpClient` 的 `autoUncompress` 设为 `false`，随后拉取官方 GitHub SLSA Attestation JSON 时复用了同一客户端；当 GitHub API 返回 `Content-Encoding: gzip` 响应时，未解压的 gzip 二进制流直接进入 `jsonDecode` 触发 `FormatException`，误报解析异常并删除安装包。
+  - 修复方案：在 `UpdateService.downloadAndVerify` 中彻底拆分 **元数据客户端（`autoUncompress: true`）** 与 **分片下载客户端（`autoUncompress: false` + 显式 `Accept-Encoding: identity`）**；新增带体积上限保护的 `decodeHttpTextBytes` 统一处理 `gzip` / `deflate` 防御性解压；增强 `verifyAttestationPayload` 兼容 Sigstore v0.1–v0.3 证书字段与 Base64 规范化。
+- **优化设置页「应用更新」卡片布局与更新说明排版**：
+  - 将「检查更新」按钮由不占满全宽的 `Wrap` 改为响应式 `LayoutBuilder` + `Row`，桌面端严格右对齐于卡片边缘（与下方自动检查开关及包体大小徽章齐平），移动端自动上下堆叠无溢出。
+  - 更新说明区域支持轻量 Markdown 富文本渲染（标题、项目符号、粗体、行内代码），告别原始 `**` 与 `###` 字符。
+- **回归测试覆盖**：新增针对 gzip 压缩溯源响应（含 `autoUncompress: false` 边界）、Sigstore 真实结构校验与设置页「检查更新」右对齐断言的自动化测试（全量 **`226 / 226`** 项测试通过）；Android 延续固定 RSA-4096 签名（`versionCode` `19 → 20`）。
+
 ## v2.9.3 — 2026-12-21
 
 ### 全仓中文编码统一治理：彻底修复配置对比及 14 处中文乱码隐患

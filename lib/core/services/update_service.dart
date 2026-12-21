@@ -492,6 +492,34 @@ class UpdateService {
     return res.response;
   }
 
+  /// Safely decodes an HTTP text/JSON payload even if the underlying [HttpClient]
+  /// had `autoUncompress = false` or an upstream proxy returned `gzip` / `deflate`.
+  /// Enforces [maxOutputBytes] on decompressed output to guard against gzip bombs.
+  @visibleForTesting
+  static String decodeHttpTextBytes(
+    List<int> raw, {
+    String? contentEncoding,
+    required int maxOutputBytes,
+  }) {
+    if (raw.isEmpty) return '';
+    final ce = (contentEncoding ?? '').trim().toLowerCase();
+    final isGzipMagic = raw.length >= 2 && raw[0] == 0x1F && raw[1] == 0x8B;
+    final wantsGzip = isGzipMagic || ce.contains('gzip');
+    final wantsDeflate = !wantsGzip && ce.contains('deflate');
+
+    List<int> plain = raw;
+    if (wantsGzip || wantsDeflate) {
+      final sink = _BoundedBytesSink(maxOutputBytes);
+      final conv = (wantsGzip ? gzip.decoder : zlib.decoder).startChunkedConversion(sink);
+      conv.add(raw);
+      conv.close();
+      plain = sink.takeBytes();
+    } else if (raw.length > maxOutputBytes) {
+      throw const FormatException('HTTP 响应体积超过安全上限');
+    }
+    return utf8.decode(plain, allowMalformed: true);
+  }
+
   /// Parses total byte size from an HTTP `Content-Range: bytes 0-0/12345` header.
   static int? parseContentRangeTotal(String? header) {
     if (header == null) return null;
@@ -566,7 +594,7 @@ class UpdateService {
     final probe = await _getManualRedirects(
       client,
       url,
-      headers: const {'Range': 'bytes=0-0'},
+      headers: const {'Range': 'bytes=0-0', 'Accept-Encoding': 'identity'},
       requireOfficialHost: requireOfficialHost,
       requireHttps: requireHttps,
     ).timeout(const Duration(seconds: 30));
@@ -612,7 +640,7 @@ class UpdateService {
               final partResPair = await _getManualRedirects(
                 client,
                 finalUrl,
-                headers: {'Range': 'bytes=$start-$end'},
+                headers: {'Range': 'bytes=$start-$end', 'Accept-Encoding': 'identity'},
                 requireOfficialHost: requireOfficialHost,
                 requireHttps: requireHttps,
               ).timeout(const Duration(seconds: 30));
@@ -712,6 +740,7 @@ class UpdateService {
       final singlePair = await _getManualRedirects(
         client,
         finalUrl,
+        headers: const {'Accept-Encoding': 'identity'},
         requireOfficialHost: requireOfficialHost,
         requireHttps: requireHttps,
       ).timeout(const Duration(seconds: 30));
@@ -823,7 +852,18 @@ class UpdateService {
           'X-GitHub-Api-Version': '2022-11-28',
         },
       ).timeout(const Duration(seconds: 20));
-      final body = await res.transform(utf8.decoder).join();
+      final bodyBuilder = BytesBuilder(copy: false);
+      await for (final chunk in res) {
+        if (bodyBuilder.length + chunk.length > _maxAttestationBytes) {
+          break;
+        }
+        bodyBuilder.add(chunk);
+      }
+      final body = decodeHttpTextBytes(
+        bodyBuilder.toBytes(),
+        contentEncoding: res.headers.value(HttpHeaders.contentEncodingHeader),
+        maxOutputBytes: _maxAttestationBytes,
+      );
       if (res.statusCode == 403 || res.statusCode == 429) {
         return UpdateCheckResult(
           currentVersion: currentVersion,
@@ -902,14 +942,24 @@ class UpdateService {
         ? buildMirroredAssetUrl(asset.downloadUrl, cleanMirror)
         : asset.downloadUrl;
 
-    final built = await _createConfiguredHttpClient(
+    // Separate clients: `metaClient` keeps autoUncompress=true for official JSON/checksums
+    // metadata, while `binaryClient` uses autoUncompress=false + Accept-Encoding: identity for
+    // exact HTTP Range byte offsets and SHA-256 verification (v2.9.4 fix).
+    final metaBuilt = await _createConfiguredHttpClient(
+      proxyMode: proxyMode,
+      proxyHost: proxyHost,
+      proxyPort: proxyPort,
+      autoUncompress: true,
+    );
+    final binaryBuilt = await _createConfiguredHttpClient(
       proxyMode: proxyMode,
       proxyHost: proxyHost,
       proxyPort: proxyPort,
       autoUncompress: false,
     );
-    final client = built.client;
-    final routeLabel = usingMirror ? '加速镜像 · ${built.routeLabel}' : built.routeLabel;
+    final metaClient = metaBuilt.client;
+    final binaryClient = binaryBuilt.client;
+    final routeLabel = usingMirror ? '加速镜像 · ${metaBuilt.routeLabel}' : metaBuilt.routeLabel;
     File? targetFile;
     try {
       // 1. Download official SHA256SUMS.txt directly from official GitHub (NEVER mirrored).
@@ -917,9 +967,9 @@ class UpdateService {
         receivedBytes: 0,
         totalBytes: 0,
         stage: 'checksums',
-        routeLabel: built.routeLabel,
+        routeLabel: metaBuilt.routeLabel,
       ));
-      final sumRes = await _getAllowlisted(client, checksumsAsset.downloadUrl)
+      final sumRes = await _getAllowlisted(metaClient, checksumsAsset.downloadUrl)
           .timeout(const Duration(seconds: 20));
       if (sumRes.statusCode != 200) {
         return (package: null, error: '下载 SHA256SUMS.txt 失败（HTTP ${sumRes.statusCode}）');
@@ -934,7 +984,12 @@ class UpdateService {
         }
         sumBuilder.add(chunk);
       }
-      final sums = parseSha256Sums(utf8.decode(sumBuilder.toBytes(), allowMalformed: true));
+      final sumText = decodeHttpTextBytes(
+        sumBuilder.toBytes(),
+        contentEncoding: sumRes.headers.value(HttpHeaders.contentEncodingHeader),
+        maxOutputBytes: _maxChecksumsBytes,
+      );
+      final sums = parseSha256Sums(sumText);
       final expectedSha = sums[asset.name.toLowerCase()];
       if (expectedSha == null) {
         return (package: null, error: 'SHA256SUMS.txt 中未包含 ${asset.name} 的校验值，已拒绝下载');
@@ -948,7 +1003,7 @@ class UpdateService {
       }
 
       final dl = await downloadBinaryToFile(
-        client: client,
+        client: binaryClient,
         url: assetDownloadUrl,
         targetFile: targetFile,
         expectedSizeHint: asset.sizeBytes,
@@ -987,18 +1042,18 @@ class UpdateService {
       }
 
       // 5. Verify official GitHub SLSA Build Provenance Attestation (v2.8.1 P2-6).
-      // Always fetched from official api.github.com (never mirrored).
+      // Always fetched from official api.github.com via `metaClient` (autoUncompress=true).
       onProgress?.call(UpdateDownloadProgress(
         receivedBytes: received,
         totalBytes: received,
         stage: 'attestation',
         threads: dl.usedThreads,
-        routeLabel: built.routeLabel,
+        routeLabel: metaBuilt.routeLabel,
       ));
       final attestation = await fetchAndVerifyAttestation(
         sha256Hex: actualSha,
         assetName: asset.name,
-        client: client,
+        client: metaClient,
       );
       if (attestation.isMismatch) {
         if (await targetFile.exists()) await targetFile.delete();
@@ -1025,7 +1080,8 @@ class UpdateService {
       final msg = '$e'.replaceFirst(RegExp(r'^(StateError|HttpException):\s*'), '');
       return (package: null, error: msg == '已取消下载' ? '已取消下载' : '下载或校验失败：$msg');
     } finally {
-      client.close(force: true);
+      metaClient.close(force: true);
+      binaryClient.close(force: true);
     }
   }
 
@@ -1131,8 +1187,13 @@ class UpdateService {
         final vm = bundle['verificationMaterial'];
         if (vm is! Map<String, dynamic>) continue;
         final cert = vm['certificate'];
+        final certChain = vm['x509CertificateChain'];
         final tlogs = vm['tlogEntries'];
-        final hasCert = cert is Map && (cert['rawBytes']?.toString().isNotEmpty ?? false);
+        final hasSingleCert = cert is Map && (cert['rawBytes']?.toString().isNotEmpty ?? false);
+        final hasChainCert = certChain is Map &&
+            certChain['certificates'] is List &&
+            (certChain['certificates'] as List).isNotEmpty;
+        final hasCert = hasSingleCert || hasChainCert;
         final hasTlog = tlogs is List && tlogs.isNotEmpty;
         if (!hasCert || !hasTlog) continue;
 
@@ -1141,10 +1202,10 @@ class UpdateService {
         if (dsse['payloadType']?.toString() != 'application/vnd.in-toto+json') continue;
         final sigs = dsse['signatures'];
         if (sigs is! List || sigs.isEmpty) continue;
-        final payloadB64 = dsse['payload']?.toString() ?? '';
+        final payloadB64 = (dsse['payload']?.toString() ?? '').replaceAll(RegExp(r'\s+'), '');
         if (payloadB64.isEmpty) continue;
 
-        final stmtJson = utf8.decode(base64Decode(payloadB64), allowMalformed: false);
+        final stmtJson = utf8.decode(base64Decode(base64.normalize(payloadB64)), allowMalformed: false);
         final stmt = jsonDecode(stmtJson);
         if (stmt is! Map<String, dynamic>) continue;
         if (stmt['predicateType']?.toString() != 'https://slsa.dev/provenance/v1') continue;
@@ -1198,10 +1259,10 @@ class UpdateService {
         status: AttestationStatus.mismatch,
         message: '构建来源证明核验失败（仓库、工作流或摘要不匹配），已删除安装包并拦截安装！',
       );
-    } catch (_) {
-      return const UpdateAttestationResult(
+    } catch (e) {
+      return UpdateAttestationResult(
         status: AttestationStatus.mismatch,
-        message: '构建来源证明解析异常，已拦截安装',
+        message: '构建来源证明解析异常（${e.runtimeType}），已拦截安装',
       );
     }
   }
@@ -1264,8 +1325,13 @@ class UpdateService {
         }
         builder.add(chunk);
       }
+      final rawJson = decodeHttpTextBytes(
+        builder.toBytes(),
+        contentEncoding: res.headers.value(HttpHeaders.contentEncodingHeader),
+        maxOutputBytes: _maxAttestationBytes,
+      );
       return verifyAttestationPayload(
-        utf8.decode(builder.toBytes(), allowMalformed: true),
+        rawJson,
         expectedSha256: sha256Hex,
         expectedAssetName: assetName,
       );
@@ -1623,4 +1689,23 @@ class _SingleDigestSink implements Sink<Digest> {
 
   @override
   void close() {}
+}
+
+class _BoundedBytesSink implements Sink<List<int>> {
+  _BoundedBytesSink(this.maxBytes);
+  final int maxBytes;
+  final BytesBuilder _builder = BytesBuilder(copy: false);
+
+  @override
+  void add(List<int> data) {
+    if (_builder.length + data.length > maxBytes) {
+      throw const FormatException('解压后的响应体积超过安全上限');
+    }
+    _builder.add(data);
+  }
+
+  @override
+  void close() {}
+
+  Uint8List takeBytes() => _builder.takeBytes();
 }

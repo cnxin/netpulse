@@ -443,4 +443,127 @@ void main() {
       expect(output, isNot(contains('\x03')));
     });
   });
+
+  group('v2.9.1 TerminalPasteSanitizer & IME paste guard (no accidental Enter)', () {
+    test('treats single line with trailing CR/LF as single line and strips trailing Enter', () {
+      for (final sample in const [
+        'display current-configuration\r\n',
+        'display current-configuration\n',
+        'display current-configuration\r',
+        '10.0.0.1\r\n\r\n',
+        'ping 10.0.0.1\u2028',
+      ]) {
+        final plan = TerminalPasteSanitizer.analyze(sample);
+        expect(plan.isOnlyBlankNewlines, isFalse);
+        expect(plan.isMultiLine, isFalse, reason: 'Trailing newline must not turn single command into multiline: $sample');
+        expect(plan.hadTrailingNewline, isTrue);
+        expect(plan.trimmedEnd.contains('\r'), isFalse);
+        expect(plan.trimmedEnd.contains('\n'), isFalse);
+      }
+
+      final blank = TerminalPasteSanitizer.analyze('\r\n\n\r');
+      expect(blank.isOnlyBlankNewlines, isTrue);
+      expect(blank.lineCount, 0);
+    });
+
+    test('formats multiline direct paste with protocol EOL and defaults to stripping trailing Enter', () {
+      final plan = TerminalPasteSanitizer.analyze('sys\r\nint g1/0/1\r\ndis this\r\n');
+      expect(plan.isMultiLine, isTrue);
+      expect(plan.lineCount, 3);
+      expect(plan.hadTrailingNewline, isTrue);
+
+      final safe = TerminalPasteSanitizer.formatForDirectPaste(
+        plan,
+        eol: '\r',
+        stripTrailingEnter: true,
+      );
+      expect(safe, 'sys\rint g1/0/1\rdis this');
+      expect(safe.endsWith('\r'), isFalse);
+      expect(safe.contains('\n'), isFalse, reason: 'Never send raw Windows CRLF to CR-mode switches');
+
+      final withFinalEnter = TerminalPasteSanitizer.formatForDirectPaste(
+        plan,
+        eol: '\r',
+        stripTrailingEnter: false,
+      );
+      expect(withFinalEnter, 'sys\rint g1/0/1\rdis this\r');
+    });
+
+    test('cleanSelection strips trailing spaces per line and accidental trailing newline', () {
+      expect(
+        TerminalPasteSanitizer.cleanSelection('GigabitEthernet1/0/1    \n   \n'),
+        'GigabitEthernet1/0/1',
+      );
+      expect(
+        TerminalPasteSanitizer.cleanSelection('line1  \r\nline2\t \r\n'),
+        'line1\nline2',
+      );
+    });
+
+    testWidgets('NpTerminalInput routes Win+V / IME newline injections through onPasteText without sending Enter',
+        (tester) async {
+      final calls = <MethodCall>[];
+      final messenger = TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(SystemChannels.textInput, (call) async {
+        calls.add(call);
+        return null;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(SystemChannels.textInput, null));
+
+      final output = <String>[];
+      final routedPastes = <String>[];
+      final terminal = Terminal(onOutput: output.add);
+      final controller = TerminalController();
+      final focusNode = FocusNode();
+      addTearDown(() {
+        controller.dispose();
+        focusNode.dispose();
+      });
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SizedBox(
+              width: 400,
+              height: 200,
+              child: NpTerminalInput(
+                terminal: terminal,
+                controller: controller,
+                focusNode: focusNode,
+                isConnected: true,
+                onScrollToBottom: () {},
+                onPasteText: (t) async => routedPastes.add(t),
+                child: const ColoredBox(color: Colors.black),
+              ),
+            ),
+          ),
+        ),
+      );
+
+      focusNode.requestFocus();
+      await tester.pump();
+
+      final setClientCall = calls.where((c) => c.method == 'TextInput.setClient').last;
+      final clientId = (setClientCall.arguments as List<dynamic>)[0] as int;
+
+      const injected = 'display version\r\n';
+      final encoded = const JSONMethodCodec().encodeMethodCall(
+        MethodCall('TextInputClient.updateEditingState', [
+          clientId,
+          {
+            'text': injected,
+            'selectionBase': injected.length,
+            'selectionExtent': injected.length,
+            'composingBase': -1,
+            'composingExtent': -1,
+          },
+        ]),
+      );
+      await messenger.handlePlatformMessage(SystemChannels.textInput.name, encoded, (_) {});
+      await tester.pump();
+
+      expect(routedPastes, [injected]);
+      expect(output, isEmpty, reason: 'IME/Win+V paste with newline must never directly emit CR to terminal');
+    });
+  });
 }

@@ -75,6 +75,84 @@ double measureTerminalCellHeight(BuildContext context, TerminalStyle style) {
   return h;
 }
 
+/// Parsed clipboard paste summary used to prevent accidental Enter execution.
+class TerminalPastePlan {
+  const TerminalPastePlan({
+    required this.normalized,
+    required this.trimmedEnd,
+    required this.hadTrailingNewline,
+    required this.hasInternalNewline,
+    required this.lineCount,
+  });
+
+  final String normalized;
+  final String trimmedEnd;
+  final bool hadTrailingNewline;
+  final bool hasInternalNewline;
+  final int lineCount;
+
+  bool get isOnlyBlankNewlines => trimmedEnd.isEmpty;
+  bool get isMultiLine => hasInternalNewline;
+}
+
+/// Pure helpers for safe terminal copy & paste sanitization (v2.9.1).
+class TerminalPasteSanitizer {
+  /// Cleans terminal selection text copied from `xterm`:
+  /// trims trailing spaces/tabs on each line and removes accidental trailing newlines
+  /// caused by dragging slightly onto the next row's column 0.
+  static String cleanSelection(String raw) {
+    if (raw.isEmpty) return '';
+    final normalized = raw
+        .replaceAll('\r\n', '\n')
+        .replaceAll('\r', '\n')
+        .replaceAll('\u2028', '\n')
+        .replaceAll('\u2029', '\n');
+    final cleanedLines = normalized
+        .split('\n')
+        .map((line) => line.replaceFirst(RegExp(r'[ \t]+$'), ''))
+        .toList();
+    while (cleanedLines.isNotEmpty && cleanedLines.last.isEmpty) {
+      cleanedLines.removeLast();
+    }
+    return cleanedLines.join('\n');
+  }
+
+  /// Analyzes clipboard text before pasting into a live terminal.
+  static TerminalPastePlan analyze(String raw) {
+    final normalized = raw
+        .replaceAll('\r\n', '\n')
+        .replaceAll('\r', '\n')
+        .replaceAll('\u2028', '\n')
+        .replaceAll('\u2029', '\n');
+    final trimmedEnd = normalized.replaceFirst(RegExp(r'\n+$'), '');
+    final hadTrailing = trimmedEnd.length < normalized.length;
+    final hasInternal = trimmedEnd.contains('\n');
+    final count = trimmedEnd.isEmpty ? 0 : trimmedEnd.split('\n').length;
+    return TerminalPastePlan(
+      normalized: normalized,
+      trimmedEnd: trimmedEnd,
+      hadTrailingNewline: hadTrailing,
+      hasInternalNewline: hasInternal,
+      lineCount: count,
+    );
+  }
+
+  /// Formats analyzed text for direct terminal write using the session's protocol EOL
+  /// (e.g. `\r` instead of Windows `\r\n`, preventing double-Enter on network switches).
+  static String formatForDirectPaste(
+    TerminalPastePlan plan, {
+    required String eol,
+    required bool stripTrailingEnter,
+  }) {
+    if (plan.trimmedEnd.isEmpty) return '';
+    final body = plan.trimmedEnd.replaceAll('\n', eol);
+    if (!stripTrailingEnter && plan.hadTrailingNewline) {
+      return '$body$eol';
+    }
+    return body;
+  }
+}
+
 /// Flutter 3.x multi-view compatible `TextInputClient` + keyboard wrapper for `xterm 4.0.0`.
 ///
 /// `xterm 4.0.0`'s built-in `CustomTextEdit` omits `viewId` from `TextInputConfiguration`,
@@ -98,6 +176,7 @@ class NpTerminalInput extends StatefulWidget {
     this.onSwitchTab,
     this.onCopySelection,
     this.onPasteRequest,
+    this.onPasteText,
     this.onRightClick,
     this.onSelectionPointerUp,
     this.onZoomIn,
@@ -118,6 +197,7 @@ class NpTerminalInput extends StatefulWidget {
   final ValueChanged<int>? onSwitchTab;
   final VoidCallback? onCopySelection;
   final Future<void> Function()? onPasteRequest;
+  final Future<void> Function(String text)? onPasteText;
   final void Function(Offset globalPosition, {required bool shiftPressed})? onRightClick;
   final VoidCallback? onSelectionPointerUp;
   final VoidCallback? onZoomIn;
@@ -286,9 +366,9 @@ class NpTerminalInputState extends State<NpTerminalInput> with TextInputClient {
     final meta = HardwareKeyboard.instance.isMetaPressed;
     final isApple = PlatformInfo.isMacOS || PlatformInfo.isIOS;
 
-    // F11 toggles Zen Focus Fullscreen on desktop.
+    // F11 toggles Zen Focus Fullscreen on desktop (KeyDown only to prevent repeat flicker).
     if (key == LogicalKeyboardKey.f11 && !ctrl && !alt && !meta && widget.onToggleZen != null) {
-      widget.onToggleZen!();
+      if (event is KeyDownEvent) widget.onToggleZen!();
       return KeyEventResult.handled;
     }
 
@@ -324,12 +404,16 @@ class NpTerminalInputState extends State<NpTerminalInput> with TextInputClient {
         widget.smartCtrlC && !isApple && ctrl && !shift && !alt && !meta && key == LogicalKeyboardKey.keyC && hasSelection;
 
     if (isExplicitCopy || isSmartCtrlC) {
-      if (widget.onCopySelection != null) {
-        widget.onCopySelection!();
-      } else if (hasSelection) {
-        final text = widget.terminal.buffer.getText(widget.controller.selection!);
-        if (text.isNotEmpty) unawaited(Clipboard.setData(ClipboardData(text: text)));
-        widget.controller.clearSelection();
+      if (event is KeyDownEvent) {
+        if (widget.onCopySelection != null) {
+          widget.onCopySelection!();
+        } else if (hasSelection) {
+          final text = TerminalPasteSanitizer.cleanSelection(
+            widget.terminal.buffer.getText(widget.controller.selection!),
+          );
+          if (text.isNotEmpty) unawaited(Clipboard.setData(ClipboardData(text: text)));
+          widget.controller.clearSelection();
+        }
       }
       return KeyEventResult.handled;
     }
@@ -339,17 +423,29 @@ class NpTerminalInputState extends State<NpTerminalInput> with TextInputClient {
         (!isApple && ctrl && !alt && !meta && key == LogicalKeyboardKey.keyV) ||
         (!isApple && shift && !ctrl && !alt && !meta && key == LogicalKeyboardKey.insert);
     if (isPaste) {
-      if (widget.onPasteRequest != null) {
-        unawaited(widget.onPasteRequest!());
-      } else {
-        unawaited(Clipboard.getData(Clipboard.kTextPlain).then((data) {
-          final text = data?.text;
-          if (text != null && text.isNotEmpty) {
-            widget.terminal.paste(text);
-            widget.onScrollToBottom();
-            _scheduleRectSync();
-          }
-        }));
+      if (event is KeyDownEvent) {
+        if (widget.onPasteRequest != null) {
+          unawaited(widget.onPasteRequest!());
+        } else {
+          unawaited(Clipboard.getData(Clipboard.kTextPlain).then((data) {
+            final text = data?.text;
+            if (text != null && text.isNotEmpty) {
+              final plan = TerminalPasteSanitizer.analyze(text);
+              if (!plan.isOnlyBlankNewlines) {
+                final payload = TerminalPasteSanitizer.formatForDirectPaste(
+                  plan,
+                  eol: '\r',
+                  stripTrailingEnter: true,
+                );
+                if (payload.isNotEmpty) {
+                  widget.terminal.paste(payload);
+                  widget.onScrollToBottom();
+                  _scheduleRectSync();
+                }
+              }
+            }
+          }));
+        }
       }
       return KeyEventResult.handled;
     }
@@ -523,10 +619,35 @@ class NpTerminalInputState extends State<NpTerminalInput> with TextInputClient {
           ? value.text.substring(base.length)
           : value.text.substring(base.length.clamp(0, value.text.length));
       if (delta.isNotEmpty) {
-        final normalized = delta.replaceAll('\r\n', '\r').replaceAll('\n', '\r');
-        widget.terminal.textInput(normalized);
-        widget.onScrollToBottom();
-        _scheduleRectSync();
+        final hasLineBreak = delta.contains('\n') ||
+            delta.contains('\r') ||
+            delta.contains('\u2028') ||
+            delta.contains('\u2029');
+        if (hasLineBreak) {
+          // Route OS/IME clipboard injections (e.g. Win+V or IME clipboard paste) through safe paste handling
+          // instead of blindly turning trailing newlines into Enter execution.
+          if (widget.onPasteText != null) {
+            unawaited(widget.onPasteText!(delta));
+          } else {
+            final plan = TerminalPasteSanitizer.analyze(delta);
+            if (!plan.isOnlyBlankNewlines) {
+              final payload = TerminalPasteSanitizer.formatForDirectPaste(
+                plan,
+                eol: '\r',
+                stripTrailingEnter: true,
+              );
+              if (payload.isNotEmpty) {
+                widget.terminal.textInput(payload);
+                widget.onScrollToBottom();
+                _scheduleRectSync();
+              }
+            }
+          }
+        } else {
+          widget.terminal.textInput(delta);
+          widget.onScrollToBottom();
+          _scheduleRectSync();
+        }
       }
     }
 

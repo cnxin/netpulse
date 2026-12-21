@@ -1323,7 +1323,7 @@ class _TerminalPageState extends State<TerminalPage> {
   void _copyTerminalSelection(_TermTab tab, {bool fallbackBuffer = false}) {
     final sel = tab.controller.selection;
     if (sel != null) {
-      final text = tab.terminal.buffer.getText(sel);
+      final text = TerminalPasteSanitizer.cleanSelection(tab.terminal.buffer.getText(sel));
       if (text.isNotEmpty) {
         unawaited(copyWithToast(context, text, label: '已复制选中文本'));
       }
@@ -1353,7 +1353,7 @@ class _TerminalPageState extends State<TerminalPage> {
     if (!_rightClickDirectPaste) return;
     final sel = tab.controller.selection;
     if (sel == null) return;
-    final text = tab.terminal.buffer.getText(sel);
+    final text = TerminalPasteSanitizer.cleanSelection(tab.terminal.buffer.getText(sel));
     if (text.isEmpty) return;
     unawaited(Clipboard.setData(ClipboardData(text: text)));
     showNotice(context, '已自动复制选中文本（极速模式）');
@@ -1389,95 +1389,137 @@ class _TerminalPageState extends State<TerminalPage> {
       showNotice(context, '剪贴板为空');
       return;
     }
-    final normalized = raw.replaceAll('\r\n', '\n').replaceAll('\r', '\n');
+    final plan = TerminalPasteSanitizer.analyze(raw);
+    if (plan.isOnlyBlankNewlines) {
+      showNotice(context, '剪贴板仅包含空白换行，已拦截以防误发送回车');
+      return;
+    }
     if (!tab.isConnected) {
-      _putIntoCommandEditor(normalized);
+      _putIntoCommandEditor(plan.trimmedEnd);
       showNotice(context, '当前未连接，已将剪贴板内容放入底部命令行编辑区');
       return;
     }
-    final lines = normalized.split('\n');
-    final isMultiLine = lines.length > 1;
-    if (!isMultiLine) {
-      tab.terminal.paste(raw);
+    if (!plan.isMultiLine) {
+      // Single-line paste: always strip accidental trailing CR/LF (e.g. copied from Excel, Notepad, or terminal lines)
+      // so the pasted command/IP sits at the prompt instead of executing immediately.
+      tab.terminal.paste(plan.trimmedEnd);
       if (tab.scrollController.hasClients) {
         tab.scrollController.jumpTo(tab.scrollController.position.maxScrollExtent);
       }
       tab.inputKey.currentState?.requestKeyboard();
+      if (plan.hadTrailingNewline) {
+        showNotice(context, '已粘贴（已自动去除末尾回车，核对后请手动按 Enter）');
+      }
       return;
     }
 
-    final previewLines = lines.take(8).join('\n');
-    final moreSuffix = lines.length > 8 ? '\n…（共 ${lines.length} 行）' : '';
-    final choice = await showDialog<String>(
+    final previewAll = plan.trimmedEnd.split('\n');
+    final previewLines = previewAll.take(8).join('\n');
+    final moreSuffix = previewAll.length > 8 ? '\n…（共 ${plan.lineCount} 行）' : '';
+    var stripTrailingEnter = true;
+    final choice = await showDialog<({String action, bool stripTrailingEnter})>(
       context: context,
-      builder: (ctx) {
-        final t = NetPulseTokens.of(ctx);
-        return AlertDialog(
-          backgroundColor: t.surface,
-          title: Row(
-            children: [
-              Icon(Icons.content_paste_go_rounded, size: 20, color: t.warn),
-              const SizedBox(width: 8),
-              Text('多行粘贴安全确认（${lines.length} 行）', style: TextStyle(fontSize: 15.5, fontWeight: FontWeight.w700, color: t.ink)),
-            ],
-          ),
-          content: SizedBox(
-            width: 440,
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setDialogState) {
+          final t = NetPulseTokens.of(ctx);
+          return AlertDialog(
+            backgroundColor: t.surface,
+            title: Row(
               children: [
-                Text(
-                  '检测到剪贴板包含多行内容，直接粘贴到交换机/服务器可能会立即逐行执行。请选择处理方式：',
-                  style: TextStyle(fontSize: 12.5, color: t.ink2, height: 1.4),
-                ),
-                const SizedBox(height: 8),
-                Container(
-                  width: double.infinity,
-                  constraints: const BoxConstraints(maxHeight: 170),
-                  padding: const EdgeInsets.all(8),
-                  decoration: BoxDecoration(
-                    color: t.surface2,
-                    borderRadius: BorderRadius.circular(8),
-                    border: Border.all(color: t.border),
-                  ),
-                  child: SingleChildScrollView(
-                    child: Text('$previewLines$moreSuffix', style: monoText(ctx, size: 11.5, color: t.ink)),
+                Icon(Icons.content_paste_go_rounded, size: 20, color: t.warn),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    '多行粘贴安全确认（${plan.lineCount} 行）',
+                    style: TextStyle(fontSize: 15.5, fontWeight: FontWeight.w700, color: t.ink),
                   ),
                 ),
               ],
             ),
-          ),
-          actions: [
-            TextButton(onPressed: () => Navigator.of(ctx).pop(), child: const Text('取消')),
-            NpGhostButton(
-              label: '放入底部命令行编辑',
-              height: 34,
-              onPressed: () => Navigator.of(ctx).pop('editor'),
+            content: SizedBox(
+              width: 440,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    '检测到剪贴板包含多行内容，直接粘贴到交换机/服务器会逐行执行。请选择处理方式：',
+                    style: TextStyle(fontSize: 12.5, color: t.ink2, height: 1.4),
+                  ),
+                  const SizedBox(height: 8),
+                  Container(
+                    width: double.infinity,
+                    constraints: const BoxConstraints(maxHeight: 170),
+                    padding: const EdgeInsets.all(8),
+                    decoration: BoxDecoration(
+                      color: t.surface2,
+                      borderRadius: BorderRadius.circular(8),
+                      border: Border.all(color: t.border),
+                    ),
+                    child: SingleChildScrollView(
+                      child: Text('$previewLines$moreSuffix', style: monoText(ctx, size: 11.5, color: t.ink)),
+                    ),
+                  ),
+                  if (plan.hadTrailingNewline) ...[
+                    const SizedBox(height: 6),
+                    CheckboxListTile(
+                      key: const Key('paste_strip_trailing_enter'),
+                      value: stripTrailingEnter,
+                      onChanged: (v) => setDialogState(() => stripTrailingEnter = v ?? true),
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      controlAffinity: ListTileControlAffinity.leading,
+                      title: Text(
+                        '去除末尾回车（防止最后一行自动执行）',
+                        style: TextStyle(fontSize: 12, color: t.ink),
+                      ),
+                    ),
+                  ],
+                ],
+              ),
             ),
-            NpGhostButton(
-              label: '安全慢粘贴',
-              height: 34,
-              onPressed: () => Navigator.of(ctx).pop('slow'),
-            ),
-            NpCtaButton(
-              label: '直接粘贴',
-              height: 34,
-              onPressed: () => Navigator.of(ctx).pop('direct'),
-            ),
-          ],
-        );
-      },
+            actions: [
+              TextButton(onPressed: () => Navigator.of(ctx).pop(), child: const Text('取消')),
+              NpGhostButton(
+                label: '放入底部命令行编辑',
+                height: 34,
+                onPressed: () => Navigator.of(ctx).pop((action: 'editor', stripTrailingEnter: stripTrailingEnter)),
+              ),
+              NpGhostButton(
+                label: '安全慢粘贴',
+                height: 34,
+                onPressed: () => Navigator.of(ctx).pop((action: 'slow', stripTrailingEnter: stripTrailingEnter)),
+              ),
+              NpCtaButton(
+                label: '直接粘贴',
+                height: 34,
+                onPressed: () => Navigator.of(ctx).pop((action: 'direct', stripTrailingEnter: stripTrailingEnter)),
+              ),
+            ],
+          );
+        },
+      ),
     );
     if (!mounted || choice == null) return;
-    if (choice == 'editor') {
-      _putIntoCommandEditor(normalized, forceMultiline: true);
-    } else if (choice == 'slow') {
-      await _runSlowPasteText(tab, normalized);
-    } else if (choice == 'direct') {
-      tab.terminal.paste(raw);
-      if (tab.scrollController.hasClients) {
-        tab.scrollController.jumpTo(tab.scrollController.position.maxScrollExtent);
+    if (choice.action == 'editor') {
+      _putIntoCommandEditor(plan.trimmedEnd, forceMultiline: true);
+    } else if (choice.action == 'slow') {
+      final slowPayload = (!choice.stripTrailingEnter && plan.hadTrailingNewline)
+          ? '${plan.trimmedEnd}\n'
+          : plan.trimmedEnd;
+      await _runSlowPasteText(tab, slowPayload);
+    } else if (choice.action == 'direct') {
+      final payload = TerminalPasteSanitizer.formatForDirectPaste(
+        plan,
+        eol: _protocolEol(tab),
+        stripTrailingEnter: choice.stripTrailingEnter,
+      );
+      if (payload.isNotEmpty) {
+        tab.terminal.paste(payload);
+        if (tab.scrollController.hasClients) {
+          tab.scrollController.jumpTo(tab.scrollController.position.maxScrollExtent);
+        }
+        tab.inputKey.currentState?.requestKeyboard();
       }
     }
   }
@@ -1576,10 +1618,11 @@ class _TerminalPageState extends State<TerminalPage> {
         final data = await Clipboard.getData(Clipboard.kTextPlain);
         if (!mounted) return;
         final text = data?.text ?? '';
-        if (text.isEmpty) {
+        final plan = TerminalPasteSanitizer.analyze(text);
+        if (plan.isOnlyBlankNewlines) {
           showNotice(context, '剪贴板为空');
         } else {
-          _putIntoCommandEditor(text);
+          _putIntoCommandEditor(plan.trimmedEnd);
         }
       case 'slow_paste':
         await _startSlowPaste(tab);
@@ -3152,6 +3195,7 @@ class _TerminalPageState extends State<TerminalPage> {
                               onToggleZen: isMobile ? null : ctrl.toggleTerminalZenMode,
                               onCopySelection: () => _copyTerminalSelection(tab),
                               onPasteRequest: () => _handleSmartPaste(tab),
+                              onPasteText: (text) => _handleSmartPaste(tab, overrideText: text),
                               onRightClick: (pos, {required shiftPressed}) =>
                                   unawaited(_handleTerminalRightClick(tab, pos, shiftPressed: shiftPressed)),
                               onSelectionPointerUp: () => _handleSelectionPointerUp(tab),

@@ -2,7 +2,7 @@
   <img src="assets/icon/netpulse_icon.png" width="84" height="84" alt="NetPulse Logo" />
 </p>
 
-<h1 align="center">NetPulse v2.9.0</h1>
+<h1 align="center">NetPulse v2.9.1</h1>
 
 <p align="center">
   跨平台现代网络诊断、开发与网工运维工具箱，基于 <strong>Flutter</strong> 构建（<strong>MIT 开源许可</strong>）。<br />
@@ -21,7 +21,7 @@
 | **macOS (Apple Silicon)** | `NetPulse-v*-macos-arm64.zip` | [下载最新版](https://github.com/cnxin/netpulse/releases/latest) | 已启用 **Hardened Runtime** 并移除 `get-task-allow`；因无付费 Apple Developer ID 证书故为 Ad-hoc 签名（无公证）。安全起见建议先用下方命令校验源码溯源，或直接从源码自行构建 |
 | **iOS (无签名)** | `NetPulse-v*-ios-unsigned.ipa` | [下载最新版](https://github.com/cnxin/netpulse/releases/latest) | 需使用个人 Apple ID 通过 Sideloadly / AltStore / SideStore / Xcode 签名安装 |
 
-> **二进制溯源校验（推荐）**：每个正式版资产均附带 `SHA256SUMS.txt` 与 GitHub 构建溯源证明，可通过 GitHub CLI 验证二进制确由本仓库公开源码在 GitHub Actions 编译：`gh attestation verify NetPulse-v2.9.0-macos-arm64.zip --repo cnxin/netpulse`。
+> **二进制溯源校验（推荐）**：每个正式版资产均附带 `SHA256SUMS.txt` 与 GitHub 构建溯源证明，可通过 GitHub CLI 验证二进制确由本仓库公开源码在 GitHub Actions 编译：`gh attestation verify NetPulse-v2.9.1-macos-arm64.zip --repo cnxin/netpulse`。
 >
 > 完整产品设计、四端平台权限矩阵与分批路线图见 [docs/design-plan.md](docs/design-plan.md)。Linux 服务器无界面打流伴侣脚本见 [tools/netpulse-bench.py](tools/netpulse-bench.py)（Python 3.8+）与 [tools/netpulse-bench.mjs](tools/netpulse-bench.mjs)（Node.js 18+）。
 
@@ -79,7 +79,12 @@
 
 > 完整更新日志与 Release 自动提取说明见 [CHANGELOG.md](CHANGELOG.md)；各历史版本安装包与 `SHA256SUMS.txt` 请前往 [Releases 页面](https://github.com/cnxin/netpulse/releases)。
 
-### v2.9.0 — 全协议终端体验大升级：视野扩展、Telnet 乱码根治、命令行编辑区与右键复制粘贴（当前版本 ✅）
+### v2.9.1 — 全协议终端粘贴防误回车修复（当前版本 ✅）
+- **单行自动去尾随回车**：从 Excel / 记事本 / 网页 / 终端复制带 `\r\n` 或 `\n` 的单行文本粘贴到终端时自动剥离末尾换行，停留在提示符等待人工核对回车；纯空白换行剪贴板直接拦截。
+- **多行粘贴防最后一行误执行 & 防双回车**：多行粘贴确认框默认勾选「去除末尾回车」，并将 `\r\n` 统一转为当前会话协议行尾（避免交换机把 Windows `CRLF` 当成双回车）。
+- **复制与系统剪贴板全路径净化**：清理终端选区复制的行尾空白与误扫换行；将 `Win+V` 与输入法剪贴板粘贴同样接入安全粘贴防线。
+
+### v2.9.0 — 全协议终端体验大升级：视野扩展、Telnet 乱码根治、命令行编辑区与右键复制粘贴
 - **终端空间释放与自由缩放**：新增外层主导航栏折叠开关、`F11` 专注全屏模式、连接成功后自动收起连接栏、单行合并顶栏与精简工具栏；左侧会话栏与底部停靠区支持拖拽调宽/调高；支持 `A±` / `Ctrl+滚轮` / `Ctrl+±/0` 实时缩放字号（`10–24px`）与 `列×行` 网格显示。
 - **类 SecureCRT 底部命令行编辑区**：支持单行/多行脚本编辑、`↑/↓` 历史回溯、当前/全部标签发送与安全慢发；点击快捷按钮**默认先填入命令行**便于改参核对（可选开启「快捷直发」，高危命令始终先填入）。
 - **Telnet 登录乱码彻底修复**：重写 RFC 1143 Q-Method 协商状态机（防乒乓与重复回显、剥离 `CR NUL` / `NUL`、`TTYPE` 逐级回退与预缓冲），并将默认字符集升级为 **自动 (UTF-8/GBK)**（跨分片自动识别与游离高字节清洗，消除 `` 乱码）。

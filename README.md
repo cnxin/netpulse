@@ -2,7 +2,7 @@
   <img src="assets/icon/netpulse_icon.png" width="84" height="84" alt="NetPulse Logo" />
 </p>
 
-<h1 align="center">NetPulse v2.9.4</h1>
+<h1 align="center">NetPulse v2.9.5</h1>
 
 <p align="center">
   跨平台现代网络诊断、开发与网工运维工具箱，基于 <strong>Flutter</strong> 构建（<strong>MIT 开源许可</strong>）。<br />
@@ -21,7 +21,7 @@
 | **macOS (Apple Silicon)** | `NetPulse-v*-macos-arm64.zip` | [下载最新版](https://github.com/cnxin/netpulse/releases/latest) | 已启用 **Hardened Runtime** 并移除 `get-task-allow`；因无付费 Apple Developer ID 证书故为 Ad-hoc 签名（无公证）。安全起见建议先用下方命令校验源码溯源，或直接从源码自行构建 |
 | **iOS (无签名)** | `NetPulse-v*-ios-unsigned.ipa` | [下载最新版](https://github.com/cnxin/netpulse/releases/latest) | 需使用个人 Apple ID 通过 Sideloadly / AltStore / SideStore / Xcode 签名安装 |
 
-> **二进制溯源校验（推荐）**：每个正式版资产均附带 `SHA256SUMS.txt` 与 GitHub 构建溯源证明，可通过 GitHub CLI 验证二进制确由本仓库公开源码在 GitHub Actions 编译：`gh attestation verify NetPulse-v2.9.4-macos-arm64.zip --repo cnxin/netpulse`。
+> **二进制溯源校验（推荐）**：每个正式版资产均附带 `SHA256SUMS.txt` 与 GitHub 构建溯源证明，可通过 GitHub CLI 验证二进制确由本仓库公开源码在 GitHub Actions 编译：`gh attestation verify NetPulse-v2.9.5-macos-arm64.zip --repo cnxin/netpulse`。
 >
 > 完整产品设计、四端平台权限矩阵与分批路线图见 [docs/design-plan.md](docs/design-plan.md)。Linux 服务器无界面打流伴侣脚本见 [tools/netpulse-bench.py](tools/netpulse-bench.py)（Python 3.8+）与 [tools/netpulse-bench.mjs](tools/netpulse-bench.mjs)（Node.js 18+）。
 
@@ -79,7 +79,10 @@
 
 > 完整更新日志与 Release 自动提取说明见 [CHANGELOG.md](CHANGELOG.md)；各历史版本安装包与 `SHA256SUMS.txt` 请前往 [Releases 页面](https://github.com/cnxin/netpulse/releases)。
 
-### v2.9.4 — 修复内置更新 SLSA 溯源解析异常与更新卡片布局优化（当前版本 ✅）
+### v2.9.5 — 工具箱角标极简升级：点击即消小圆点（当前版本 ✅）
+- **移除全部常驻「新 / 升 / 升级」文字胶囊**：清理 22 个历史工具角标，改为按版本号驱动的轻量 **右上角提示小圆点**；当前仅在近期重点升级的 2 个工具（「配置对比 Diff」「全协议终端」）显示，点击进入后立即永久消失并本地持久化记录。
+
+### v2.9.4 — 修复内置更新 SLSA 溯源解析异常与更新卡片布局优化
 - **修复内置更新「构建来源证明解析异常」**：分离元数据客户端（`autoUncompress: true`）与 6 线程分片下载客户端（`autoUncompress: false` + `Accept-Encoding: identity`），并增加有界 `gzip` / `deflate` 防御性解压，彻底解决 GitHub Attestation API 返回 gzip 压缩 JSON 时误报解析异常并拦截安装的问题。
 - **优化设置页更新卡片 UI**：重构「检查更新」按钮为全宽右对齐（与下方开关齐平、移动端自适应换行），并将更新说明由原始 Markdown 文本升级为清晰的富文本排版。
 

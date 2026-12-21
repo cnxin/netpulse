@@ -512,58 +512,63 @@ class _ToolGroup extends StatelessWidget {
       itemCount: tools.length,
       itemBuilder: (_, i) {
         final tool = tools[i];
-        final badgeText = (isMobile && tool.badge == '升级') ? '升' : tool.badge;
+        final showDot = ctrl.hasUnseenToolBadge(tool);
         return Tooltip(
           message: '${tool.title} · ${tool.subtitle}',
-          child: Material(
-            color: t.surface,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(isMobile ? 12 : 13),
-              side: BorderSide(color: t.border),
-            ),
-            clipBehavior: Clip.antiAlias,
-            child: InkWell(
-              onTap: () => ctrl.openTool(tool.id),
-              onLongPress: () {
-                ctrl.toggleFavoriteTool(tool.id);
-                showNotice(
-                  context,
-                  ctrl.isFavoriteTool(tool.id) ? '已收藏「${tool.shortTitle}」' : '已取消收藏「${tool.shortTitle}」',
-                );
-              },
-              hoverColor: t.surfaceHover.withValues(alpha: 0.6),
-              child: Stack(
-                children: [
-                  Center(
-                    child: Padding(
-                      padding: EdgeInsets.symmetric(horizontal: isMobile ? 4 : 8),
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          NpSquircleIcon(icon: tool.icon, tone: tool.tone, size: iconSize),
-                          const SizedBox(height: 6),
-                          Text(
-                            tool.shortTitle,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            textAlign: TextAlign.center,
-                            style: TextStyle(
-                              fontSize: 12,
-                              fontWeight: FontWeight.w500,
-                              color: t.ink,
+          child: NpInteractive(
+            pressScale: 0.96,
+            hoverLiftY: -1.5,
+            builder: (_, hovered, pressed) => Material(
+              color: pressed ? t.surface2 : t.surface,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(isMobile ? 12 : 13),
+                side: BorderSide(color: hovered ? t.accentBorder : t.border),
+              ),
+              clipBehavior: Clip.antiAlias,
+              child: InkWell(
+                onTap: () => ctrl.openTool(tool.id),
+                onLongPress: () {
+                  ctrl.toggleFavoriteTool(tool.id);
+                  showNotice(
+                    context,
+                    ctrl.isFavoriteTool(tool.id) ? '已收藏「${tool.shortTitle}」' : '已取消收藏「${tool.shortTitle}」',
+                  );
+                },
+                hoverColor: Colors.transparent,
+                splashColor: t.accent.withValues(alpha: 0.08),
+                child: Stack(
+                  children: [
+                    Center(
+                      child: Padding(
+                        padding: EdgeInsets.symmetric(horizontal: isMobile ? 4 : 8),
+                        child: Column(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            NpSquircleIcon(icon: tool.icon, tone: tool.tone, size: iconSize),
+                            const SizedBox(height: 6),
+                            Text(
+                              tool.shortTitle,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              textAlign: TextAlign.center,
+                              style: TextStyle(
+                                fontSize: 12,
+                                fontWeight: FontWeight.w500,
+                                color: t.ink,
+                              ),
                             ),
-                          ),
-                        ],
+                          ],
+                        ),
                       ),
                     ),
-                  ),
-                  if (badgeText != null)
-                    Positioned(
-                      top: 3,
-                      right: 3,
-                      child: _TagBadge(text: badgeText, outlined: true),
-                    ),
-                ],
+                    if (showDot)
+                      Positioned(
+                        top: 7,
+                        right: 7,
+                        child: _UpdateDot(key: Key('tool_dot_${tool.id}'), outlined: true),
+                      ),
+                  ],
+                ),
               ),
             ),
           ),
@@ -615,9 +620,9 @@ class _ToolGroup extends StatelessWidget {
                                       ),
                                     ),
                                   ),
-                                  if (tool.badge != null) ...[
+                                  if (ctrl.hasUnseenToolBadge(tool)) ...[
                                     const SizedBox(width: 6),
-                                    _TagBadge(text: tool.badge!),
+                                    _UpdateDot(key: Key('tool_dot_${tool.id}')),
                                   ],
                                 ],
                               ),
@@ -684,23 +689,24 @@ class _ToolGroup extends StatelessWidget {
       itemBuilder: (_, i) {
         final tool = tools[i];
         final fav = ctrl.isFavoriteTool(tool.id);
-        return NpCard(
-          radius: 13,
-          padding: EdgeInsets.symmetric(horizontal: isMobile ? 10 : 12, vertical: 10),
-          onTap: () => ctrl.openTool(tool.id),
-          child: Row(
-            children: [
-              NpSquircleIcon(icon: tool.icon, tone: tool.tone, size: 36),
-              const SizedBox(width: 10),
-              Expanded(
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  crossAxisAlignment: CrossAxisAlignment.start,
+        final showDot = ctrl.hasUnseenToolBadge(tool);
+        return Stack(
+          children: [
+            Positioned.fill(
+              child: NpCard(
+                radius: 13,
+                padding: EdgeInsets.symmetric(horizontal: isMobile ? 10 : 12, vertical: 10),
+                onTap: () => ctrl.openTool(tool.id),
+                child: Row(
                   children: [
-                    Row(
-                      children: [
-                        Flexible(
-                          child: Text(
+                    NpSquircleIcon(icon: tool.icon, tone: tool.tone, size: 36),
+                    const SizedBox(width: 10),
+                    Expanded(
+                      child: Column(
+                        mainAxisAlignment: MainAxisAlignment.center,
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
                             isMobile ? tool.shortTitle : tool.title,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
@@ -710,68 +716,69 @@ class _ToolGroup extends StatelessWidget {
                               color: t.ink,
                             ),
                           ),
-                        ),
-                        if (tool.badge != null) ...[
-                          const SizedBox(width: 5),
-                          _TagBadge(text: tool.badge!),
+                          const SizedBox(height: 2),
+                          Text(
+                            tool.subtitle,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(fontSize: 12, color: t.muted),
+                          ),
                         ],
-                      ],
+                      ),
                     ),
-                    const SizedBox(height: 2),
-                    Text(
-                      tool.subtitle,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(fontSize: 12, color: t.muted),
-                    ),
+                    if (!isMobile)
+                      InkWell(
+                        onTap: () => ctrl.toggleFavoriteTool(tool.id),
+                        borderRadius: BorderRadius.circular(8),
+                        child: Padding(
+                          padding: const EdgeInsets.all(2),
+                          child: Icon(
+                            fav ? Icons.star_rounded : Icons.star_outline_rounded,
+                            size: 16,
+                            color: fav ? t.warn : t.muted.withValues(alpha: 0.4),
+                          ),
+                        ),
+                      ),
                   ],
                 ),
               ),
-              if (!isMobile)
-                InkWell(
-                  onTap: () => ctrl.toggleFavoriteTool(tool.id),
-                  borderRadius: BorderRadius.circular(8),
-                  child: Padding(
-                    padding: const EdgeInsets.all(2),
-                    child: Icon(
-                      fav ? Icons.star_rounded : Icons.star_outline_rounded,
-                      size: 16,
-                      color: fav ? t.warn : t.muted.withValues(alpha: 0.4),
-                    ),
-                  ),
+            ),
+            if (showDot)
+              Positioned(
+                top: 7,
+                right: 7,
+                child: IgnorePointer(
+                  child: _UpdateDot(key: Key('tool_dot_${tool.id}'), outlined: true),
                 ),
-            ],
-          ),
+              ),
+          ],
         );
       },
     );
   }
 }
 
-class _TagBadge extends StatelessWidget {
-  const _TagBadge({required this.text, this.outlined = false});
+/// Subtle, dismissible 7.5px update indicator dot (replaces permanent text pills).
+class _UpdateDot extends StatelessWidget {
+  const _UpdateDot({super.key, this.outlined = false});
 
-  final String text;
   final bool outlined;
 
   @override
   Widget build(BuildContext context) {
     final t = NetPulseTokens.of(context);
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 1),
-      decoration: BoxDecoration(
-        color: t.accent,
-        borderRadius: BorderRadius.circular(999),
-        border: outlined ? Border.all(color: t.surface, width: 1.5) : null,
-      ),
-      child: Text(
-        text,
-        style: TextStyle(
-          fontSize: 10.5,
-          fontWeight: FontWeight.w700,
-          height: 1.15,
-          color: isDark ? const Color(0xFF041A2B) : Colors.white,
+    return Semantics(
+      label: '近期已升级',
+      child: Tooltip(
+        message: '近期已升级（点击进入后消除）',
+        child: Container(
+          width: outlined ? 9.5 : 7,
+          height: outlined ? 9.5 : 7,
+          decoration: BoxDecoration(
+            color: t.accent,
+            shape: BoxShape.circle,
+            border: outlined ? Border.all(color: t.surface, width: 1.5) : null,
+          ),
         ),
       ),
     );

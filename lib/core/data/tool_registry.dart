@@ -93,7 +93,7 @@ class ToolMeta {
     required this.icon,
     required this.tone,
     required this.offline,
-    this.badge,
+    this.badgeRev,
     this.keywords = const [],
   });
 
@@ -107,7 +107,9 @@ class ToolMeta {
   final IconData icon;
   final NpTone tone;
   final bool offline;
-  final String? badge;
+  /// Optional release revision tag (e.g. `'2.9.5'`) indicating a recently added or upgraded tool.
+  /// Rendered as a subtle dot that disappears permanently once the user opens the tool.
+  final String? badgeRev;
   final List<String> keywords;
 
   String get categoryLabel => findToolModule(category)?.title ?? '工具';
@@ -236,7 +238,6 @@ const List<ToolMeta> kBatch1Tools = [
     icon: Icons.speed_rounded,
     tone: NpTone.ok,
     offline: false,
-    badge: '升级',
     keywords: [
       'speed', 'speedtest', 'librespeed', 'cloudflare', 'http', '测速', '宽带', '下载', '上传', '延迟', '抖动',
     ],
@@ -250,7 +251,6 @@ const List<ToolMeta> kBatch1Tools = [
     icon: Icons.shutter_speed_rounded,
     tone: NpTone.accent,
     offline: true,
-    badge: '新',
     keywords: [
       'bench', 'benchmark', 'iperf', 'iperf3', 'lan', 'udp', 'tcp', 'ndr', 'rfc2544', 'dscp',
       '打流', '吞吐', '互测', '抖动', '丢包', '交换机',
@@ -368,7 +368,6 @@ const List<ToolMeta> kBatch1Tools = [
     icon: Icons.lock_outline_rounded,
     tone: NpTone.warn,
     offline: false,
-    badge: '升级',
     keywords: ['ssl', 'tls', 'https', 'cert', 'batch', '证书', '过期', 'sni', '批量', '巡检'],
   ),
   ToolMeta(
@@ -404,7 +403,6 @@ const List<ToolMeta> kBatch1Tools = [
     icon: Icons.rocket_launch_outlined,
     tone: NpTone.ok,
     offline: false,
-    badge: '新',
     keywords: ['api', 'rest', 'http', 'postman', 'hoppscotch', 'curl', 'json', 'post', 'get', '调试', '接口'],
   ),
   ToolMeta(
@@ -416,7 +414,6 @@ const List<ToolMeta> kBatch1Tools = [
     icon: Icons.troubleshoot_rounded,
     tone: NpTone.accent,
     offline: true,
-    badge: '新',
     keywords: ['capture', 'proxy', 'charles', 'wireshark', 'har', 'traffic', 'sniff', 'packet', '抓包', '流量', '代理'],
   ),
   ToolMeta(
@@ -428,7 +425,6 @@ const List<ToolMeta> kBatch1Tools = [
     icon: Icons.manage_search_rounded,
     tone: NpTone.violet,
     offline: true,
-    badge: '新',
     keywords: ['regex', 'regexp', 'pattern', 'match', 'replace', '正则', '表达式', '匹配', '替换'],
   ),
   ToolMeta(
@@ -440,7 +436,6 @@ const List<ToolMeta> kBatch1Tools = [
     icon: Icons.terminal_rounded,
     tone: NpTone.accent,
     offline: true,
-    badge: '升级',
     keywords: ['tcp', 'tls', 'udp', 'websocket', 'ws', 'socket', 'hex', 'mock', 'template', 'packetsender', '调试', '报文', '模板', '应答'],
   ),
   ToolMeta(
@@ -465,7 +460,6 @@ const List<ToolMeta> kBatch1Tools = [
     icon: Icons.code_rounded,
     tone: NpTone.warn,
     offline: true,
-    badge: '升级',
     keywords: [
       'codec', 'crypto', 'md5', 'sha256', 'hmac', 'aes', 'gcm', 'cbc', 'timestamp',
       'uuid', 'guid', 'base64', 'url', 'unicode', 'html', 'radix', 'jwt', 'punycode',
@@ -516,7 +510,7 @@ const List<ToolMeta> kBatch1Tools = [
     icon: Icons.terminal_rounded,
     tone: NpTone.accent,
     offline: true,
-    badge: '升级',
+    badgeRev: '2.9.5',
     keywords: [
       'ssh', 'sftp', 'telnet', 'serial', 'console', 'com', 'uart', 'tty', 'shell', 'local',
       'proxyjump', 'tunnel', 'forward', 'mstsc', 'rdp', 'split', 'broadcast', 'finalshell',
@@ -532,7 +526,6 @@ const List<ToolMeta> kBatch1Tools = [
     icon: Icons.inventory_2_outlined,
     tone: NpTone.violet,
     offline: true,
-    badge: '新',
     keywords: [
       'asset', 'assets', 'inventory', 'cmdb', 'device', 'host', 'networkmanager', 'mstsc',
       '资产', '台账', '设备', '清册', '主机', '交换机', '路由器', '防火墙', '服务器',
@@ -547,7 +540,6 @@ const List<ToolMeta> kBatch1Tools = [
     icon: Icons.history_edu_rounded,
     tone: NpTone.ok,
     offline: true,
-    badge: '新',
     keywords: [
       'snapshot', 'snapshots', 'backup', 'oxidized', 'config', 'archive', 'diff', 'running-config',
       '快照', '备份', '配置库', '归档', '版本', '对比', '审计',
@@ -562,7 +554,6 @@ const List<ToolMeta> kBatch1Tools = [
     icon: Icons.drive_folder_upload_rounded,
     tone: NpTone.ok,
     offline: true,
-    badge: '新',
     keywords: ['tftp', 'http', 'server', 'firmware', 'backup', 'upload', '69', '文件服务', '固件', '共享', '备份'],
   ),
   ToolMeta(
@@ -574,7 +565,6 @@ const List<ToolMeta> kBatch1Tools = [
     icon: Icons.straighten_rounded,
     tone: NpTone.accent,
     offline: true,
-    badge: '新',
     keywords: ['pmtud', 'mtu', 'mss', 'jumbo', 'df', 'pppoe', 'vxlan', 'gre', '路径', '巨帧', '分片'],
   ),
   ToolMeta(
@@ -586,7 +576,7 @@ const List<ToolMeta> kBatch1Tools = [
     icon: Icons.difference_outlined,
     tone: NpTone.ok,
     offline: true,
-    badge: '升级',
+    badgeRev: '2.9.5',
     keywords: ['diff', 'compare', 'config', 'patch', 'unified', 'switch', 'rollback', 'html', '对比', '配置', '变更', '割接', '回滚'],
   ),
   ToolMeta(
@@ -598,7 +588,6 @@ const List<ToolMeta> kBatch1Tools = [
     icon: Icons.health_and_safety_outlined,
     tone: NpTone.err,
     offline: true,
-    badge: '新',
     keywords: [
       'lint', 'audit', 'batfish', 'security', 'check', 'config', 'compliance', 'hardening',
       'telnet', 'snmp', 'vty', 'acl', 'mtu', 'ntp', 'syslog', '体检', '合规', '安全', '基线', '审计',
@@ -613,7 +602,6 @@ const List<ToolMeta> kBatch1Tools = [
     icon: Icons.view_column_rounded,
     tone: NpTone.violet,
     offline: true,
-    badge: '升级',
     keywords: [
       'cli', 'cisco', 'huawei', 'h3c', 'ruijie', 'juniper', 'linux', 'ios', 'vrp', 'comware',
       'usg', 'secpath', 'hillstone', 'stoneos', 'sangfor', 'ngaf', 'firewall',
@@ -629,7 +617,6 @@ const List<ToolMeta> kBatch1Tools = [
     icon: Icons.data_array_rounded,
     tone: NpTone.warn,
     offline: true,
-    badge: '新',
     keywords: ['cron', 'crontab', 'schedule', 'json', 'yaml', 'yml', 'toml', '定时', '计划任务', '配置转换'],
   ),
   ToolMeta(
@@ -641,7 +628,6 @@ const List<ToolMeta> kBatch1Tools = [
     icon: Icons.wb_iridescent_outlined,
     tone: NpTone.accent,
     offline: true,
-    badge: '新',
     keywords: ['optical', 'sfp', 'qsfp', 'dbm', 'mw', 'fiber', 'tx', 'rx', '光模块', '光功率', '光纤', '衰耗'],
   ),
   ToolMeta(
@@ -653,7 +639,6 @@ const List<ToolMeta> kBatch1Tools = [
     icon: Icons.router_outlined,
     tone: NpTone.ok,
     offline: true,
-    badge: '新',
     keywords: ['snmp', 'snmpwalk', 'snmpget', 'mib', 'oid', 'ifxtable', 'switch', '交换机', '接口', '流量', '巡检'],
   ),
   ToolMeta(
@@ -665,7 +650,6 @@ const List<ToolMeta> kBatch1Tools = [
     icon: Icons.article_outlined,
     tone: NpTone.warn,
     offline: true,
-    badge: '新',
     keywords: ['syslog', 'log', 'rfc3164', 'rfc5424', '514', '5140', '日志', '接收', '告警'],
   ),
   ToolMeta(
@@ -677,7 +661,6 @@ const List<ToolMeta> kBatch1Tools = [
     icon: Icons.grid_on_rounded,
     tone: NpTone.accent,
     offline: true,
-    badge: '新',
     keywords: ['ip', 'matrix', 'ipam', 'cidr', 'snapshot', 'diff', 'asset', 'heatmap', '矩阵', '资产', '热力图', '快照'],
   ),
   ToolMeta(
@@ -689,7 +672,6 @@ const List<ToolMeta> kBatch1Tools = [
     icon: Icons.compare_arrows_rounded,
     tone: NpTone.violet,
     offline: true,
-    badge: '新',
     keywords: ['twamp', 'twamp-light', 'rfc5357', '862', 'sla', 'jitter', 'rtt', '反射', '抖动', '双向'],
   ),
 ];

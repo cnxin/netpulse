@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:material_ui/material_ui.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import '../data/tool_registry.dart';
 import '../models/batch2_models.dart';
 import '../models/batch3_models.dart';
 import '../models/network_models.dart';
@@ -115,6 +116,7 @@ class AppController extends ChangeNotifier {
   static const _kOffline = 'np_offline';
   static const _kPrivacy = 'np_privacy';
   static const _kFavorites = 'np_favorites';
+  static const _kSeenToolBadges = 'np_seen_tool_badges';
   static const _kAliases = 'np_aliases';
   static const _kKnownIps = 'np_known_ips';
   static const _kWol = 'np_wol';
@@ -197,6 +199,7 @@ class AppController extends ChangeNotifier {
     ToolIds.dns,
     ToolIds.apiDebug,
   ];
+  Map<String, String> _seenToolBadges = {};
   Map<String, String> _deviceAliases = {};
   Set<String> _knownDeviceKeys = {};
   List<WolDevice> _wolDevices = [];
@@ -274,6 +277,23 @@ class AppController extends ChangeNotifier {
   List<CaptureEntry> get capturedEntries => List.unmodifiable(_capturedEntries);
   HarAnalysis? get harAnalysis => _harAnalysis;
   List<String> get favoriteTools => List.unmodifiable(_favoriteTools);
+  bool hasUnseenToolBadge(ToolMeta tool) =>
+      tool.badgeRev != null && _seenToolBadges[tool.id] != tool.badgeRev;
+
+  bool _markToolBadgeSeenInternal(String toolId) {
+    final meta = findToolMeta(toolId);
+    final rev = meta?.badgeRev;
+    if (rev == null || _seenToolBadges[toolId] == rev) return false;
+    _seenToolBadges = {..._seenToolBadges, toolId: rev};
+    _prefs?.setString(_kSeenToolBadges, jsonEncode(_seenToolBadges));
+    return true;
+  }
+
+  void markToolBadgeSeen(String toolId) {
+    if (_markToolBadgeSeenInternal(toolId)) {
+      notifyListeners();
+    }
+  }
   Map<String, String> get deviceAliases => Map.unmodifiable(_deviceAliases);
   Set<String> get knownDeviceKeys => Set.unmodifiable(_knownDeviceKeys);
   List<WolDevice> get wolDevices => List.unmodifiable(_wolDevices);
@@ -568,6 +588,16 @@ class AppController extends ChangeNotifier {
 
     _toolboxViewDesktop = parseView(_prefs!.getString(_kToolboxViewDesktop), ToolboxViewMode.card);
     _toolboxViewMobile = parseView(_prefs!.getString(_kToolboxViewMobile), ToolboxViewMode.grid);
+
+    final seenBadgesRaw = _prefs!.getString(_kSeenToolBadges);
+    if (seenBadgesRaw != null) {
+      try {
+        final decoded = jsonDecode(seenBadgesRaw);
+        if (decoded is Map) {
+          _seenToolBadges = decoded.map((k, v) => MapEntry(k.toString(), v.toString()));
+        }
+      } catch (_) {}
+    }
 
     final apiColRaw = _prefs!.getString(_kApiCollection);
     if (apiColRaw != null) {
@@ -942,10 +972,15 @@ class AppController extends ChangeNotifier {
     final current = _currentNavEntry();
 
     if (next == current) {
+      var changed = false;
+      if (next.tab == MainTab.toolbox && next.activeToolId != null) {
+        changed = _markToolBadgeSeenInternal(next.activeToolId!) || changed;
+      }
       if (pending != null) {
         _pending = pending;
-        notifyListeners();
+        changed = true;
       }
+      if (changed) notifyListeners();
       return;
     }
 
@@ -967,6 +1002,9 @@ class AppController extends ChangeNotifier {
     if (next.tab == MainTab.toolbox) {
       _activeToolId = next.activeToolId;
       _selectedToolCategory = next.toolCategory;
+      if (next.activeToolId != null) {
+        _markToolBadgeSeenInternal(next.activeToolId!);
+      }
     } else {
       _activeToolId = null;
     }

@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:ui' as ui;
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:xterm/xterm.dart';
@@ -34,14 +35,14 @@ const TerminalTheme kNetPulseTerminalTheme = TerminalTheme(
   searchHitForeground: Color(0xFF0B1120),
 );
 
-/// Platform-aware monospace font style for `xterm` with clean CJK fallbacks.
-TerminalStyle buildTerminalStyle() {
+/// Platform-aware monospace font style for `xterm` with clean CJK fallbacks and zoomable size.
+TerminalStyle buildTerminalStyle({double fontSize = 13.5}) {
   final family = PlatformInfo.isWindows
       ? 'Consolas'
       : (PlatformInfo.isMacOS ? 'Menlo' : 'monospace');
   return TerminalStyle(
-    fontSize: 13,
-    height: 1.3,
+    fontSize: fontSize.clamp(10.0, 24.0),
+    height: 1.28,
     fontFamily: family,
     fontFamilyFallback: const [
       'Consolas',
@@ -93,7 +94,16 @@ class NpTerminalInput extends StatefulWidget {
     this.terminalViewKey,
     this.autofocus = false,
     this.isConnected = false,
+    this.smartCtrlC = true,
     this.onSwitchTab,
+    this.onCopySelection,
+    this.onPasteRequest,
+    this.onRightClick,
+    this.onSelectionPointerUp,
+    this.onZoomIn,
+    this.onZoomOut,
+    this.onZoomReset,
+    this.onToggleZen,
   });
 
   final Terminal terminal;
@@ -104,7 +114,16 @@ class NpTerminalInput extends StatefulWidget {
   final GlobalKey<TerminalViewState>? terminalViewKey;
   final bool autofocus;
   final bool isConnected;
+  final bool smartCtrlC;
   final ValueChanged<int>? onSwitchTab;
+  final VoidCallback? onCopySelection;
+  final Future<void> Function()? onPasteRequest;
+  final void Function(Offset globalPosition, {required bool shiftPressed})? onRightClick;
+  final VoidCallback? onSelectionPointerUp;
+  final VoidCallback? onZoomIn;
+  final VoidCallback? onZoomOut;
+  final VoidCallback? onZoomReset;
+  final VoidCallback? onToggleZen;
 
   @override
   State<NpTerminalInput> createState() => NpTerminalInputState();
@@ -267,28 +286,71 @@ class NpTerminalInputState extends State<NpTerminalInput> with TextInputClient {
     final meta = HardwareKeyboard.instance.isMetaPressed;
     final isApple = PlatformInfo.isMacOS || PlatformInfo.isIOS;
 
-    // Copy selection (Cmd+C on Apple, Ctrl+Shift+C elsewhere; plain Ctrl+C sends SIGINT 0x03).
-    if ((isApple && meta && !ctrl && key == LogicalKeyboardKey.keyC) ||
-        (!isApple && ctrl && shift && !alt && !meta && key == LogicalKeyboardKey.keyC)) {
-      final sel = widget.controller.selection;
-      if (sel != null) {
-        final text = widget.terminal.buffer.getText(sel);
+    // F11 toggles Zen Focus Fullscreen on desktop.
+    if (key == LogicalKeyboardKey.f11 && !ctrl && !alt && !meta && widget.onToggleZen != null) {
+      widget.onToggleZen!();
+      return KeyEventResult.handled;
+    }
+
+    // Terminal font zoom shortcuts: Ctrl/Cmd + (= / + / - / 0).
+    final zoomMod = isApple ? (meta && !ctrl && !alt) : (ctrl && !alt && !meta);
+    if (zoomMod) {
+      if ((key == LogicalKeyboardKey.equal ||
+              key == LogicalKeyboardKey.add ||
+              key == LogicalKeyboardKey.numpadAdd) &&
+          widget.onZoomIn != null) {
+        widget.onZoomIn!();
+        return KeyEventResult.handled;
+      }
+      if ((key == LogicalKeyboardKey.minus || key == LogicalKeyboardKey.numpadSubtract) &&
+          widget.onZoomOut != null) {
+        widget.onZoomOut!();
+        return KeyEventResult.handled;
+      }
+      if ((key == LogicalKeyboardKey.digit0 || key == LogicalKeyboardKey.numpad0) &&
+          widget.onZoomReset != null) {
+        widget.onZoomReset!();
+        return KeyEventResult.handled;
+      }
+    }
+
+    // Copy selection: Cmd+C (Apple), Ctrl+Shift+C / Ctrl+Insert (Windows/Linux),
+    // and optional smart Ctrl+C when a text selection exists (plain Ctrl+C with no selection sends ^C).
+    final hasSelection = widget.controller.selection != null;
+    final isExplicitCopy = (isApple && meta && !ctrl && key == LogicalKeyboardKey.keyC) ||
+        (!isApple && ctrl && shift && !alt && !meta && key == LogicalKeyboardKey.keyC) ||
+        (!isApple && ctrl && !shift && !alt && !meta && key == LogicalKeyboardKey.insert);
+    final isSmartCtrlC =
+        widget.smartCtrlC && !isApple && ctrl && !shift && !alt && !meta && key == LogicalKeyboardKey.keyC && hasSelection;
+
+    if (isExplicitCopy || isSmartCtrlC) {
+      if (widget.onCopySelection != null) {
+        widget.onCopySelection!();
+      } else if (hasSelection) {
+        final text = widget.terminal.buffer.getText(widget.controller.selection!);
         if (text.isNotEmpty) unawaited(Clipboard.setData(ClipboardData(text: text)));
+        widget.controller.clearSelection();
       }
       return KeyEventResult.handled;
     }
 
-    // Paste clipboard (Cmd+V on Apple, Ctrl+V / Ctrl+Shift+V elsewhere).
-    if ((isApple && meta && !ctrl && key == LogicalKeyboardKey.keyV) ||
-        (!isApple && ctrl && !alt && !meta && key == LogicalKeyboardKey.keyV)) {
-      unawaited(Clipboard.getData(Clipboard.kTextPlain).then((data) {
-        final text = data?.text;
-        if (text != null && text.isNotEmpty) {
-          widget.terminal.paste(text);
-          widget.onScrollToBottom();
-          _scheduleRectSync();
-        }
-      }));
+    // Paste clipboard: Cmd+V (Apple), Ctrl+V / Ctrl+Shift+V / Shift+Insert (Windows/Linux).
+    final isPaste = (isApple && meta && !ctrl && key == LogicalKeyboardKey.keyV) ||
+        (!isApple && ctrl && !alt && !meta && key == LogicalKeyboardKey.keyV) ||
+        (!isApple && shift && !ctrl && !alt && !meta && key == LogicalKeyboardKey.insert);
+    if (isPaste) {
+      if (widget.onPasteRequest != null) {
+        unawaited(widget.onPasteRequest!());
+      } else {
+        unawaited(Clipboard.getData(Clipboard.kTextPlain).then((data) {
+          final text = data?.text;
+          if (text != null && text.isNotEmpty) {
+            widget.terminal.paste(text);
+            widget.onScrollToBottom();
+            _scheduleRectSync();
+          }
+        }));
+      }
       return KeyEventResult.handled;
     }
 
@@ -514,9 +576,38 @@ class NpTerminalInputState extends State<NpTerminalInput> with TextInputClient {
 
   @override
   Widget build(BuildContext context) {
+    final isApple = PlatformInfo.isMacOS || PlatformInfo.isIOS;
     return Listener(
       behavior: HitTestBehavior.translucent,
-      onPointerDown: (_) => requestKeyboard(),
+      onPointerDown: (e) {
+        if ((e.buttons & kSecondaryMouseButton) != 0) {
+          widget.onRightClick?.call(
+            e.position,
+            shiftPressed: HardwareKeyboard.instance.isShiftPressed,
+          );
+          return;
+        }
+        requestKeyboard();
+      },
+      onPointerUp: (_) {
+        if (widget.controller.selection != null) {
+          widget.onSelectionPointerUp?.call();
+        }
+      },
+      onPointerSignal: (signal) {
+        if (signal is PointerScrollEvent) {
+          final zoomMod = isApple
+              ? HardwareKeyboard.instance.isMetaPressed
+              : HardwareKeyboard.instance.isControlPressed;
+          if (zoomMod && signal.scrollDelta.dy != 0) {
+            if (signal.scrollDelta.dy < 0) {
+              widget.onZoomIn?.call();
+            } else {
+              widget.onZoomOut?.call();
+            }
+          }
+        }
+      },
       child: Focus(
         focusNode: widget.focusNode,
         autofocus: widget.autofocus,

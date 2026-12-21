@@ -128,19 +128,24 @@ class _AppShellState extends State<AppShell> {
     );
 
     if (isDesktop) {
+      final isZen = ctrl.terminalZenMode;
+      final showSidebar = !isZen && !ctrl.desktopSidebarCollapsed;
+      final contentWidth = showSidebar ? (width - AppShell._sidebarWidth) : width;
       return Scaffold(
         backgroundColor: t.canvas,
         body: Row(
           children: [
-            _DesktopSidebar(
-              width: AppShell._sidebarWidth,
-              ctrl: ctrl,
-              workspaceItems: AppShell._workspaceItems,
-            ),
+            if (showSidebar)
+              _DesktopSidebar(
+                width: AppShell._sidebarWidth,
+                ctrl: ctrl,
+                workspaceItems: AppShell._workspaceItems,
+              ),
             Expanded(
               child: Column(
                 children: [
-                  _TopStatusBar(ctrl: ctrl, isDesktop: true, width: width - AppShell._sidebarWidth),
+                  if (!isZen)
+                    _TopStatusBar(ctrl: ctrl, isDesktop: true, width: contentWidth),
                   Expanded(child: body),
                 ],
               ),
@@ -581,7 +586,15 @@ class _TopStatusBar extends StatelessWidget {
       ),
       child: Row(
         children: [
-          if (isDesktop)
+          if (isDesktop) ...[
+            _TopIconBtn(
+              key: const Key('desktop_sidebar_toggle'),
+              icon: ctrl.desktopSidebarCollapsed ? Icons.menu_rounded : Icons.menu_open_rounded,
+              tooltip: ctrl.desktopSidebarCollapsed ? '展开左侧导航栏' : '收起左侧导航栏',
+              active: ctrl.desktopSidebarCollapsed,
+              onTap: ctrl.toggleDesktopSidebar,
+            ),
+            const SizedBox(width: 8),
             Expanded(
               child: activeTool != null
                   ? _ToolBreadcrumb(ctrl: ctrl, tool: activeTool)
@@ -614,8 +627,8 @@ class _TopStatusBar extends StatelessWidget {
                         ],
                       ],
                     ),
-            )
-          else
+            ),
+          ] else
             Expanded(
               child: Row(
                 children: [

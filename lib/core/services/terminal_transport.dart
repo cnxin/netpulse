@@ -24,7 +24,8 @@ abstract class TerminalTransport {
   Future<void> close();
 }
 
-/// Stateful streaming decoder/encoder supporting UTF-8, GBK, and Latin-1 across chunk boundaries.
+/// Stateful streaming decoder/encoder supporting Auto (UTF-8/GBK), UTF-8, GBK, and Latin-1
+/// across chunk boundaries (v2.9.0).
 class TerminalStreamCodec {
   TerminalStreamCodec(this._charset) {
     _resetDecoder();
@@ -32,16 +33,21 @@ class TerminalStreamCodec {
 
   TerminalCharset _charset;
   final List<int> _gbkCarry = <int>[];
+  final List<int> _autoCarry = <int>[];
+  bool _autoDetectedGbk = false;
   late StringConversionSink _utf8Sink;
   late ByteConversionSink _utf8In;
   final StringBuffer _utf8Buf = StringBuffer();
 
   TerminalCharset get charset => _charset;
+  bool get autoDetectedGbk => _autoDetectedGbk;
 
   set charset(TerminalCharset next) {
     if (_charset == next) return;
     _charset = next;
     _gbkCarry.clear();
+    _autoCarry.clear();
+    _autoDetectedGbk = false;
     _resetDecoder();
   }
 
@@ -50,9 +56,208 @@ class TerminalStreamCodec {
     _utf8In = const Utf8Decoder(allowMalformed: true).startChunkedConversion(_utf8Sink);
   }
 
+  static bool _isValidGbkPair(int b1, int b2) =>
+      b1 >= 0x81 && b1 <= 0xFE && b2 >= 0x40 && b2 <= 0xFE && b2 != 0x7F;
+
+  /// Trailing incomplete UTF-8 sequence length (0..3) at the end of [data].
+  static int _trailingIncompleteUtf8Len(Uint8List data) {
+    final len = data.length;
+    if (len == 0) return 0;
+    // Check last 1..3 bytes for a valid UTF-8 lead byte missing continuation bytes.
+    final maxBack = len < 3 ? len : 3;
+    for (var back = 1; back <= maxBack; back++) {
+      final idx = len - back;
+      final b = data[idx];
+      int expected = 0;
+      if (b >= 0xC2 && b <= 0xDF) {
+        expected = 2;
+      } else if (b >= 0xE0 && b <= 0xEF) {
+        expected = 3;
+      } else if (b >= 0xF0 && b <= 0xF4) {
+        expected = 4;
+      } else {
+        continue;
+      }
+      if (back < expected) {
+        // Verify bytes after lead are valid continuation bytes (0x80..0xBF).
+        var validCont = true;
+        for (var j = idx + 1; j < len; j++) {
+          if ((data[j] & 0xC0) != 0x80) {
+            validCont = false;
+            break;
+          }
+        }
+        if (validCont) return back;
+      }
+    }
+    return 0;
+  }
+
+  String _decodeAuto(Uint8List bytes) {
+    final merged = _autoCarry.isEmpty ? bytes : Uint8List.fromList([..._autoCarry, ...bytes]);
+    _autoCarry.clear();
+    if (merged.isEmpty) return '';
+
+    // 1. Fast path: pure ASCII
+    var hasHigh = false;
+    for (final b in merged) {
+      if (b >= 0x80) {
+        hasHigh = true;
+        break;
+      }
+    }
+    if (!hasHigh) {
+      return String.fromCharCodes(merged);
+    }
+
+    String? tryWholeGbk() {
+      var i = 0;
+      var usable = merged.length;
+      var hasGbkPair = false;
+      while (i < merged.length) {
+        final b = merged[i];
+        if (b < 0x80) {
+          i++;
+        } else if (i + 1 < merged.length && _isValidGbkPair(b, merged[i + 1])) {
+          hasGbkPair = true;
+          i += 2;
+        } else if (i == merged.length - 1 && b >= 0x81 && b <= 0xFE) {
+          usable = i;
+          break;
+        } else {
+          return null;
+        }
+      }
+      if (!hasGbkPair) return null;
+      try {
+        final decoded = const cs.GbkCodec(allowMalformed: false)
+            .decode(Uint8List.sublistView(merged, 0, usable));
+        if (decoded.contains('\uFFFD')) return null;
+        if (usable < merged.length) {
+          _autoCarry.add(merged[usable]);
+        }
+        _autoDetectedGbk = true;
+        return decoded;
+      } catch (_) {
+        return null;
+      }
+    }
+
+    String? tryWholeUtf8() {
+      final tailUtf8 = _trailingIncompleteUtf8Len(merged);
+      final usableUtf8 = merged.length - tailUtf8;
+      if (usableUtf8 > 0) {
+        try {
+          final decoded = utf8.decode(Uint8List.sublistView(merged, 0, usableUtf8), allowMalformed: false);
+          if (tailUtf8 > 0) {
+            _autoCarry.addAll(merged.sublist(usableUtf8));
+          }
+          return decoded;
+        } catch (_) {
+          return null;
+        }
+      } else if (tailUtf8 > 0) {
+        _autoCarry.addAll(merged);
+        return '';
+      }
+      return null;
+    }
+
+    // 2. Whole-chunk strict decode: prefer GBK once a GBK session is detected, otherwise UTF-8 first then GBK.
+    if (_autoDetectedGbk) {
+      final gbkWhole = tryWholeGbk();
+      if (gbkWhole != null) return gbkWhole;
+      final utfWhole = tryWholeUtf8();
+      if (utfWhole != null) return utfWhole;
+    } else {
+      final utfWhole = tryWholeUtf8();
+      if (utfWhole != null) return utfWhole;
+      final gbkWhole = tryWholeGbk();
+      if (gbkWhole != null) return gbkWhole;
+    }
+
+    // 3. Mixed fallback for legacy network gear (H3C / Huawei / Ruijie) with stray high bytes:
+    //    - Valid 3/4-byte UTF-8 (CJK/symbols) -> UTF-8 (unless already in GBK mode)
+    //    - Valid GBK double-byte pairs -> GBK (checked BEFORE 2-byte UTF-8 because GBK pairs often collide with 2-byte UTF-8)
+    //    - Valid 2-byte UTF-8 -> UTF-8
+    //    - Orphan Telnet/control high bytes (0x80..0x9F, 0xFF, stray invalid bytes) -> silently dropped
+    //      instead of emitting U+FFFD replacement diamonds.
+    final out = StringBuffer();
+    var i = 0;
+    while (i < merged.length) {
+      final b = merged[i];
+      if (b < 0x80) {
+        out.writeCharCode(b);
+        i++;
+        continue;
+      }
+      // Prefer 3/4-byte UTF-8 when not already in GBK mode.
+      if (!_autoDetectedGbk) {
+        var utfLen = 0;
+        if (b >= 0xE0 &&
+            b <= 0xEF &&
+            i + 2 < merged.length &&
+            (merged[i + 1] & 0xC0) == 0x80 &&
+            (merged[i + 2] & 0xC0) == 0x80) {
+          utfLen = 3;
+        } else if (b >= 0xF0 &&
+            b <= 0xF4 &&
+            i + 3 < merged.length &&
+            (merged[i + 1] & 0xC0) == 0x80 &&
+            (merged[i + 2] & 0xC0) == 0x80 &&
+            (merged[i + 3] & 0xC0) == 0x80) {
+          utfLen = 4;
+        }
+        if (utfLen > 0) {
+          try {
+            out.write(utf8.decode(Uint8List.sublistView(merged, i, i + utfLen), allowMalformed: false));
+            i += utfLen;
+            continue;
+          } catch (_) {}
+        }
+      }
+
+      // Check trailing lone GBK lead byte at end of chunk (hold for next chunk)
+      if (i == merged.length - 1 && b >= 0x81 && b <= 0xFE) {
+        _autoCarry.add(b);
+        break;
+      }
+
+      // Check valid GBK double-byte pair (0x81..0xFE, 0x40..0xFE != 0x7F)
+      // Exclude obvious repeated Telnet IAC option bytes (0xFA..0xFF followed by 0x00..0x3F)
+      if (i + 1 < merged.length && _isValidGbkPair(b, merged[i + 1])) {
+        try {
+          final ch = const cs.GbkCodec(allowMalformed: false)
+              .decode(Uint8List.sublistView(merged, i, i + 2));
+          if (ch.isNotEmpty && !ch.contains('\uFFFD')) {
+            _autoDetectedGbk = true;
+            out.write(ch);
+            i += 2;
+            continue;
+          }
+        } catch (_) {}
+      }
+
+      // Fallback to 2-byte UTF-8 only if not valid GBK
+      if (b >= 0xC2 && b <= 0xDF && i + 1 < merged.length && (merged[i + 1] & 0xC0) == 0x80) {
+        try {
+          out.write(utf8.decode(Uint8List.sublistView(merged, i, i + 2), allowMalformed: false));
+          i += 2;
+          continue;
+        } catch (_) {}
+      }
+
+      // Drop orphan invalid high byte (e.g., reflected Telnet 0xFF/0xFB..0xFE or C1 control garbage)
+      i++;
+    }
+    return out.toString();
+  }
+
   String decode(Uint8List bytes) {
     if (bytes.isEmpty) return '';
     switch (_charset) {
+      case TerminalCharset.auto:
+        return _decodeAuto(bytes);
       case TerminalCharset.latin1:
         return latin1.decode(bytes);
       case TerminalCharset.utf8:
@@ -87,6 +292,9 @@ class TerminalStreamCodec {
   Uint8List encode(String text) {
     if (text.isEmpty) return Uint8List(0);
     return switch (_charset) {
+      TerminalCharset.auto => _autoDetectedGbk
+          ? Uint8List.fromList(const cs.GbkCodec(allowMalformed: true).encode(text))
+          : Uint8List.fromList(utf8.encode(text)),
       TerminalCharset.utf8 => Uint8List.fromList(utf8.encode(text)),
       TerminalCharset.latin1 => Uint8List.fromList(text.codeUnits.map((c) => c & 0xFF).toList()),
       TerminalCharset.gbk => Uint8List.fromList(const cs.GbkCodec(allowMalformed: true).encode(text)),

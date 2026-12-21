@@ -2,7 +2,7 @@
   <img src="assets/icon/netpulse_icon.png" width="84" height="84" alt="NetPulse Logo" />
 </p>
 
-<h1 align="center">NetPulse v2.8.1</h1>
+<h1 align="center">NetPulse v2.9.0</h1>
 
 <p align="center">
   跨平台现代网络诊断、开发与网工运维工具箱，基于 <strong>Flutter</strong> 构建（<strong>MIT 开源许可</strong>）。<br />
@@ -21,7 +21,7 @@
 | **macOS (Apple Silicon)** | `NetPulse-v*-macos-arm64.zip` | [下载最新版](https://github.com/cnxin/netpulse/releases/latest) | 已启用 **Hardened Runtime** 并移除 `get-task-allow`；因无付费 Apple Developer ID 证书故为 Ad-hoc 签名（无公证）。安全起见建议先用下方命令校验源码溯源，或直接从源码自行构建 |
 | **iOS (无签名)** | `NetPulse-v*-ios-unsigned.ipa` | [下载最新版](https://github.com/cnxin/netpulse/releases/latest) | 需使用个人 Apple ID 通过 Sideloadly / AltStore / SideStore / Xcode 签名安装 |
 
-> **二进制溯源校验（推荐）**：每个正式版资产均附带 `SHA256SUMS.txt` 与 GitHub 构建溯源证明，可通过 GitHub CLI 验证二进制确由本仓库公开源码在 GitHub Actions 编译：`gh attestation verify NetPulse-v2.8.1-macos-arm64.zip --repo cnxin/netpulse`。
+> **二进制溯源校验（推荐）**：每个正式版资产均附带 `SHA256SUMS.txt` 与 GitHub 构建溯源证明，可通过 GitHub CLI 验证二进制确由本仓库公开源码在 GitHub Actions 编译：`gh attestation verify NetPulse-v2.9.0-macos-arm64.zip --repo cnxin/netpulse`。
 >
 > 完整产品设计、四端平台权限矩阵与分批路线图见 [docs/design-plan.md](docs/design-plan.md)。Linux 服务器无界面打流伴侣脚本见 [tools/netpulse-bench.py](tools/netpulse-bench.py)（Python 3.8+）与 [tools/netpulse-bench.mjs](tools/netpulse-bench.mjs)（Node.js 18+）。
 
@@ -79,7 +79,13 @@
 
 > 完整更新日志与 Release 自动提取说明见 [CHANGELOG.md](CHANGELOG.md)；各历史版本安装包与 `SHA256SUMS.txt` 请前往 [Releases 页面](https://github.com/cnxin/netpulse/releases)。
 
-### v2.8.1 — 安全复审专项维护更新（当前版本 ✅）
+### v2.9.0 — 全协议终端体验大升级：视野扩展、Telnet 乱码根治、命令行编辑区与右键复制粘贴（当前版本 ✅）
+- **终端空间释放与自由缩放**：新增外层主导航栏折叠开关、`F11` 专注全屏模式、连接成功后自动收起连接栏、单行合并顶栏与精简工具栏；左侧会话栏与底部停靠区支持拖拽调宽/调高；支持 `A±` / `Ctrl+滚轮` / `Ctrl+±/0` 实时缩放字号（`10–24px`）与 `列×行` 网格显示。
+- **类 SecureCRT 底部命令行编辑区**：支持单行/多行脚本编辑、`↑/↓` 历史回溯、当前/全部标签发送与安全慢发；点击快捷按钮**默认先填入命令行**便于改参核对（可选开启「快捷直发」，高危命令始终先填入）。
+- **Telnet 登录乱码彻底修复**：重写 RFC 1143 Q-Method 协商状态机（防乒乓与重复回显、剥离 `CR NUL` / `NUL`、`TTYPE` 逐级回退与预缓冲），并将默认字符集升级为 **自动 (UTF-8/GBK)**（跨分片自动识别与游离高字节清洗，消除 `` 乱码）。
+- **桌面端右键与智能复制粘贴**：默认右键弹出完整上下文菜单，支持一键切换「网工极速模式」（选中自动复制 / 右键直接粘贴 / `Shift+右键` 开菜单）；补齐智能 `Ctrl+C`、`Ctrl/Shift+Insert` 与多行粘贴安全预览确认（支持一键放入命令行、慢粘贴或直粘）。
+
+### v2.8.1 — 安全复审专项维护更新
 - **P1 关键修复**：ICP 凭据与服务地址严格绑定并支持锁库期变更持久化失效（杜绝解锁复活旧凭据）；消除配置快照保存期间并发锁库的“假加密”竞态（加密条件失效即中止保存，绝不降级明文）。
 - **P2 凭据、快照与隐私加固**：凭据库重置新增破坏性二次确认、加密快照数量统计、脱敏备份与关联清理；冷启动严格等待偏好加载完成后再决定是否检查更新或触发公网探针；补齐 JSON 数组/对象、IPv6/ICP 内联 URL 与 HAR 头/正文 IP 深度脱敏；防止解锁覆盖锁库期间修改的 API 请求与删除的环境变量；新增 `≤ v2.7.0` 旧版未加密快照检测与一键 AES 加密/批量脱敏迁移。
 - **P2/P3 自更新与供应链统一**：应用内自更新新增安装前二次 SHA-256 复验、GitHub SLSA 构建来源证明核验（伪造硬阻断 + 限流/断网警示确认）及 macOS/Windows 新版启动存活检测与失败自动回滚；备用发布工作流 `publish-run.yml` 同步锁定 40 位 Commit SHA 并接入构建溯源证明。

@@ -22,6 +22,7 @@ enum TerminalProtocol {
 }
 
 enum TerminalCharset {
+  auto('auto', '自动 (UTF-8/GBK)'),
   utf8('utf8', 'UTF-8'),
   gbk('gbk', 'GBK'),
   latin1('latin1', 'Latin-1');
@@ -31,9 +32,10 @@ enum TerminalCharset {
   final String label;
 
   static TerminalCharset fromWire(String? w) => switch (w) {
+        'utf8' => TerminalCharset.utf8,
         'gbk' => TerminalCharset.gbk,
         'latin1' => TerminalCharset.latin1,
-        _ => TerminalCharset.utf8,
+        _ => TerminalCharset.auto,
       };
 }
 
@@ -84,7 +86,7 @@ class TerminalSessionProfile {
     this.port = 22,
     this.username = 'root',
     this.authType = 'password', // 'password' | 'key'
-    this.charset = TerminalCharset.utf8,
+    this.charset = TerminalCharset.auto,
     this.backspaceAsBs = false, // false = DEL (0x7F), true = BS (0x08)
     this.serialPath = '',
     this.baudRate = 9600,

@@ -3,8 +3,10 @@ import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:file_selector/file_selector.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:xterm/xterm.dart';
 
 import '../../../core/models/network_models.dart';
@@ -212,9 +214,35 @@ class _TerminalPageState extends State<TerminalPage> {
   bool _persistedLoaded = false;
   PendingNavigation? _pendingTarget;
 
-  // Layout toggles
-  bool _showLeft = true;
+  // Persisted terminal UI preferences (v2.9.0)
+  static const _kUiShowLeft = 'np_term_ui_show_left';
+  static const _kUiShowBottom = 'np_term_ui_show_bottom';
+  static const _kUiLeftWidth = 'np_term_ui_left_width';
+  static const _kUiBottomHeight = 'np_term_ui_bottom_height';
+  static const _kUiFontSize = 'np_term_ui_font_size';
+  static const _kUiRightClickDirect = 'np_term_ui_rc_direct';
+  static const _kUiQuickBtnDirect = 'np_term_ui_qb_direct';
+  static const _kUiCmdMultiline = 'np_term_ui_cmd_multiline';
+
+  static final RegExp _dangerousCmdRe = RegExp(
+    r'\b(reload|reboot|reset|format|erase|shutdown|poweroff|halt|mkfs|delete\s+/unreserved)\b|rm\s+-rf|write\s+erase',
+    caseSensitive: false,
+  );
+
+  // Layout toggles & resizable dimensions
+  bool _showLeft = false;
+  bool _showConnectBar = true;
   bool _showBottom = true;
+  double _leftWidth = 220.0;
+  double _bottomHeight = 162.0;
+  double _fontSize = 13.5;
+  bool _rightClickDirectPaste = false; // A1: false = context menu; true = 网工极速模式
+  bool _quickBtnDirectSend = false; // A3: false = fill bottom command editor; true = direct send (except high-risk)
+  bool _cmdMultiline = false;
+  bool _cmdTargetAll = false;
+  int _cmdHistoryIdx = -1;
+  String _cmdDraftBackup = '';
+
   String _leftPane = 'sessions'; // sessions | monitor
   String _bottomPane = 'buttons'; // buttons | sftp
   String _mobilePane = 'term'; // term | sessions | sftp | monitor | buttons
@@ -226,8 +254,12 @@ class _TerminalPageState extends State<TerminalPage> {
   bool _broadcastAll = false;
   final Set<String> _broadcastTabIds = {};
   final _broadcastCtrl = TextEditingController();
+  final _cmdCtrl = TextEditingController();
+  late final FocusNode _cmdFocusNode = FocusNode(onKeyEvent: _onCmdKeyEvent);
   final _searchCtrl = TextEditingController();
   final _sessionFilterCtrl = TextEditingController();
+  int _lastGridW = 0;
+  int _lastGridH = 0;
 
   _TermTab get _tab => _tabs[_activeIdx.clamp(0, _tabs.length - 1)];
 
@@ -302,6 +334,8 @@ class _TerminalPageState extends State<TerminalPage> {
   @override
   void dispose() {
     _broadcastCtrl.dispose();
+    _cmdCtrl.dispose();
+    _cmdFocusNode.dispose();
     _searchCtrl.dispose();
     _sessionFilterCtrl.dispose();
     for (final tab in _tabs) {
@@ -310,6 +344,33 @@ class _TerminalPageState extends State<TerminalPage> {
     super.dispose();
   }
 
+  Future<void> _saveUiPrefs() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setBool(_kUiShowLeft, _showLeft);
+      await prefs.setBool(_kUiShowBottom, _showBottom);
+      await prefs.setDouble(_kUiLeftWidth, _leftWidth);
+      await prefs.setDouble(_kUiBottomHeight, _bottomHeight);
+      await prefs.setDouble(_kUiFontSize, _fontSize);
+      await prefs.setBool(_kUiRightClickDirect, _rightClickDirectPaste);
+      await prefs.setBool(_kUiQuickBtnDirect, _quickBtnDirectSend);
+      await prefs.setBool(_kUiCmdMultiline, _cmdMultiline);
+    } catch (_) {}
+  }
+
+  String _fmtFontSize(double v) => v == v.roundToDouble() ? '${v.round()}' : v.toStringAsFixed(1);
+
+  void _setFontSize(double next) {
+    final v = (((next * 2).round() / 2.0).clamp(10.0, 24.0)).toDouble();
+    if ((v - _fontSize).abs() < 0.01) return;
+    setState(() => _fontSize = v);
+    unawaited(_saveUiPrefs());
+  }
+
+  void _zoomIn() => _setFontSize(_fontSize + 1.0);
+  void _zoomOut() => _setFontSize(_fontSize - 1.0);
+  void _zoomReset() => _setFontSize(13.5);
+
   Future<void> _loadPersisted() async {
     final results = await Future.wait([
       TerminalStore.loadProfiles(),
@@ -317,15 +378,27 @@ class _TerminalPageState extends State<TerminalPage> {
       TerminalStore.loadQuickButtons(),
       CredentialVault.instance.hasVault(),
       TerminalStore.loadHighlightRules(),
+      SharedPreferences.getInstance(),
     ]);
     if (!mounted) return;
+    final loadedProfiles = results[0] as List<TerminalSessionProfile>;
     final loadedRules = results[4] as List<HighlightRule>;
+    final prefs = results[5] as SharedPreferences;
+    final savedShowLeft = prefs.getBool(_kUiShowLeft);
     setState(() {
-      _savedProfiles = results[0] as List<TerminalSessionProfile>;
+      _savedProfiles = loadedProfiles;
       _knownHosts = results[1] as Map<String, KnownHostEntry>;
       _quickButtons = results[2] as List<QuickButton>;
       _hasVault = results[3] as bool;
       _highlightRules = loadedRules;
+      _showLeft = savedShowLeft ?? loadedProfiles.isNotEmpty;
+      _showBottom = prefs.getBool(_kUiShowBottom) ?? true;
+      _leftWidth = (prefs.getDouble(_kUiLeftWidth) ?? 220.0).clamp(160.0, 360.0).toDouble();
+      _bottomHeight = (prefs.getDouble(_kUiBottomHeight) ?? 162.0).clamp(124.0, 340.0).toDouble();
+      _fontSize = (prefs.getDouble(_kUiFontSize) ?? 13.5).clamp(10.0, 24.0).toDouble();
+      _rightClickDirectPaste = prefs.getBool(_kUiRightClickDirect) ?? false;
+      _quickBtnDirectSend = prefs.getBool(_kUiQuickBtnDirect) ?? false;
+      _cmdMultiline = prefs.getBool(_kUiCmdMultiline) ?? false;
       _persistedLoaded = true;
       for (final tab in _tabs) {
         tab.highlighter.setRules(loadedRules);
@@ -334,7 +407,7 @@ class _TerminalPageState extends State<TerminalPage> {
     _applyPendingTarget();
   }
 
-  _TermTab _addTab({TerminalSessionProfile? profile}) {
+  _TermTab _addTab({TerminalSessionProfile? profile, bool expandConnectBar = false}) {
     final seq = _tabSeq++;
     final prof = profile ?? TerminalSessionProfile(id: 'tmp_$seq', name: '新会话');
     final tab = _TermTab(id: 'tab_$seq', profile: prof);
@@ -344,6 +417,7 @@ class _TerminalPageState extends State<TerminalPage> {
     setState(() {
       _tabs.add(tab);
       _activeIdx = _tabs.length - 1;
+      if (expandConnectBar) _showConnectBar = true;
     });
     return tab;
   }
@@ -354,7 +428,7 @@ class _TerminalPageState extends State<TerminalPage> {
         : 'SSH · Telnet · Serial Console';
     tab.terminal.write(
       '\x1B[1;36mNetPulse 全协议终端工作台\x1B[0m  \x1B[90m($protos)\x1B[0m\r\n'
-      '\x1B[90m• 在上方选择协议并填写主机/串口后点击「连接」；支持多标签（Alt+1..9 切换）、自定义高亮规则、行时间戳与配置快照抓取。\r\n'
+      '\x1B[90m• 连接成功后自动收起连接栏；支持 Ctrl+滚轮/A± 缩放、F11 专注全屏、右键复制粘贴与底部命令行编辑。\r\n'
       '• 默认凭据仅保存在当前会话内存；如需持久化保存，请在「会话」面板解锁/创建本地加密凭据库。\x1B[0m\r\n\r\n',
     );
   }
@@ -394,6 +468,13 @@ class _TerminalPageState extends State<TerminalPage> {
     };
     tab.terminal.onResize = (int w, int h, int pw, int ph) {
       tab.transport?.resize(w, h);
+      if (tab == _tab && (w != _lastGridW || h != _lastGridH)) {
+        _lastGridW = w;
+        _lastGridH = h;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (mounted) setState(() {});
+        });
+      }
     };
   }
 
@@ -774,6 +855,7 @@ class _TerminalPageState extends State<TerminalPage> {
         tab.statusMessage = '已连接 · ${tab.profile.endpointLabel}';
         tab.dtr = true;
         tab.rts = true;
+        _showConnectBar = false;
       });
       tab.terminal.write('\x1B[32m[NetPulse] 已连接。\x1B[0m\r\n');
       tab.inputKey.currentState?.requestKeyboard();
@@ -1144,28 +1226,40 @@ class _TerminalPageState extends State<TerminalPage> {
     tab.scrollController.jumpTo(maxExt * ratio);
   }
 
-  Future<void> _startSlowPaste(_TermTab tab) async {
+  String _protocolEol(_TermTab tab) =>
+      (tab.profile.protocol == TerminalProtocol.ssh || tab.profile.protocol == TerminalProtocol.local)
+          ? '\r'
+          : switch (tab.profile.lineEnding) {
+              'lf' => '\n',
+              'crlf' => '\r\n',
+              _ => '\r',
+            };
+
+  String _protocolLineEndingName(_TermTab tab) =>
+      (tab.profile.protocol == TerminalProtocol.ssh || tab.profile.protocol == TerminalProtocol.local)
+          ? 'cr'
+          : tab.profile.lineEnding;
+
+  Future<void> _runSlowPasteText(
+    _TermTab tab,
+    String text, {
+    int? lineDelayMs,
+    int charDelayMs = 0,
+  }) async {
     if (!tab.isConnected) {
       showNotice(context, '请先连接会话');
       return;
     }
-    final cfg = await showSlowPasteDialog(
-      context,
-      defaultLineDelayMs: tab.profile.protocol == TerminalProtocol.serial ? 150 : 60,
-    );
-    if (cfg == null || !mounted || !tab.isConnected) return;
     setState(() {
       tab.slowPasting = true;
       tab.slowPasteCancel = false;
       tab.slowPasteProgress = '准备发送…';
     });
     await sendSlowPaste(
-      text: cfg.text,
-      lineEnding: (tab.profile.protocol == TerminalProtocol.ssh || tab.profile.protocol == TerminalProtocol.local)
-          ? 'cr'
-          : tab.profile.lineEnding,
-      lineDelayMs: cfg.lineDelayMs,
-      charDelayMs: cfg.charDelayMs,
+      text: text,
+      lineEnding: _protocolLineEndingName(tab),
+      lineDelayMs: lineDelayMs ?? (tab.profile.protocol == TerminalProtocol.serial ? 150 : 60),
+      charDelayMs: charDelayMs,
       writeText: (s) => tab.transport?.write(tab.codec.encode(s)),
       isCancelled: () => tab.slowPasteCancel || !tab.isConnected,
       onProgress: (sent, total) {
@@ -1178,6 +1272,24 @@ class _TerminalPageState extends State<TerminalPage> {
       tab.slowPasting = false;
       tab.slowPasteProgress = '';
     });
+  }
+
+  Future<void> _startSlowPaste(_TermTab tab) async {
+    if (!tab.isConnected) {
+      showNotice(context, '请先连接会话');
+      return;
+    }
+    final cfg = await showSlowPasteDialog(
+      context,
+      defaultLineDelayMs: tab.profile.protocol == TerminalProtocol.serial ? 150 : 60,
+    );
+    if (cfg == null || !mounted || !tab.isConnected) return;
+    await _runSlowPasteText(
+      tab,
+      cfg.text,
+      lineDelayMs: cfg.lineDelayMs,
+      charDelayMs: cfg.charDelayMs,
+    );
   }
 
   Future<void> _toggleLogging(_TermTab tab) async {
@@ -1208,6 +1320,503 @@ class _TerminalPageState extends State<TerminalPage> {
     }
   }
 
+  void _copyTerminalSelection(_TermTab tab, {bool fallbackBuffer = false}) {
+    final sel = tab.controller.selection;
+    if (sel != null) {
+      final text = tab.terminal.buffer.getText(sel);
+      if (text.isNotEmpty) {
+        unawaited(copyWithToast(context, text, label: '已复制选中文本'));
+      }
+      tab.controller.clearSelection();
+      setState(() {});
+      return;
+    }
+    if (fallbackBuffer) {
+      final text = tab.terminal.buffer.getText();
+      unawaited(copyWithToast(context, text, label: '已复制终端缓冲'));
+    }
+  }
+
+  void _selectAllTerminalBuffer(_TermTab tab) {
+    final buf = tab.terminal.buffer;
+    if (buf.height <= 0) return;
+    final lastY = buf.height - 1;
+    final lastLen = buf.lines[lastY].length;
+    tab.controller.setSelection(
+      buf.createAnchor(0, 0),
+      buf.createAnchor(lastLen, lastY),
+    );
+    setState(() {});
+  }
+
+  void _handleSelectionPointerUp(_TermTab tab) {
+    if (!_rightClickDirectPaste) return;
+    final sel = tab.controller.selection;
+    if (sel == null) return;
+    final text = tab.terminal.buffer.getText(sel);
+    if (text.isEmpty) return;
+    unawaited(Clipboard.setData(ClipboardData(text: text)));
+    showNotice(context, '已自动复制选中文本（极速模式）');
+  }
+
+  void _putIntoCommandEditor(String text, {bool? forceMultiline, bool focus = true}) {
+    final normalized = text.replaceAll('\r\n', '\n').replaceAll('\r', '\n');
+    final needsMultiline = forceMultiline ?? normalized.contains('\n');
+    setState(() {
+      _showBottom = true;
+      _bottomPane = 'buttons';
+      if (needsMultiline) _cmdMultiline = true;
+      _cmdHistoryIdx = -1;
+      _cmdCtrl.text = normalized;
+      _cmdCtrl.selection = TextSelection.collapsed(offset: normalized.length);
+    });
+    if (needsMultiline) unawaited(_saveUiPrefs());
+    if (focus) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) _cmdFocusNode.requestFocus();
+      });
+    }
+  }
+
+  Future<void> _handleSmartPaste(_TermTab tab, {String? overrideText}) async {
+    String? raw = overrideText;
+    if (raw == null) {
+      final data = await Clipboard.getData(Clipboard.kTextPlain);
+      raw = data?.text;
+    }
+    if (!mounted) return;
+    if (raw == null || raw.isEmpty) {
+      showNotice(context, '剪贴板为空');
+      return;
+    }
+    final normalized = raw.replaceAll('\r\n', '\n').replaceAll('\r', '\n');
+    if (!tab.isConnected) {
+      _putIntoCommandEditor(normalized);
+      showNotice(context, '当前未连接，已将剪贴板内容放入底部命令行编辑区');
+      return;
+    }
+    final lines = normalized.split('\n');
+    final isMultiLine = lines.length > 1;
+    if (!isMultiLine) {
+      tab.terminal.paste(raw);
+      if (tab.scrollController.hasClients) {
+        tab.scrollController.jumpTo(tab.scrollController.position.maxScrollExtent);
+      }
+      tab.inputKey.currentState?.requestKeyboard();
+      return;
+    }
+
+    final previewLines = lines.take(8).join('\n');
+    final moreSuffix = lines.length > 8 ? '\n…（共 ${lines.length} 行）' : '';
+    final choice = await showDialog<String>(
+      context: context,
+      builder: (ctx) {
+        final t = NetPulseTokens.of(ctx);
+        return AlertDialog(
+          backgroundColor: t.surface,
+          title: Row(
+            children: [
+              Icon(Icons.content_paste_go_rounded, size: 20, color: t.warn),
+              const SizedBox(width: 8),
+              Text('多行粘贴安全确认（${lines.length} 行）', style: TextStyle(fontSize: 15.5, fontWeight: FontWeight.w700, color: t.ink)),
+            ],
+          ),
+          content: SizedBox(
+            width: 440,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  '检测到剪贴板包含多行内容，直接粘贴到交换机/服务器可能会立即逐行执行。请选择处理方式：',
+                  style: TextStyle(fontSize: 12.5, color: t.ink2, height: 1.4),
+                ),
+                const SizedBox(height: 8),
+                Container(
+                  width: double.infinity,
+                  constraints: const BoxConstraints(maxHeight: 170),
+                  padding: const EdgeInsets.all(8),
+                  decoration: BoxDecoration(
+                    color: t.surface2,
+                    borderRadius: BorderRadius.circular(8),
+                    border: Border.all(color: t.border),
+                  ),
+                  child: SingleChildScrollView(
+                    child: Text('$previewLines$moreSuffix', style: monoText(ctx, size: 11.5, color: t.ink)),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.of(ctx).pop(), child: const Text('取消')),
+            NpGhostButton(
+              label: '放入底部命令行编辑',
+              height: 34,
+              onPressed: () => Navigator.of(ctx).pop('editor'),
+            ),
+            NpGhostButton(
+              label: '安全慢粘贴',
+              height: 34,
+              onPressed: () => Navigator.of(ctx).pop('slow'),
+            ),
+            NpCtaButton(
+              label: '直接粘贴',
+              height: 34,
+              onPressed: () => Navigator.of(ctx).pop('direct'),
+            ),
+          ],
+        );
+      },
+    );
+    if (!mounted || choice == null) return;
+    if (choice == 'editor') {
+      _putIntoCommandEditor(normalized, forceMultiline: true);
+    } else if (choice == 'slow') {
+      await _runSlowPasteText(tab, normalized);
+    } else if (choice == 'direct') {
+      tab.terminal.paste(raw);
+      if (tab.scrollController.hasClients) {
+        tab.scrollController.jumpTo(tab.scrollController.position.maxScrollExtent);
+      }
+    }
+  }
+
+  Future<void> _handleTerminalRightClick(
+    _TermTab tab,
+    Offset globalPos, {
+    required bool shiftPressed,
+  }) async {
+    if (_rightClickDirectPaste && !shiftPressed) {
+      if (tab.controller.selection != null) {
+        _copyTerminalSelection(tab);
+      } else {
+        await _handleSmartPaste(tab);
+      }
+      return;
+    }
+
+    final ctrl = AppScope.of(context);
+    final hasSel = tab.controller.selection != null;
+    final overlay = Overlay.maybeOf(context)?.context.findRenderObject() as RenderBox?;
+    final overlaySize = overlay?.size ?? MediaQuery.sizeOf(context);
+    final position = RelativeRect.fromRect(
+      Rect.fromLTWH(globalPos.dx, globalPos.dy, 1, 1),
+      Offset.zero & overlaySize,
+    );
+
+    final action = await showMenu<String>(
+      context: context,
+      position: position,
+      items: <PopupMenuEntry<String>>[
+        PopupMenuItem(
+          value: 'copy',
+          child: Text(hasSel ? '复制选中内容 (Ctrl+C / Ctrl+Shift+C)' : '复制终端全部缓冲', style: const TextStyle(fontSize: 12.5)),
+        ),
+        const PopupMenuItem(
+          value: 'paste',
+          child: Text('粘贴到终端 (Ctrl+V / Shift+Insert)', style: TextStyle(fontSize: 12.5)),
+        ),
+        const PopupMenuItem(
+          value: 'paste_cmd',
+          child: Text('粘贴到底部命令行编辑', style: TextStyle(fontSize: 12.5)),
+        ),
+        const PopupMenuItem(
+          value: 'slow_paste',
+          child: Text('安全慢粘贴…', style: TextStyle(fontSize: 12.5)),
+        ),
+        const PopupMenuItem(
+          value: 'select_all',
+          child: Text('全选终端缓冲', style: TextStyle(fontSize: 12.5)),
+        ),
+        const PopupMenuDivider(),
+        const PopupMenuItem(
+          value: 'diff_a',
+          child: Text('送入配置 Diff (A 变更前)', style: TextStyle(fontSize: 12.5)),
+        ),
+        const PopupMenuItem(
+          value: 'diff_b',
+          child: Text('送入配置 Diff (B 变更后)', style: TextStyle(fontSize: 12.5)),
+        ),
+        const PopupMenuItem(
+          value: 'clear',
+          child: Text('清空终端屏幕', style: TextStyle(fontSize: 12.5)),
+        ),
+        const PopupMenuDivider(),
+        PopupMenuItem(
+          value: 'zoom_in',
+          child: Text('放大字号（当前 ${_fmtFontSize(_fontSize)}px）', style: const TextStyle(fontSize: 12.5)),
+        ),
+        const PopupMenuItem(
+          value: 'zoom_out',
+          child: Text('缩小字号', style: TextStyle(fontSize: 12.5)),
+        ),
+        const PopupMenuItem(
+          value: 'zoom_reset',
+          child: Text('重置默认字号 (13.5px)', style: TextStyle(fontSize: 12.5)),
+        ),
+        const PopupMenuDivider(),
+        PopupMenuItem(
+          value: 'toggle_rc',
+          child: Text(
+            _rightClickDirectPaste ? '✓ 当前：网工极速模式（切回默认右键菜单）' : '切换为「网工极速模式」（选中复制 / 右键粘贴）',
+            style: const TextStyle(fontSize: 12.5),
+          ),
+        ),
+      ],
+    );
+
+    if (!mounted || action == null) return;
+    switch (action) {
+      case 'copy':
+        _copyTerminalSelection(tab, fallbackBuffer: true);
+      case 'paste':
+        await _handleSmartPaste(tab);
+      case 'paste_cmd':
+        final data = await Clipboard.getData(Clipboard.kTextPlain);
+        if (!mounted) return;
+        final text = data?.text ?? '';
+        if (text.isEmpty) {
+          showNotice(context, '剪贴板为空');
+        } else {
+          _putIntoCommandEditor(text);
+        }
+      case 'slow_paste':
+        await _startSlowPaste(tab);
+      case 'select_all':
+        _selectAllTerminalBuffer(tab);
+      case 'diff_a':
+        final sel = tab.controller.selection;
+        final text = sel != null ? tab.terminal.buffer.getText(sel) : tab.terminal.buffer.getText();
+        ctrl.sendToConfigDiff(asBefore: true, text: text);
+      case 'diff_b':
+        final sel = tab.controller.selection;
+        final text = sel != null ? tab.terminal.buffer.getText(sel) : tab.terminal.buffer.getText();
+        ctrl.sendToConfigDiff(asBefore: false, text: text);
+      case 'clear':
+        tab.terminal.buffer.clear();
+        tab.terminal.buffer.setCursor(0, 0);
+      case 'zoom_in':
+        _zoomIn();
+      case 'zoom_out':
+        _zoomOut();
+      case 'zoom_reset':
+        _zoomReset();
+      case 'toggle_rc':
+        setState(() => _rightClickDirectPaste = !_rightClickDirectPaste);
+        unawaited(_saveUiPrefs());
+        showNotice(
+          context,
+          _rightClickDirectPaste
+              ? '已开启网工极速模式：选中自动复制，右键直接粘贴（Shift+右键仍可打开菜单）'
+              : '已切回默认右键菜单模式',
+        );
+    }
+  }
+
+  String _formatQuickCommandForEditor(String template) {
+    final buf = StringBuffer();
+    var i = 0;
+    while (i < template.length) {
+      if (template[i] == r'\' && i + 1 < template.length) {
+        final nxt = template[i + 1];
+        if (nxt == 'r' || nxt == 'n') {
+          buf.write('\n');
+          i += 2;
+          continue;
+        }
+        if (nxt == 'p') {
+          i += 2;
+          continue;
+        }
+        if (nxt == r'\') {
+          buf.write(r'\');
+          i += 2;
+          continue;
+        }
+      }
+      buf.write(template[i]);
+      i++;
+    }
+    var out = buf.toString();
+    while (out.endsWith('\n')) {
+      out = out.substring(0, out.length - 1);
+    }
+    return out;
+  }
+
+  void _onQuickButtonTap(_TermTab tab, QuickButton btn) {
+    final isDangerous = _dangerousCmdRe.hasMatch(btn.command);
+    if (!_quickBtnDirectSend || isDangerous) {
+      final formatted = _formatQuickCommandForEditor(btn.command);
+      _putIntoCommandEditor(formatted);
+      if (isDangerous && _quickBtnDirectSend) {
+        showNotice(context, '高危命令「${btn.label}」已填入命令行，请核对后手动发送');
+      }
+      return;
+    }
+    _sendQuickButton(tab, btn);
+  }
+
+  KeyEventResult _onCmdKeyEvent(FocusNode node, KeyEvent event) {
+    if (event is KeyUpEvent) return KeyEventResult.ignored;
+    final val = _cmdCtrl.value;
+    if (val.composing.isValid && !val.composing.isCollapsed) {
+      return KeyEventResult.ignored;
+    }
+    final key = event.logicalKey;
+    final ctrl = HardwareKeyboard.instance.isControlPressed;
+    final meta = HardwareKeyboard.instance.isMetaPressed;
+    final shift = HardwareKeyboard.instance.isShiftPressed;
+
+    if (key == LogicalKeyboardKey.enter || key == LogicalKeyboardKey.numpadEnter) {
+      if (!_cmdMultiline) {
+        if (shift) {
+          final sel = _cmdCtrl.selection;
+          final idx = sel.isValid ? sel.start : _cmdCtrl.text.length;
+          final end = sel.isValid ? sel.end : _cmdCtrl.text.length;
+          final next = '${_cmdCtrl.text.substring(0, idx)}\n${_cmdCtrl.text.substring(end)}';
+          setState(() {
+            _cmdMultiline = true;
+            _cmdCtrl.value = TextEditingValue(
+              text: next,
+              selection: TextSelection.collapsed(offset: idx + 1),
+            );
+          });
+          unawaited(_saveUiPrefs());
+          return KeyEventResult.handled;
+        }
+        unawaited(_sendCommandEditor(_tab, slow: false));
+        return KeyEventResult.handled;
+      } else if (ctrl || meta) {
+        unawaited(_sendCommandEditor(_tab, slow: false));
+        return KeyEventResult.handled;
+      }
+      return KeyEventResult.ignored;
+    }
+
+    if (!_cmdMultiline && key == LogicalKeyboardKey.arrowUp) {
+      final history = _tab.commandHistory;
+      if (history.isEmpty) return KeyEventResult.ignored;
+      if (_cmdHistoryIdx == -1) _cmdDraftBackup = _cmdCtrl.text;
+      final nextIdx = (_cmdHistoryIdx + 1).clamp(0, history.length - 1);
+      setState(() {
+        _cmdHistoryIdx = nextIdx;
+        final text = history[nextIdx];
+        _cmdCtrl.value = TextEditingValue(
+          text: text,
+          selection: TextSelection.collapsed(offset: text.length),
+        );
+      });
+      return KeyEventResult.handled;
+    }
+
+    if (!_cmdMultiline && key == LogicalKeyboardKey.arrowDown && _cmdHistoryIdx >= 0) {
+      setState(() {
+        _cmdHistoryIdx--;
+        final text = _cmdHistoryIdx < 0 ? _cmdDraftBackup : _tab.commandHistory[_cmdHistoryIdx];
+        _cmdCtrl.value = TextEditingValue(
+          text: text,
+          selection: TextSelection.collapsed(offset: text.length),
+        );
+      });
+      return KeyEventResult.handled;
+    }
+
+    return KeyEventResult.ignored;
+  }
+
+  Future<void> _sendCommandEditor(_TermTab focusedTab, {required bool slow}) async {
+    final raw = _cmdCtrl.text;
+    if (raw.isEmpty) return;
+    final targets = _cmdTargetAll
+        ? _tabs.where((e) => e.isConnected).toList()
+        : (focusedTab.isConnected ? [focusedTab] : <_TermTab>[]);
+    if (targets.isEmpty) {
+      showNotice(context, '请先连接会话后再发送命令');
+      return;
+    }
+    if (_cmdTargetAll) {
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (ctx) {
+          final t = NetPulseTokens.of(ctx);
+          return AlertDialog(
+            backgroundColor: t.surface,
+            title: Row(
+              children: [
+                Icon(Icons.warning_amber_rounded, color: t.err, size: 20),
+                const SizedBox(width: 6),
+                Text('确认广播命令至全部标签', style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700, color: t.err)),
+              ],
+            ),
+            content: SizedBox(
+              width: 400,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text('即将向 ${targets.length} 个已连接终端同时发送：', style: TextStyle(fontSize: 12.5, color: t.ink2)),
+                  const SizedBox(height: 6),
+                  Container(
+                    width: double.infinity,
+                    constraints: const BoxConstraints(maxHeight: 160),
+                    padding: const EdgeInsets.all(8),
+                    decoration: BoxDecoration(color: t.errSoft, borderRadius: BorderRadius.circular(8)),
+                    child: SingleChildScrollView(
+                      child: Text(raw, style: monoText(ctx, size: 12, color: t.err)),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Text('目标：${targets.map((e) => e.title).join('、')}', style: TextStyle(fontSize: 11.5, color: t.muted)),
+                ],
+              ),
+            ),
+            actions: [
+              TextButton(onPressed: () => Navigator.of(ctx).pop(false), child: const Text('取消')),
+              NpCtaButton(label: '确认发送', height: 34, onPressed: () => Navigator.of(ctx).pop(true)),
+            ],
+          );
+        },
+      );
+      if (ok != true || !mounted) return;
+    }
+
+    final normalized = raw.replaceAll('\r\n', '\n').replaceAll('\r', '\n');
+    final trimmedSingle = normalized.trim();
+    if (!normalized.contains('\n') &&
+        trimmedSingle.isNotEmpty &&
+        trimmedSingle.length <= 240 &&
+        !focusedTab.awaitingSecretPrompt) {
+      focusedTab.commandHistory.remove(trimmedSingle);
+      focusedTab.commandHistory.insert(0, trimmedSingle);
+      if (focusedTab.commandHistory.length > 50) {
+        focusedTab.commandHistory.removeRange(50, focusedTab.commandHistory.length);
+      }
+    }
+
+    setState(() {
+      _cmdCtrl.clear();
+      _cmdHistoryIdx = -1;
+      _cmdDraftBackup = '';
+    });
+
+    if (slow) {
+      final payload = normalized.endsWith('\n') ? normalized : '$normalized\n';
+      for (final target in targets) {
+        unawaited(_runSlowPasteText(target, payload));
+      }
+      return;
+    }
+
+    final lines = normalized.split('\n');
+    for (final target in targets) {
+      final eol = _protocolEol(target);
+      final payload = '${lines.join(eol)}$eol';
+      target.transport?.write(target.codec.encode(payload));
+    }
+  }
+
   void _sendQuickButton(_TermTab tab, QuickButton btn) {
     if (!tab.isConnected) {
       showNotice(context, '请先连接会话');
@@ -1215,9 +1824,7 @@ class _TerminalPageState extends State<TerminalPage> {
     }
     unawaited(runQuickButtonCommand(
       template: btn.command,
-      lineEnding: (tab.profile.protocol == TerminalProtocol.ssh || tab.profile.protocol == TerminalProtocol.local)
-          ? 'cr'
-          : tab.profile.lineEnding,
+      lineEnding: _protocolLineEndingName(tab),
       writeText: (s) => tab.transport?.write(tab.codec.encode(s)),
       isCancelled: () => !tab.isConnected,
     ));
@@ -1241,47 +1848,35 @@ class _TerminalPageState extends State<TerminalPage> {
       builder: (context, c) {
         final isDesktop = c.maxWidth >= 900;
         final isMobile = c.maxWidth < 600;
-        final pad = isMobile ? 8.0 : 12.0;
+        final isZen = isDesktop && ctrl.terminalZenMode;
+        final pad = isZen ? 6.0 : (isMobile ? 8.0 : 10.0);
 
         return Padding(
-          padding: EdgeInsets.fromLTRB(pad, isDesktop ? 10 : 6, pad, pad),
+          padding: EdgeInsets.fromLTRB(pad, isZen ? 4 : (isDesktop ? 8 : 6), pad, pad),
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               if (isDesktop) ...[
-                _buildDesktopHeader(t, ctrl),
-                const SizedBox(height: 8),
-              ],
-              _buildTabBar(t),
-              const SizedBox(height: 6),
-              _buildQuickConnectBar(t, tab, isMobile),
-              if (tab.profile.protocol == TerminalProtocol.telnet) ...[
+                _buildDesktopTopBar(t, ctrl, c.maxWidth - pad * 2),
                 const SizedBox(height: 6),
-                const NpBanner(
-                  tone: NpTone.warn,
-                  icon: Icons.lock_open_rounded,
-                  message: 'Telnet 为明文协议 · 仅限内网/带外管理（账号与命令不加密传输）。',
-                ),
-              ],
-              if (tab.profile.protocol == TerminalProtocol.serial && !SerialTransport.isSupportedPlatform) ...[
+              ] else ...[
+                _buildTabBar(t),
                 const SizedBox(height: 6),
-                NpBanner(
-                  tone: NpTone.warn,
-                  icon: Icons.usb_off_rounded,
-                  message: SerialTransport.unsupportedReason,
-                ),
               ],
-              if (tab.profile.protocol == TerminalProtocol.local && PlatformInfo.isWindows) ...[
+              if (!isZen && _showConnectBar) ...[
+                _buildQuickConnectBar(t, tab, isMobile),
+                if (tab.profile.protocol == TerminalProtocol.serial && !SerialTransport.isSupportedPlatform) ...[
+                  const SizedBox(height: 6),
+                  NpBanner(
+                    tone: NpTone.warn,
+                    icon: Icons.usb_off_rounded,
+                    message: SerialTransport.unsupportedReason,
+                  ),
+                ],
                 const SizedBox(height: 6),
-                const NpBanner(
-                  tone: NpTone.muted,
-                  icon: Icons.terminal_rounded,
-                  message: 'Windows 本地 Shell 为轻量 stdio 管道模式（未内置 ConPTY），适合常规命令与脚本，不支持 vim/top 等全屏交互程序。',
-                ),
               ],
-              const SizedBox(height: 8),
               if (isDesktop)
-                Expanded(child: _buildDesktopBody(t, tab))
+                Expanded(child: _buildDesktopBody(t, tab, ctrl))
               else ...[
                 SingleChildScrollView(
                   scrollDirection: Axis.horizontal,
@@ -1302,13 +1897,13 @@ class _TerminalPageState extends State<TerminalPage> {
                     },
                   ),
                 ),
-                const SizedBox(height: 8),
+                const SizedBox(height: 6),
                 Expanded(
                   child: switch (_mobilePane) {
                     'sessions' => _buildSessionsPane(t),
                     'sftp' => _buildSftpPane(t, tab),
                     'monitor' => _buildMonitorPane(t, tab),
-                    'buttons' => _buildButtonsPane(t, tab),
+                    'buttons' => _buildButtonsPane(t, tab, isDesktopDock: false),
                     _ => _buildTerminalColumn(t, tab, isMobile: true),
                   },
                 ),
@@ -1418,81 +2013,247 @@ class _TerminalPageState extends State<TerminalPage> {
     _broadcastCtrl.clear();
   }
 
-  Widget _buildDesktopHeader(NetPulseTokens t, AppController ctrl) {
-    return Row(
-      children: [
-        InkWell(
-          onTap: ctrl.closeActiveTool,
-          borderRadius: BorderRadius.circular(10),
-          child: Container(
-            width: 32,
-            height: 32,
-            decoration: BoxDecoration(
-              color: t.surface,
-              borderRadius: BorderRadius.circular(10),
-              border: Border.all(color: t.border),
+  List<Widget> _buildTabItems(NetPulseTokens t) {
+    return [
+      for (var i = 0; i < _tabs.length; i++)
+        Builder(builder: (_) {
+          final item = _tabs[i];
+          final active = i == _activeIdx;
+          final dotColor = item.isConnected
+              ? t.ok
+              : (item.isConnecting ? t.warn : (item.status == 'error' ? t.err : _protoColor(t, item.profile.protocol)));
+          return GestureDetector(
+            onTap: () {
+              setState(() {
+                _activeIdx = i;
+                if (item.status == 'idle' && !item.isConnected) {
+                  _showConnectBar = true;
+                }
+              });
+            },
+            child: Container(
+              margin: const EdgeInsets.only(right: 5),
+              padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 5),
+              decoration: BoxDecoration(
+                color: active ? t.surface : t.surface2,
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: active ? t.accentBorder : t.border),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(width: 6, height: 6, decoration: BoxDecoration(color: dotColor, shape: BoxShape.circle)),
+                  const SizedBox(width: 5),
+                  ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 120),
+                    child: Text(
+                      item.title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        fontSize: 11.5,
+                        fontWeight: active ? FontWeight.w600 : FontWeight.w500,
+                        color: active ? t.ink : t.muted,
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 3),
+                  InkWell(
+                    onTap: () => unawaited(_closeTab(i)),
+                    borderRadius: BorderRadius.circular(5),
+                    child: Padding(
+                      padding: const EdgeInsets.all(2),
+                      child: Icon(Icons.close_rounded, size: 12, color: t.muted),
+                    ),
+                  ),
+                ],
+              ),
             ),
-            child: Icon(Icons.arrow_back_rounded, size: 17, color: t.ink),
-          ),
+          );
+        }),
+      _iconBtn(t, Icons.add_rounded, '新建标签', () => _addTab(expandConnectBar: true)),
+      const SizedBox(width: 2),
+      _iconBtn(t, Icons.copy_all_rounded, '克隆当前标签', () {
+        _syncProfileFromInputs(_tab);
+        _addTab(profile: _tab.profile, expandConnectBar: true);
+      }),
+    ];
+  }
+
+  Widget _buildDesktopTopBar(NetPulseTokens t, AppController ctrl, double availWidth) {
+    if (ctrl.terminalZenMode) {
+      return SizedBox(
+        height: 32,
+        child: Row(
+          children: [
+            _miniIconToggle(
+              t,
+              key: const Key('terminal_exit_zen_btn'),
+              icon: Icons.fullscreen_exit_rounded,
+              label: '退出专注 (F11)',
+              active: true,
+              tooltip: '退出专注全屏模式 (F11)',
+              onTap: () => ctrl.setTerminalZenMode(false),
+            ),
+            const SizedBox(width: 8),
+            Expanded(
+              child: SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(children: _buildTabItems(t)),
+              ),
+            ),
+            const SizedBox(width: 8),
+            _miniToggle(t, '单屏', _splitMode == 'single', () => _setSplitMode('single')),
+            const SizedBox(width: 3),
+            _miniToggle(t, '左右', _splitMode == 'h', () => _setSplitMode('h')),
+            const SizedBox(width: 3),
+            _miniToggle(t, '上下', _splitMode == 'v', () => _setSplitMode('v')),
+          ],
         ),
-        const SizedBox(width: 10),
-        Text('全协议终端', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700, color: t.ink)),
-        const SizedBox(width: 8),
-        Text('SSH · Telnet · Serial', style: TextStyle(fontSize: 12.5, color: t.muted)),
-        const SizedBox(width: 12),
-        Expanded(
-          child: Align(
-            alignment: Alignment.centerRight,
+      );
+    }
+
+    final rightMaxW = math.max(320.0, availWidth * 0.64);
+    return SizedBox(
+      height: 34,
+      child: Row(
+        children: [
+          InkWell(
+            onTap: ctrl.closeActiveTool,
+            borderRadius: BorderRadius.circular(8),
+            child: Container(
+              width: 28,
+              height: 28,
+              decoration: BoxDecoration(
+                color: t.surface,
+                borderRadius: BorderRadius.circular(8),
+                border: Border.all(color: t.border),
+              ),
+              child: Icon(Icons.arrow_back_rounded, size: 15, color: t.ink),
+            ),
+          ),
+          const SizedBox(width: 8),
+          Text('全协议终端', style: TextStyle(fontSize: 14, fontWeight: FontWeight.w700, color: t.ink)),
+          Container(
+            width: 1,
+            height: 16,
+            margin: const EdgeInsets.symmetric(horizontal: 8),
+            color: t.border,
+          ),
+          Expanded(
+            child: SingleChildScrollView(
+              scrollDirection: Axis.horizontal,
+              child: Row(children: _buildTabItems(t)),
+            ),
+          ),
+          const SizedBox(width: 8),
+          ConstrainedBox(
+            constraints: BoxConstraints(maxWidth: rightMaxW),
             child: SingleChildScrollView(
               scrollDirection: Axis.horizontal,
               child: Row(
                 children: [
                   _miniToggle(t, '单屏', _splitMode == 'single', () => _setSplitMode('single')),
-                  const SizedBox(width: 4),
+                  const SizedBox(width: 3),
                   _miniToggle(t, '左右', _splitMode == 'h', () => _setSplitMode('h')),
-                  const SizedBox(width: 4),
+                  const SizedBox(width: 3),
                   _miniToggle(t, '上下', _splitMode == 'v', () => _setSplitMode('v')),
-                  const SizedBox(width: 8),
-                  NpGhostButton(label: '巡检', icon: Icons.playlist_play_rounded, height: 30, onPressed: _openBatchExec),
                   const SizedBox(width: 6),
-                  NpGhostButton(
-                    label: '广播',
+                  _miniIconToggle(
+                    t,
+                    icon: Icons.playlist_play_rounded,
+                    label: '巡检',
+                    active: false,
+                    tooltip: '批量巡检多台主机',
+                    onTap: _openBatchExec,
+                  ),
+                  const SizedBox(width: 4),
+                  _miniIconToggle(
+                    t,
                     icon: Icons.campaign_outlined,
-                    height: 30,
+                    label: '广播',
                     active: _showBroadcast,
-                    onPressed: () => setState(() => _showBroadcast = !_showBroadcast),
+                    tooltip: '打开/关闭多终端命令广播条',
+                    onTap: () => setState(() => _showBroadcast = !_showBroadcast),
                   ),
                   if (PlatformInfo.isWindows) ...[
-                    const SizedBox(width: 6),
-                    NpGhostButton(
-                      label: 'RDP',
+                    const SizedBox(width: 4),
+                    _miniIconToggle(
+                      t,
                       icon: Icons.desktop_windows_outlined,
-                      height: 30,
-                      onPressed: () => unawaited(showMstscDialog(context, initialHost: _tab.hostCtrl.text.trim())),
+                      label: 'RDP',
+                      active: false,
+                      tooltip: '呼起 Windows 远程桌面 (mstsc)',
+                      onTap: () => unawaited(showMstscDialog(context, initialHost: _tab.hostCtrl.text.trim())),
                     ),
                   ],
-                  const SizedBox(width: 6),
-                  NpGhostButton(
-                    label: _showLeft ? '隐藏侧栏' : '侧栏',
-                    icon: Icons.view_sidebar_outlined,
-                    height: 30,
-                    active: _showLeft,
-                    onPressed: () => setState(() => _showLeft = !_showLeft),
+                  Container(
+                    width: 1,
+                    height: 16,
+                    margin: const EdgeInsets.symmetric(horizontal: 6),
+                    color: t.border,
                   ),
-                  const SizedBox(width: 6),
-                  NpGhostButton(
-                    label: _showBottom ? '隐藏底栏' : '底栏',
+                  _miniIconToggle(
+                    t,
+                    key: const Key('terminal_toggle_connect'),
+                    icon: Icons.cable_rounded,
+                    label: '连接栏',
+                    active: _showConnectBar,
+                    tooltip: '展开/收起顶部快速连接栏（连接成功后自动收起）',
+                    onTap: () => setState(() => _showConnectBar = !_showConnectBar),
+                  ),
+                  const SizedBox(width: 4),
+                  _miniIconToggle(
+                    t,
+                    key: const Key('terminal_toggle_outer_sidebar'),
+                    icon: Icons.dock_rounded,
+                    label: '导航',
+                    active: !ctrl.desktopSidebarCollapsed,
+                    tooltip: '折叠/展开应用最左侧主导航栏',
+                    onTap: ctrl.toggleDesktopSidebar,
+                  ),
+                  const SizedBox(width: 4),
+                  _miniIconToggle(
+                    t,
+                    key: const Key('terminal_toggle_left'),
+                    icon: Icons.view_sidebar_outlined,
+                    label: '会话',
+                    active: _showLeft,
+                    tooltip: '折叠/展开左侧会话与监控栏（支持拖动调宽）',
+                    onTap: () {
+                      setState(() => _showLeft = !_showLeft);
+                      unawaited(_saveUiPrefs());
+                    },
+                  ),
+                  const SizedBox(width: 4),
+                  _miniIconToggle(
+                    t,
+                    key: const Key('terminal_toggle_bottom'),
                     icon: Icons.horizontal_split_rounded,
-                    height: 30,
+                    label: '底栏',
                     active: _showBottom,
-                    onPressed: () => setState(() => _showBottom = !_showBottom),
+                    tooltip: '折叠/展开底部命令行与快捷按钮栏（支持拖动调高）',
+                    onTap: () {
+                      setState(() => _showBottom = !_showBottom);
+                      unawaited(_saveUiPrefs());
+                    },
+                  ),
+                  const SizedBox(width: 4),
+                  _miniIconToggle(
+                    t,
+                    key: const Key('terminal_toggle_zen'),
+                    icon: Icons.fullscreen_rounded,
+                    label: '专注',
+                    active: ctrl.terminalZenMode,
+                    tooltip: '专注全屏模式 (F11)：一键收起外围工具栏，最大化终端视野',
+                    onTap: ctrl.toggleTerminalZenMode,
                   ),
                 ],
               ),
             ),
           ),
-        ),
-      ],
+        ],
+      ),
     );
   }
 
@@ -1500,64 +2261,7 @@ class _TerminalPageState extends State<TerminalPage> {
     return SingleChildScrollView(
       scrollDirection: Axis.horizontal,
       child: Row(
-        children: [
-          for (var i = 0; i < _tabs.length; i++) ...[
-            Builder(builder: (_) {
-              final item = _tabs[i];
-              final active = i == _activeIdx;
-              final dotColor = item.isConnected
-                  ? t.ok
-                  : (item.isConnecting ? t.warn : (item.status == 'error' ? t.err : _protoColor(t, item.profile.protocol)));
-              return GestureDetector(
-                onTap: () => setState(() => _activeIdx = i),
-                child: Container(
-                  margin: const EdgeInsets.only(right: 6),
-                  padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                  decoration: BoxDecoration(
-                    color: active ? t.surface : t.surface2,
-                    borderRadius: BorderRadius.circular(10),
-                    border: Border.all(color: active ? t.accentBorder : t.border),
-                  ),
-                  child: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Container(width: 7, height: 7, decoration: BoxDecoration(color: dotColor, shape: BoxShape.circle)),
-                      const SizedBox(width: 6),
-                      ConstrainedBox(
-                        constraints: const BoxConstraints(maxWidth: 130),
-                        child: Text(
-                          item.title,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: 12,
-                            fontWeight: active ? FontWeight.w600 : FontWeight.w500,
-                            color: active ? t.ink : t.muted,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 4),
-                      InkWell(
-                        onTap: () => unawaited(_closeTab(i)),
-                        borderRadius: BorderRadius.circular(6),
-                        child: Padding(
-                          padding: const EdgeInsets.all(2),
-                          child: Icon(Icons.close_rounded, size: 13, color: t.muted),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              );
-            }),
-          ],
-          _iconBtn(t, Icons.add_rounded, '新建标签', () => _addTab()),
-          const SizedBox(width: 4),
-          _iconBtn(t, Icons.copy_all_rounded, '克隆当前标签', () {
-            _syncProfileFromInputs(_tab);
-            _addTab(profile: _tab.profile);
-          }),
-        ],
+        children: _buildTabItems(t),
       ),
     );
   }
@@ -1754,67 +2458,230 @@ class _TerminalPageState extends State<TerminalPage> {
     );
   }
 
-  Widget _buildDesktopBody(NetPulseTokens t, _TermTab tab) {
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        if (_showLeft) ...[
-          SizedBox(
-            width: 248,
-            child: Column(
-              children: [
-                SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  child: NpSegmented<String>(
-                    value: _leftPane,
-                    items: const [('sessions', '会话'), ('monitor', '监控')],
-                    onChanged: (v) => setState(() => _leftPane = v),
-                  ),
+  Widget _buildDesktopBody(NetPulseTokens t, _TermTab tab, AppController ctrl) {
+    final isZen = ctrl.terminalZenMode;
+    final showLeftPane = !isZen && _showLeft;
+    final showBottomPane = !isZen && _showBottom;
+
+    return LayoutBuilder(
+      builder: (context, bc) {
+        final maxLeftW = math.max(160.0, math.min(360.0, bc.maxWidth * 0.4));
+        final leftW = _leftWidth.clamp(160.0, maxLeftW).toDouble();
+        final maxBottomH = math.max(124.0, math.min(340.0, bc.maxHeight * 0.54));
+        final bottomH = _bottomHeight.clamp(124.0, maxBottomH).toDouble();
+
+        return Row(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            if (showLeftPane) ...[
+              SizedBox(
+                width: leftW,
+                child: Column(
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          child: SingleChildScrollView(
+                            scrollDirection: Axis.horizontal,
+                            child: NpSegmented<String>(
+                              value: _leftPane,
+                              items: const [('sessions', '会话'), ('monitor', '监控')],
+                              onChanged: (v) => setState(() => _leftPane = v),
+                            ),
+                          ),
+                        ),
+                        _iconBtn(t, Icons.chevron_left_rounded, '收起左侧栏', () {
+                          setState(() => _showLeft = false);
+                          unawaited(_saveUiPrefs());
+                        }),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    Expanded(
+                      child: _leftPane == 'monitor' ? _buildMonitorPane(t, tab) : _buildSessionsPane(t),
+                    ),
+                  ],
                 ),
-                const SizedBox(height: 6),
-                Expanded(
-                  child: _leftPane == 'monitor' ? _buildMonitorPane(t, tab) : _buildSessionsPane(t),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(width: 8),
-        ],
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Expanded(child: _buildTerminalArea(t, tab)),
-              if (_showBottom) ...[
-                const SizedBox(height: 8),
-                SizedBox(
-                  height: 204,
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      SingleChildScrollView(
-                        scrollDirection: Axis.horizontal,
-                        child: NpSegmented<String>(
-                          value: _bottomPane,
-                          items: const [('buttons', '快捷按钮'), ('sftp', 'SFTP 文件')],
-                          onChanged: (v) {
-                            setState(() => _bottomPane = v);
-                            if (v == 'sftp' && tab.isConnected && tab.sftp != null && tab.sftpEntries.isEmpty) {
-                              unawaited(_loadSftp(tab, resolveHome: true));
-                            }
-                          },
+              ),
+              Tooltip(
+                message: '左右拖动调整宽度 · 双击重置默认',
+                child: MouseRegion(
+                  cursor: SystemMouseCursors.resizeColumn,
+                  child: GestureDetector(
+                    behavior: HitTestBehavior.opaque,
+                    onHorizontalDragUpdate: (d) {
+                      setState(() {
+                        _leftWidth = (_leftWidth + d.delta.dx).clamp(160.0, maxLeftW).toDouble();
+                      });
+                    },
+                    onHorizontalDragEnd: (_) => unawaited(_saveUiPrefs()),
+                    onDoubleTap: () {
+                      setState(() => _leftWidth = 220.0);
+                      unawaited(_saveUiPrefs());
+                    },
+                    child: SizedBox(
+                      width: 8,
+                      child: Center(
+                        child: Container(
+                          width: 3,
+                          height: 36,
+                          decoration: BoxDecoration(
+                            color: t.border,
+                            borderRadius: BorderRadius.circular(999),
+                          ),
                         ),
                       ),
-                      const SizedBox(height: 6),
-                      Expanded(
-                        child: _bottomPane == 'sftp' ? _buildSftpPane(t, tab) : _buildButtonsPane(t, tab),
-                      ),
-                    ],
+                    ),
                   ),
                 ),
-              ],
+              ),
+            ],
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Expanded(child: _buildTerminalArea(t, tab)),
+                  if (showBottomPane) ...[
+                    Tooltip(
+                      message: '上下拖动调整高度 · 双击重置默认',
+                      child: MouseRegion(
+                        cursor: SystemMouseCursors.resizeRow,
+                        child: GestureDetector(
+                          behavior: HitTestBehavior.opaque,
+                          onVerticalDragUpdate: (d) {
+                            setState(() {
+                              _bottomHeight = (_bottomHeight - d.delta.dy).clamp(124.0, maxBottomH).toDouble();
+                            });
+                          },
+                          onVerticalDragEnd: (_) => unawaited(_saveUiPrefs()),
+                          onDoubleTap: () {
+                            setState(() => _bottomHeight = 162.0);
+                            unawaited(_saveUiPrefs());
+                          },
+                          child: SizedBox(
+                            height: 8,
+                            child: Center(
+                              child: Container(
+                                width: 44,
+                                height: 3,
+                                decoration: BoxDecoration(
+                                  color: t.border,
+                                  borderRadius: BorderRadius.circular(999),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                    SizedBox(
+                      height: bottomH,
+                      child: _buildBottomDock(t, tab),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+          ],
+        );
+      },
+    );
+  }
+
+  Widget _buildBottomDock(NetPulseTokens t, _TermTab tab) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        SizedBox(
+          height: 30,
+          child: Row(
+            children: [
+              NpSegmented<String>(
+                value: _bottomPane,
+                items: const [('buttons', '命令行 & 快捷'), ('sftp', 'SFTP 文件')],
+                onChanged: (v) {
+                  setState(() => _bottomPane = v);
+                  if (v == 'sftp' && tab.isConnected && tab.sftp != null && tab.sftpEntries.isEmpty) {
+                    unawaited(_loadSftp(tab, resolveHome: true));
+                  }
+                },
+              ),
+              const SizedBox(width: 8),
+              if (_bottomPane == 'buttons')
+                Expanded(
+                  child: Align(
+                    alignment: Alignment.centerRight,
+                    child: SingleChildScrollView(
+                      scrollDirection: Axis.horizontal,
+                      child: Row(
+                        children: [
+                          Tooltip(
+                            message: '切换命令发送范围（广播全部前会弹出二次确认）',
+                            child: InkWell(
+                              key: const Key('cmd_target_toggle'),
+                              onTap: () => setState(() => _cmdTargetAll = !_cmdTargetAll),
+                              borderRadius: BorderRadius.circular(6),
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+                                decoration: BoxDecoration(
+                                  color: _cmdTargetAll ? t.errSoft : t.surface2,
+                                  borderRadius: BorderRadius.circular(6),
+                                  border: Border.all(color: _cmdTargetAll ? t.err : t.border),
+                                ),
+                                child: Text(
+                                  _cmdTargetAll ? '发送至：全部已连接' : '发送至：当前标签',
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: _cmdTargetAll ? FontWeight.w600 : FontWeight.w500,
+                                    color: _cmdTargetAll ? t.err : t.ink2,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 4),
+                          _miniToggle(
+                            t,
+                            _cmdMultiline ? '多行脚本' : '单行',
+                            _cmdMultiline,
+                            () {
+                              setState(() => _cmdMultiline = !_cmdMultiline);
+                              unawaited(_saveUiPrefs());
+                            },
+                            key: const Key('cmd_multiline_toggle'),
+                          ),
+                          const SizedBox(width: 4),
+                          Tooltip(
+                            message: '默认点击快捷按钮先填入命令行以便修改参数；开启「快捷直发」后点击安全命令直接发送（高危命令始终先填入）',
+                            child: _miniToggle(
+                              t,
+                              _quickBtnDirectSend ? '快捷直发' : '快捷先填入',
+                              _quickBtnDirectSend,
+                              () {
+                                setState(() => _quickBtnDirectSend = !_quickBtnDirectSend);
+                                unawaited(_saveUiPrefs());
+                              },
+                              key: const Key('quick_btn_mode_toggle'),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  ),
+                )
+              else
+                const Spacer(),
+              const SizedBox(width: 4),
+              _iconBtn(t, Icons.keyboard_arrow_down_rounded, '收起底栏', () {
+                setState(() => _showBottom = false);
+                unawaited(_saveUiPrefs());
+              }),
             ],
           ),
+        ),
+        const SizedBox(height: 5),
+        Expanded(
+          child: _bottomPane == 'sftp' ? _buildSftpPane(t, tab) : _buildButtonsPane(t, tab, isDesktopDock: true),
         ),
       ],
     );
@@ -1873,155 +2740,287 @@ class _TerminalPageState extends State<TerminalPage> {
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Container(
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
             decoration: BoxDecoration(border: Border(bottom: BorderSide(color: t.border))),
-            child: SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: Row(
-                children: [
-                  NpPill(tab.statusMessage, tone: tone, dot: true),
-                  if (tab.status == 'error' || tab.status == 'disconnected') ...[
-                    const SizedBox(width: 4),
-                    _miniToggle(t, '重试', true, () => unawaited(_connect(tab))),
-                  ],
-                  const SizedBox(width: 8),
-                  NpDropdown<TerminalCharset>(
-                    value: tab.codec.charset,
-                    height: 28,
-                    mono: true,
-                    items: [for (final c in TerminalCharset.values) (c, c.label)],
-                    onChanged: (c) => setState(() {
-                      tab.codec.charset = c;
-                      tab.profile = tab.profile.copyWith(charset: c);
-                    }),
+            child: Row(
+              children: [
+                Expanded(
+                  child: SingleChildScrollView(
+                    scrollDirection: Axis.horizontal,
+                    child: Row(
+                      children: [
+                        Tooltip(
+                          message: isMobile ? tab.statusMessage : '点击展开/收起顶部连接栏',
+                          child: InkWell(
+                            onTap: isMobile ? null : () => setState(() => _showConnectBar = !_showConnectBar),
+                            borderRadius: BorderRadius.circular(999),
+                            child: NpPill(tab.statusMessage, tone: tone, dot: true),
+                          ),
+                        ),
+                        if (tab.status == 'error' || tab.status == 'disconnected') ...[
+                          const SizedBox(width: 4),
+                          _miniToggle(t, '重试', true, () => unawaited(_connect(tab))),
+                        ],
+                        if (tab.profile.protocol == TerminalProtocol.telnet) ...[
+                          const SizedBox(width: 4),
+                          const Tooltip(
+                            message: 'Telnet 为明文协议 · 仅限内网/带外管理（账号与命令不加密传输）',
+                            child: NpPill('明文', tone: NpTone.warn),
+                          ),
+                        ],
+                        if (tab.profile.protocol == TerminalProtocol.local && PlatformInfo.isWindows) ...[
+                          const SizedBox(width: 4),
+                          const Tooltip(
+                            message: 'Windows 本地 Shell 为轻量 stdio 管道模式，适合常规命令与脚本，不支持 vim/top 等全屏交互程序',
+                            child: NpPill('管道', tone: NpTone.muted),
+                          ),
+                        ],
+                        const SizedBox(width: 6),
+                        NpDropdown<TerminalCharset>(
+                          value: tab.codec.charset,
+                          height: 26,
+                          mono: true,
+                          items: [for (final c in TerminalCharset.values) (c, c.label)],
+                          onChanged: (c) => setState(() {
+                            tab.codec.charset = c;
+                            tab.profile = tab.profile.copyWith(charset: c);
+                          }),
+                        ),
+                        if (tab.logRecorder != null) ...[
+                          const SizedBox(width: 4),
+                          _miniToggle(t, '● 停止录制', true, () => unawaited(_toggleLogging(tab))),
+                        ],
+                        if (isMobile) ...[
+                          const SizedBox(width: 4),
+                          _miniToggle(t, '巡检', false, _openBatchExec),
+                          const SizedBox(width: 4),
+                          _miniToggle(t, '广播', _showBroadcast, () => setState(() => _showBroadcast = !_showBroadcast)),
+                        ],
+                      ],
+                    ),
                   ),
-                  const SizedBox(width: 6),
-                  _miniToggle(t, '高亮', tab.highlightEnabled, () => setState(() => tab.highlightEnabled = !tab.highlightEnabled)),
-                  const SizedBox(width: 2),
-                  _miniToggle(t, '规则', false, () => unawaited(_editHighlightRules())),
-                  const SizedBox(width: 4),
-                  _miniToggle(t, '时间戳', tab.timestampsEnabled, () => setState(() => tab.timestampsEnabled = !tab.timestampsEnabled)),
-                  const SizedBox(width: 4),
-                  _miniToggle(
-                    t,
-                    tab.commandHistory.isEmpty ? '历史' : '历史(${tab.commandHistory.length})',
-                    tab.showHistoryBar,
-                    () => setState(() => tab.showHistoryBar = !tab.showHistoryBar),
-                  ),
-                  const SizedBox(width: 4),
-                  _miniToggle(t, '搜索', _showSearch, () {
-                    setState(() => _showSearch = !_showSearch);
-                    if (!_showSearch) tab.clearSearchHighlights();
-                  }),
-                  const SizedBox(width: 4),
-                  _miniToggle(t, '慢粘贴', tab.slowPasting, () => unawaited(_startSlowPaste(tab))),
-                  const SizedBox(width: 4),
-                  _miniToggle(t, tab.logRecorder != null ? '停止录制' : '日志', tab.logRecorder != null, () => unawaited(_toggleLogging(tab))),
-                  const SizedBox(width: 4),
-                  _miniToggle(t, tab.profile.backspaceAsBs ? 'BS' : 'DEL', tab.profile.backspaceAsBs, () {
-                    setState(() => tab.profile = tab.profile.copyWith(backspaceAsBs: !tab.profile.backspaceAsBs));
-                  }),
-                  if (tab.profile.protocol == TerminalProtocol.serial) ...[
-                    const SizedBox(width: 4),
-                    _miniToggle(t, 'Hex', tab.hexMode, () => setState(() => tab.hexMode = !tab.hexMode)),
-                    if (tab.isConnected && tab.transport != null) ...[
-                      const SizedBox(width: 4),
-                      _miniToggle(t, 'X/Ymodem', tab.fileTransferActive, () => unawaited(_openXmodem(tab))),
-                    ],
-                  ],
-                  if (tab.caps.supportsBreak) ...[
-                    const SizedBox(width: 4),
-                    _miniToggle(t, 'BREAK', false, () => unawaited(tab.transport?.sendBreak())),
-                  ],
-                  if (tab.caps.supportsDtrRts) ...[
-                    const SizedBox(width: 4),
-                    _miniToggle(t, 'DTR', tab.dtr, () {
-                      setState(() => tab.dtr = !tab.dtr);
-                      unawaited(tab.transport?.setDtrRts(dtr: tab.dtr));
-                    }),
-                    const SizedBox(width: 4),
-                    _miniToggle(t, 'RTS', tab.rts, () {
-                      setState(() => tab.rts = !tab.rts);
-                      unawaited(tab.transport?.setDtrRts(rts: tab.rts));
-                    }),
-                  ],
-                  const SizedBox(width: 4),
-                  _miniToggle(t, '复制', false, () {
-                    final sel = tab.controller.selection;
-                    final text = sel != null ? tab.terminal.buffer.getText(sel) : tab.terminal.buffer.getText();
-                    unawaited(copyWithToast(context, text, label: sel != null ? '已复制选中文本' : '已复制终端缓冲'));
-                  }),
-                  const SizedBox(width: 4),
-                  PopupMenuButton<bool>(
-                    tooltip: '送入配置 Diff',
-                    onSelected: (asBefore) {
-                      final sel = tab.controller.selection;
-                      final text = sel != null ? tab.terminal.buffer.getText(sel) : tab.terminal.buffer.getText();
-                      ctrl.sendToConfigDiff(asBefore: asBefore, text: text);
-                    },
-                    itemBuilder: (_) => const [
-                      PopupMenuItem(value: true, child: Text('送入 Diff (A 变更前)', style: TextStyle(fontSize: 12.5))),
-                      PopupMenuItem(value: false, child: Text('送入 Diff (B 变更后)', style: TextStyle(fontSize: 12.5))),
-                    ],
-                    child: Container(
-                      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                ),
+                const SizedBox(width: 6),
+                Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Container(
                       decoration: BoxDecoration(
                         color: t.surface2,
                         borderRadius: BorderRadius.circular(6),
                         border: Border.all(color: t.border),
                       ),
-                      child: Text('送Diff', style: TextStyle(fontSize: 11.5, color: t.ink2)),
+                      child: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Tooltip(
+                            message: '缩小字号 (Ctrl+- / Ctrl+滚轮)',
+                            child: InkWell(
+                              key: const Key('terminal_zoom_out'),
+                              onTap: _zoomOut,
+                              borderRadius: const BorderRadius.horizontal(left: Radius.circular(5)),
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 3),
+                                child: Text('A-', style: monoText(context, size: 10.5, color: t.ink2)),
+                              ),
+                            ),
+                          ),
+                          Tooltip(
+                            message: '当前字号 ${_fmtFontSize(_fontSize)}px · 点击重置为 13.5px (Ctrl+0)',
+                            child: InkWell(
+                              key: const Key('terminal_zoom_reset'),
+                              onTap: _zoomReset,
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 3),
+                                decoration: BoxDecoration(
+                                  border: Border.symmetric(vertical: BorderSide(color: t.border)),
+                                ),
+                                child: Text('${_fmtFontSize(_fontSize)}px', style: monoText(context, size: 10.5, color: t.ink)),
+                              ),
+                            ),
+                          ),
+                          Tooltip(
+                            message: '放大字号 (Ctrl++ / Ctrl+滚轮)',
+                            child: InkWell(
+                              key: const Key('terminal_zoom_in'),
+                              onTap: _zoomIn,
+                              borderRadius: const BorderRadius.horizontal(right: Radius.circular(5)),
+                              child: Padding(
+                                padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 3),
+                                child: Text('A+', style: monoText(context, size: 10.5, color: t.ink2)),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
                     ),
-                  ),
-                  if (sshTr != null && tab.isConnected) ...[
-                    const SizedBox(width: 4),
-                    _miniToggle(
-                      t,
-                      sshTr.tunnels.isEmpty ? '隧道' : '隧道(${sshTr.tunnels.length})',
-                      sshTr.tunnels.isNotEmpty,
-                      () async {
-                        await showSshTunnelsDialog(context, transport: sshTr);
-                        if (mounted) setState(() {});
-                      },
-                    ),
-                    const SizedBox(width: 4),
-                    _miniToggle(t, '打流', false, () {
-                      unawaited(showRemoteBenchDialog(
-                        context,
-                        transport: sshTr,
-                        host: tab.profile.host,
-                        existing: ctrl.activeRemoteBench?.host == tab.profile.host ? ctrl.activeRemoteBench : null,
-                        onChanged: (info) => ctrl.activeRemoteBench = info,
-                        onOpenSpeedtest: (info) => ctrl.openBenchTarget(
-                          engine: info.engine,
-                          host: info.host,
-                          port: info.port,
-                          token: info.token,
+                    if (!isMobile && _splitMode == 'single') ...[
+                      const SizedBox(width: 6),
+                      Tooltip(
+                        message: '当前终端行列数 (列×行)',
+                        child: Text(
+                          '${tab.terminal.viewWidth}×${tab.terminal.viewHeight}',
+                          style: monoText(context, size: 10.5, color: t.muted),
                         ),
-                      ));
-                    }),
-                  ],
-                  if (isMobile) ...[
+                      ),
+                    ],
+                    const SizedBox(width: 5),
+                    _miniToggle(t, '复制', false, () => _copyTerminalSelection(tab, fallbackBuffer: true)),
                     const SizedBox(width: 4),
-                    _miniToggle(t, '巡检', false, _openBatchExec),
+                    _miniToggle(t, '粘贴', false, () => unawaited(_handleSmartPaste(tab))),
                     const SizedBox(width: 4),
-                    _miniToggle(t, '广播', _showBroadcast, () => setState(() => _showBroadcast = !_showBroadcast)),
+                    PopupMenuButton<String>(
+                      key: const Key('terminal_more_menu'),
+                      tooltip: '更多终端工具与选项',
+                      onSelected: (act) async {
+                        switch (act) {
+                          case 'highlight':
+                            setState(() => tab.highlightEnabled = !tab.highlightEnabled);
+                          case 'rules':
+                            await _editHighlightRules();
+                          case 'timestamps':
+                            setState(() => tab.timestampsEnabled = !tab.timestampsEnabled);
+                          case 'history':
+                            setState(() => tab.showHistoryBar = !tab.showHistoryBar);
+                          case 'search':
+                            setState(() {
+                              _showSearch = !_showSearch;
+                              if (!_showSearch) tab.clearSearchHighlights();
+                            });
+                          case 'slow_paste':
+                            await _startSlowPaste(tab);
+                          case 'log':
+                            await _toggleLogging(tab);
+                          case 'snapshot':
+                            await _captureSnapshot(tab);
+                          case 'diff_a':
+                            final sel = tab.controller.selection;
+                            final text = sel != null ? tab.terminal.buffer.getText(sel) : tab.terminal.buffer.getText();
+                            ctrl.sendToConfigDiff(asBefore: true, text: text);
+                          case 'diff_b':
+                            final sel = tab.controller.selection;
+                            final text = sel != null ? tab.terminal.buffer.getText(sel) : tab.terminal.buffer.getText();
+                            ctrl.sendToConfigDiff(asBefore: false, text: text);
+                          case 'rc_mode':
+                            setState(() => _rightClickDirectPaste = !_rightClickDirectPaste);
+                            unawaited(_saveUiPrefs());
+                            showNotice(
+                              context,
+                              _rightClickDirectPaste
+                                  ? '已开启网工极速模式：选中自动复制，右键直接粘贴（Shift+右键仍开菜单）'
+                                  : '已切回默认右键菜单模式',
+                            );
+                          case 'bs_del':
+                            setState(() => tab.profile = tab.profile.copyWith(backspaceAsBs: !tab.profile.backspaceAsBs));
+                          case 'hex':
+                            setState(() => tab.hexMode = !tab.hexMode);
+                          case 'xmodem':
+                            await _openXmodem(tab);
+                          case 'break':
+                            await tab.transport?.sendBreak();
+                          case 'dtr':
+                            setState(() => tab.dtr = !tab.dtr);
+                            await tab.transport?.setDtrRts(dtr: tab.dtr);
+                          case 'rts':
+                            setState(() => tab.rts = !tab.rts);
+                            await tab.transport?.setDtrRts(rts: tab.rts);
+                          case 'tunnels':
+                            if (sshTr != null) {
+                              await showSshTunnelsDialog(context, transport: sshTr);
+                              if (mounted) setState(() {});
+                            }
+                          case 'bench':
+                            if (sshTr != null) {
+                              await showRemoteBenchDialog(
+                                context,
+                                transport: sshTr,
+                                host: tab.profile.host,
+                                existing: ctrl.activeRemoteBench?.host == tab.profile.host ? ctrl.activeRemoteBench : null,
+                                onChanged: (info) => ctrl.activeRemoteBench = info,
+                                onOpenSpeedtest: (info) => ctrl.openBenchTarget(
+                                  engine: info.engine,
+                                  host: info.host,
+                                  port: info.port,
+                                  token: info.token,
+                                ),
+                              );
+                            }
+                          case 'bottom':
+                            if (tab.scrollController.hasClients) {
+                              tab.scrollController.jumpTo(tab.scrollController.position.maxScrollExtent);
+                            }
+                          case 'clear':
+                            tab.terminal.buffer.clear();
+                            tab.terminal.buffer.setCursor(0, 0);
+                        }
+                      },
+                      itemBuilder: (_) => <PopupMenuEntry<String>>[
+                        PopupMenuItem(value: 'search', child: Text('${_showSearch ? '✓ ' : ''}缓冲搜索', style: const TextStyle(fontSize: 12.5))),
+                        const PopupMenuItem(value: 'slow_paste', child: Text('安全慢粘贴…', style: TextStyle(fontSize: 12.5))),
+                        PopupMenuItem(
+                          value: 'log',
+                          child: Text(tab.logRecorder != null ? '● 停止录制日志' : '录制会话日志…', style: const TextStyle(fontSize: 12.5)),
+                        ),
+                        const PopupMenuItem(value: 'snapshot', child: Text('抓取配置快照…', style: TextStyle(fontSize: 12.5))),
+                        const PopupMenuDivider(),
+                        PopupMenuItem(value: 'highlight', child: Text('${tab.highlightEnabled ? '✓ ' : ''}关键字高亮', style: const TextStyle(fontSize: 12.5))),
+                        const PopupMenuItem(value: 'rules', child: Text('自定义高亮规则…', style: TextStyle(fontSize: 12.5))),
+                        PopupMenuItem(value: 'timestamps', child: Text('${tab.timestampsEnabled ? '✓ ' : ''}行时间戳', style: const TextStyle(fontSize: 12.5))),
+                        PopupMenuItem(
+                          value: 'history',
+                          child: Text('${tab.showHistoryBar ? '✓ ' : ''}命令历史条 (${tab.commandHistory.length})', style: const TextStyle(fontSize: 12.5)),
+                        ),
+                        const PopupMenuDivider(),
+                        const PopupMenuItem(value: 'diff_a', child: Text('送入配置 Diff (A 变更前)', style: TextStyle(fontSize: 12.5))),
+                        const PopupMenuItem(value: 'diff_b', child: Text('送入配置 Diff (B 变更后)', style: TextStyle(fontSize: 12.5))),
+                        PopupMenuItem(
+                          value: 'rc_mode',
+                          child: Text(
+                            _rightClickDirectPaste ? '✓ 右键：网工极速模式（切回右键菜单）' : '右键：菜单模式（切换网工极速）',
+                            style: const TextStyle(fontSize: 12.5),
+                          ),
+                        ),
+                        PopupMenuItem(
+                          value: 'bs_del',
+                          child: Text('退格键：${tab.profile.backspaceAsBs ? 'BS (0x08)' : 'DEL (0x7F)'}', style: const TextStyle(fontSize: 12.5)),
+                        ),
+                        if (tab.profile.protocol == TerminalProtocol.serial) ...[
+                          const PopupMenuDivider(),
+                          PopupMenuItem(value: 'hex', child: Text('${tab.hexMode ? '✓ ' : ''}Hex 十六进制诊断', style: const TextStyle(fontSize: 12.5))),
+                          if (tab.isConnected && tab.transport != null)
+                            const PopupMenuItem(value: 'xmodem', child: Text('X/Ymodem 发送固件…', style: TextStyle(fontSize: 12.5))),
+                        ],
+                        if (tab.caps.supportsBreak)
+                          const PopupMenuItem(value: 'break', child: Text('发送 BREAK 信号', style: TextStyle(fontSize: 12.5))),
+                        if (tab.caps.supportsDtrRts) ...[
+                          PopupMenuItem(value: 'dtr', child: Text('${tab.dtr ? '✓ ' : ''}DTR 流控信号', style: const TextStyle(fontSize: 12.5))),
+                          PopupMenuItem(value: 'rts', child: Text('${tab.rts ? '✓ ' : ''}RTS 流控信号', style: const TextStyle(fontSize: 12.5))),
+                        ],
+                        if (sshTr != null && tab.isConnected) ...[
+                          const PopupMenuDivider(),
+                          PopupMenuItem(
+                            value: 'tunnels',
+                            child: Text('SSH 端口转发隧道 (${sshTr.tunnels.length})', style: const TextStyle(fontSize: 12.5)),
+                          ),
+                          const PopupMenuItem(value: 'bench', child: Text('远端打流协同…', style: TextStyle(fontSize: 12.5))),
+                        ],
+                        const PopupMenuDivider(),
+                        const PopupMenuItem(value: 'bottom', child: Text('滚动到底部', style: TextStyle(fontSize: 12.5))),
+                        const PopupMenuItem(value: 'clear', child: Text('清空终端屏幕', style: TextStyle(fontSize: 12.5))),
+                      ],
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 3),
+                        decoration: BoxDecoration(
+                          color: t.surface2,
+                          borderRadius: BorderRadius.circular(6),
+                          border: Border.all(color: t.border),
+                        ),
+                        child: Icon(Icons.more_horiz_rounded, size: 15, color: t.ink2),
+                      ),
+                    ),
                   ],
-                  const SizedBox(width: 4),
-                  _miniToggle(t, '快照', false, () => unawaited(_captureSnapshot(tab))),
-                  const SizedBox(width: 4),
-                  _miniToggle(t, '到底', false, () {
-                    if (tab.scrollController.hasClients) {
-                      tab.scrollController.jumpTo(tab.scrollController.position.maxScrollExtent);
-                    }
-                  }),
-                  const SizedBox(width: 4),
-                  _miniToggle(t, '清屏', false, () {
-                    tab.terminal.buffer.clear();
-                    tab.terminal.buffer.setCursor(0, 0);
-                  }),
-                ],
-              ),
+                ),
+              ],
             ),
           ),
           if (_showSearch)
@@ -2101,7 +3100,11 @@ class _TerminalPageState extends State<TerminalPage> {
           Expanded(
             child: Listener(
               behavior: HitTestBehavior.translucent,
-              onPointerDown: (_) => tab.inputKey.currentState?.requestKeyboard(),
+              onPointerDown: (e) {
+                if ((e.buttons & kSecondaryMouseButton) == 0) {
+                  tab.inputKey.currentState?.requestKeyboard();
+                }
+              },
               child: Container(
                 color: kNetPulseTerminalTheme.background,
                 padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
@@ -2113,7 +3116,7 @@ class _TerminalPageState extends State<TerminalPage> {
                   removeRight: true,
                   child: LayoutBuilder(
                     builder: (context, tc) {
-                      final style = buildTerminalStyle();
+                      final style = buildTerminalStyle(fontSize: _fontSize);
                       final cellH = measureTerminalCellHeight(context, style);
                       final maxH = tc.maxHeight.isFinite ? tc.maxHeight : 200.0;
                       final rows = cellH > 0 ? math.max(1, maxH ~/ cellH) : 1;
@@ -2131,6 +3134,7 @@ class _TerminalPageState extends State<TerminalPage> {
                               focusNode: tab.focusNode,
                               terminalViewKey: tab.viewKey,
                               isConnected: tab.isConnected,
+                              smartCtrlC: true,
                               onSwitchTab: (idx) {
                                 if (idx >= 0 && idx < _tabs.length && idx != _activeIdx) {
                                   setState(() => _activeIdx = idx);
@@ -2142,6 +3146,15 @@ class _TerminalPageState extends State<TerminalPage> {
                                   tab.scrollController.jumpTo(tab.scrollController.position.maxScrollExtent);
                                 }
                               },
+                              onZoomIn: _zoomIn,
+                              onZoomOut: _zoomOut,
+                              onZoomReset: _zoomReset,
+                              onToggleZen: isMobile ? null : ctrl.toggleTerminalZenMode,
+                              onCopySelection: () => _copyTerminalSelection(tab),
+                              onPasteRequest: () => _handleSmartPaste(tab),
+                              onRightClick: (pos, {required shiftPressed}) =>
+                                  unawaited(_handleTerminalRightClick(tab, pos, shiftPressed: shiftPressed)),
+                              onSelectionPointerUp: () => _handleSelectionPointerUp(tab),
                               child: TerminalView(
                                 tab.terminal,
                                 key: tab.viewKey,
@@ -2648,7 +3661,198 @@ class _TerminalPageState extends State<TerminalPage> {
     return NpCard(padding: const EdgeInsets.all(10), radius: 12, child: body);
   }
 
-  Widget _buildButtonsPane(NetPulseTokens t, _TermTab tab) {
+  Widget _buildCommandEditorBox(NetPulseTokens t, _TermTab tab) {
+    final hint = _cmdMultiline
+        ? '多行命令/配置草稿（Enter 换行，Ctrl/Cmd+Enter 发送，或点「慢发」逐行安全下发）…'
+        : '在此编辑命令后按 Enter 发送（↑/↓ 翻历史，Shift+Enter 切多行，点下方快捷按钮默认先填入）…';
+    final editorRow = Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+      decoration: BoxDecoration(
+        color: _cmdTargetAll ? t.errSoft.withValues(alpha: 0.45) : t.surface2,
+        borderRadius: BorderRadius.circular(8),
+        border: Border.all(color: _cmdTargetAll ? t.err : t.border),
+      ),
+      child: Row(
+        crossAxisAlignment: _cmdMultiline ? CrossAxisAlignment.stretch : CrossAxisAlignment.center,
+        children: [
+          Padding(
+            padding: EdgeInsets.only(top: _cmdMultiline ? 4 : 0, right: 6),
+            child: Text(
+              _cmdTargetAll ? 'ALL>' : '>_',
+              style: monoText(context, size: 11.5, color: _cmdTargetAll ? t.err : t.accent),
+            ),
+          ),
+          Expanded(
+            child: TextField(
+              key: const Key('terminal_cmd_input'),
+              controller: _cmdCtrl,
+              focusNode: _cmdFocusNode,
+              maxLines: _cmdMultiline ? null : 1,
+              expands: _cmdMultiline,
+              textAlignVertical: _cmdMultiline ? TextAlignVertical.top : TextAlignVertical.center,
+              style: monoText(context, size: 12, color: t.ink),
+              onChanged: (_) => setState(() {}),
+              decoration: InputDecoration(
+                hintText: hint,
+                hintStyle: TextStyle(fontSize: 11.5, color: t.muted),
+                border: InputBorder.none,
+                enabledBorder: InputBorder.none,
+                focusedBorder: InputBorder.none,
+                isDense: true,
+                contentPadding: EdgeInsets.symmetric(vertical: _cmdMultiline ? 4 : 6),
+              ),
+            ),
+          ),
+          if (_cmdCtrl.text.isNotEmpty)
+            _iconBtn(t, Icons.close_rounded, '清空编辑区', () {
+              setState(() {
+                _cmdCtrl.clear();
+                _cmdHistoryIdx = -1;
+              });
+            }),
+          const SizedBox(width: 4),
+          Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Tooltip(
+                    message: _cmdMultiline ? '立即发送全部行 (Ctrl/Cmd+Enter)' : '发送到终端 (Enter)',
+                    child: InkWell(
+                      key: const Key('terminal_cmd_send'),
+                      onTap: () => unawaited(_sendCommandEditor(tab, slow: false)),
+                      borderRadius: BorderRadius.circular(6),
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
+                        decoration: BoxDecoration(
+                          color: _cmdTargetAll ? t.err : t.accent,
+                          borderRadius: BorderRadius.circular(6),
+                        ),
+                        child: const Text(
+                          '发送',
+                          style: TextStyle(fontSize: 11.5, fontWeight: FontWeight.w600, color: Colors.white),
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 4),
+                  Tooltip(
+                    message: '按行延时安全慢发（适合串口 / 老旧交换机防丢字符）',
+                    child: _miniToggle(
+                      t,
+                      '慢发',
+                      false,
+                      () => unawaited(_sendCommandEditor(tab, slow: true)),
+                      key: const Key('terminal_cmd_slow_send'),
+                    ),
+                  ),
+                ],
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+    return _cmdMultiline ? Expanded(child: editorRow) : SizedBox(height: 36, child: editorRow);
+  }
+
+  Widget _buildQuickButtonChip(NetPulseTokens t, _TermTab tab, QuickButton b) {
+    final isDanger = _dangerousCmdRe.hasMatch(b.command);
+    final modeHint = (!_quickBtnDirectSend || isDanger) ? '点击填入命令行' : '点击直接发送';
+    return Tooltip(
+      message: '${b.group} · $modeHint\n${b.command}',
+      child: InkWell(
+        onTap: () => _onQuickButtonTap(tab, b),
+        onLongPress: b.id.startsWith('qb_')
+            ? () async {
+                final next = _quickButtons.where((x) => x.id != b.id).toList();
+                await TerminalStore.saveQuickButtons(next);
+                if (mounted) {
+                  setState(() => _quickButtons = next);
+                  showNotice(context, '已删除按钮「${b.label}」');
+                }
+              }
+            : null,
+        borderRadius: BorderRadius.circular(7),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 4),
+          decoration: BoxDecoration(
+            color: isDanger ? t.warnSoft.withValues(alpha: 0.45) : t.surface2,
+            borderRadius: BorderRadius.circular(7),
+            border: Border.all(color: isDanger ? t.warn.withValues(alpha: 0.45) : t.border),
+          ),
+          child: Text(
+            b.label,
+            style: TextStyle(fontSize: 11.5, color: isDanger ? t.warn : t.ink),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _openAddQuickButton() async {
+    final btn = await showAddQuickButtonDialog(context);
+    if (btn == null) return;
+    final next = [..._quickButtons, btn];
+    await TerminalStore.saveQuickButtons(next);
+    if (mounted) setState(() => _quickButtons = next);
+  }
+
+  Widget _buildCompactQuickButtonsRow(
+    NetPulseTokens t,
+    _TermTab tab,
+    List<String> groups,
+    List<QuickButton> visible,
+  ) {
+    return SizedBox(
+      height: 28,
+      child: Row(
+        children: [
+          PopupMenuButton<String>(
+            tooltip: '切换快捷按钮分组',
+            onSelected: (g) => setState(() => _buttonGroup = g),
+            itemBuilder: (_) => [
+              for (final g in groups)
+                PopupMenuItem(
+                  value: g,
+                  child: Text('${g == _buttonGroup ? '✓ ' : ''}$g', style: const TextStyle(fontSize: 12.5)),
+                ),
+            ],
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+              decoration: BoxDecoration(
+                color: t.accentSoft,
+                borderRadius: BorderRadius.circular(6),
+                border: Border.all(color: t.accentBorder),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(_buttonGroup, style: TextStyle(fontSize: 11, fontWeight: FontWeight.w600, color: t.accent)),
+                  Icon(Icons.arrow_drop_down_rounded, size: 15, color: t.accent),
+                ],
+              ),
+            ),
+          ),
+          const SizedBox(width: 6),
+          Expanded(
+            child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              itemCount: visible.length,
+              separatorBuilder: (_, _) => const SizedBox(width: 5),
+              itemBuilder: (_, i) => Center(child: _buildQuickButtonChip(t, tab, visible[i])),
+            ),
+          ),
+          const SizedBox(width: 4),
+          _iconBtn(t, Icons.add_rounded, '新增自定义快捷按钮', () => unawaited(_openAddQuickButton())),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildButtonsPane(NetPulseTokens t, _TermTab tab, {bool isDesktopDock = true}) {
     final groups = <String>{'全部', for (final b in _quickButtons) b.group}.toList();
     if (!groups.contains(_buttonGroup)) _buttonGroup = '全部';
     final visible = _buttonGroup == '全部'
@@ -2656,84 +3860,108 @@ class _TerminalPageState extends State<TerminalPage> {
         : _quickButtons.where((b) => b.group == _buttonGroup).toList();
 
     return NpCard(
-      padding: const EdgeInsets.all(10),
+      padding: EdgeInsets.all(isDesktopDock ? 7 : 10),
       radius: 12,
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Row(
-            children: [
-              Expanded(
-                child: SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  child: Row(
-                    children: [
-                      for (final g in groups)
-                        Padding(
-                          padding: const EdgeInsets.only(right: 6),
-                          child: NpFilterChip(
-                            label: g,
-                            selected: g == _buttonGroup,
-                            onTap: () => setState(() => _buttonGroup = g),
-                          ),
-                        ),
-                    ],
-                  ),
+          if (!isDesktopDock) ...[
+            Row(
+              children: [
+                Text('命令行编辑区', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w700, color: t.ink)),
+                const Spacer(),
+                _miniToggle(
+                  t,
+                  _cmdMultiline ? '多行' : '单行',
+                  _cmdMultiline,
+                  () {
+                    setState(() => _cmdMultiline = !_cmdMultiline);
+                    unawaited(_saveUiPrefs());
+                  },
                 ),
-              ),
-              const SizedBox(width: 6),
-              NpGhostButton(
-                label: '新增',
-                icon: Icons.add_rounded,
-                height: 30,
-                onPressed: () async {
-                  final btn = await showAddQuickButtonDialog(context);
-                  if (btn == null) return;
-                  final next = [..._quickButtons, btn];
-                  await TerminalStore.saveQuickButtons(next);
-                  if (mounted) setState(() => _quickButtons = next);
-                },
-              ),
-            ],
-          ),
-          const SizedBox(height: 8),
-          Expanded(
-            child: SingleChildScrollView(
-              child: Wrap(
-                spacing: 6,
-                runSpacing: 6,
-                children: [
-                  for (final b in visible)
-                    Tooltip(
-                      message: '${b.group} · ${b.command}',
-                      child: InkWell(
-                        onTap: () => _sendQuickButton(tab, b),
-                        onLongPress: b.id.startsWith('qb_')
-                            ? () async {
-                                final next = _quickButtons.where((x) => x.id != b.id).toList();
-                                await TerminalStore.saveQuickButtons(next);
-                                if (mounted) {
-                                  setState(() => _quickButtons = next);
-                                  showNotice(context, '已删除按钮「${b.label}」');
-                                }
-                              }
-                            : null,
-                        borderRadius: BorderRadius.circular(8),
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                          decoration: BoxDecoration(
-                            color: t.surface2,
-                            borderRadius: BorderRadius.circular(8),
-                            border: Border.all(color: t.border),
-                          ),
-                          child: Text(b.label, style: TextStyle(fontSize: 12, color: t.ink)),
+                const SizedBox(width: 4),
+                _miniToggle(
+                  t,
+                  _quickBtnDirectSend ? '快捷直发' : '快捷先填入',
+                  _quickBtnDirectSend,
+                  () {
+                    setState(() => _quickBtnDirectSend = !_quickBtnDirectSend);
+                    unawaited(_saveUiPrefs());
+                  },
+                ),
+              ],
+            ),
+            const SizedBox(height: 6),
+          ],
+          _buildCommandEditorBox(t, tab),
+          const SizedBox(height: 6),
+          if (_cmdMultiline)
+            _buildCompactQuickButtonsRow(t, tab, groups, visible)
+          else
+            Expanded(
+              child: LayoutBuilder(
+                builder: (context, qc) {
+                  if (qc.maxHeight < 62) {
+                    return Align(
+                      alignment: Alignment.centerLeft,
+                      child: _buildCompactQuickButtonsRow(t, tab, groups, visible),
+                    );
+                  }
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      SizedBox(
+                        height: 26,
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: SingleChildScrollView(
+                                scrollDirection: Axis.horizontal,
+                                child: Row(
+                                  children: [
+                                    for (final g in groups)
+                                      Padding(
+                                        padding: const EdgeInsets.only(right: 5),
+                                        child: _miniToggle(
+                                          t,
+                                          g,
+                                          g == _buttonGroup,
+                                          () => setState(() => _buttonGroup = g),
+                                        ),
+                                      ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                            const SizedBox(width: 4),
+                            _miniIconToggle(
+                              t,
+                              icon: Icons.add_rounded,
+                              label: '新增',
+                              active: false,
+                              tooltip: '新增自定义快捷按钮',
+                              onTap: () => unawaited(_openAddQuickButton()),
+                            ),
+                          ],
                         ),
                       ),
-                    ),
-                ],
+                      const SizedBox(height: 5),
+                      Expanded(
+                        child: SingleChildScrollView(
+                          child: Wrap(
+                            spacing: 5,
+                            runSpacing: 5,
+                            children: [
+                              for (final b in visible) _buildQuickButtonChip(t, tab, b),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ],
+                  );
+                },
               ),
             ),
-          ),
         ],
       ),
     );
@@ -2993,11 +4221,12 @@ class _TerminalPageState extends State<TerminalPage> {
         ],
       );
 
-  Widget _miniToggle(NetPulseTokens t, String label, bool active, VoidCallback onTap) => InkWell(
+  Widget _miniToggle(NetPulseTokens t, String label, bool active, VoidCallback onTap, {Key? key}) => InkWell(
+        key: key,
         onTap: onTap,
         borderRadius: BorderRadius.circular(6),
         child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+          padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
           decoration: BoxDecoration(
             color: active ? t.accentSoft : t.surface2,
             borderRadius: BorderRadius.circular(6),
@@ -3006,6 +4235,47 @@ class _TerminalPageState extends State<TerminalPage> {
           child: Text(
             label,
             style: TextStyle(fontSize: 11.5, fontWeight: active ? FontWeight.w600 : FontWeight.w500, color: active ? t.accent : t.ink2),
+          ),
+        ),
+      );
+
+  Widget _miniIconToggle(
+    NetPulseTokens t, {
+    Key? key,
+    required IconData icon,
+    required String label,
+    required bool active,
+    required String tooltip,
+    required VoidCallback onTap,
+  }) =>
+      Tooltip(
+        message: tooltip,
+        child: InkWell(
+          key: key,
+          onTap: onTap,
+          borderRadius: BorderRadius.circular(6),
+          child: Container(
+            padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 3),
+            decoration: BoxDecoration(
+              color: active ? t.accentSoft : t.surface2,
+              borderRadius: BorderRadius.circular(6),
+              border: Border.all(color: active ? t.accentBorder : t.border),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(icon, size: 13, color: active ? t.accent : t.ink2),
+                const SizedBox(width: 3),
+                Text(
+                  label,
+                  style: TextStyle(
+                    fontSize: 11.5,
+                    fontWeight: active ? FontWeight.w600 : FontWeight.w500,
+                    color: active ? t.accent : t.ink2,
+                  ),
+                ),
+              ],
+            ),
           ),
         ),
       );

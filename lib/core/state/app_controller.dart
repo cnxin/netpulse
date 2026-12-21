@@ -138,6 +138,7 @@ class AppController extends ChangeNotifier {
   static const _kDnsProxyPort = 'np_dns_proxy_port';
   static const _kDnsProxyOverseasOnly = 'np_dns_proxy_overseas_only';
   static const _kAutoCheckUpdates = 'np_auto_check_updates';
+  static const _kDesktopSidebarCollapsed = 'np_desktop_sidebar_collapsed';
   static const _kIcpCredsInvalidated = 'np_icp_creds_invalidated_v1';
   static const _kApiReqLockedMutations = 'np_api_req_locked_mutations_v1';
   static const _kApiEnvLockedMutations = 'np_api_env_locked_mutations_v1';
@@ -159,6 +160,8 @@ class AppController extends ChangeNotifier {
   bool _offlineMode = false;
   bool _privacyMode = false;
   bool _autoCheckUpdates = true;
+  bool _desktopSidebarCollapsed = false;
+  bool _terminalZenMode = false;
   UpdateCheckResult? _latestUpdate;
   bool _checkingUpdate = false;
   bool _traceLabelsZh = true;
@@ -237,6 +240,9 @@ class AppController extends ChangeNotifier {
   bool get offlineMode => _offlineMode;
   bool get privacyMode => _privacyMode;
   bool get autoCheckUpdates => _autoCheckUpdates;
+  bool get desktopSidebarCollapsed => _desktopSidebarCollapsed;
+  bool get terminalZenMode =>
+      _terminalZenMode && _activeTab == MainTab.toolbox && _activeToolId == ToolIds.terminal;
   UpdateCheckResult? get latestUpdate => _latestUpdate;
   bool get checkingUpdate => _checkingUpdate;
   bool get hasAvailableUpdate => _latestUpdate?.hasUpdate == true;
@@ -448,6 +454,7 @@ class AppController extends ChangeNotifier {
     _offlineMode = _prefs!.getBool(_kOffline) ?? false;
     _privacyMode = _prefs!.getBool(_kPrivacy) ?? false;
     _autoCheckUpdates = _prefs!.getBool(_kAutoCheckUpdates) ?? true;
+    _desktopSidebarCollapsed = _prefs!.getBool(_kDesktopSidebarCollapsed) ?? false;
     _traceLabelsZh = _prefs!.getBool(_kTraceLabelsZh) ?? true;
     final dnsMode = _prefs!.getString(_kDnsProxyMode);
     if (dnsMode == 'system' || dnsMode == 'direct' || dnsMode == 'http' || dnsMode == 'socks5') {
@@ -767,6 +774,23 @@ class AppController extends ChangeNotifier {
       }
     }
   }
+
+  void setDesktopSidebarCollapsed(bool collapsed) {
+    if (_desktopSidebarCollapsed == collapsed) return;
+    _desktopSidebarCollapsed = collapsed;
+    _prefs?.setBool(_kDesktopSidebarCollapsed, collapsed);
+    notifyListeners();
+  }
+
+  void toggleDesktopSidebar() => setDesktopSidebarCollapsed(!_desktopSidebarCollapsed);
+
+  void setTerminalZenMode(bool zen) {
+    if (_terminalZenMode == zen) return;
+    _terminalZenMode = zen;
+    notifyListeners();
+  }
+
+  void toggleTerminalZenMode() => setTerminalZenMode(!terminalZenMode);
 
   void setThemeMode(ThemeMode mode) {
     _themeMode = mode;

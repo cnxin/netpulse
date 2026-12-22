@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Play, Plus, RefreshCw, RotateCcw, Trash2 } from 'lucide-react';
 import { browserHttpPing } from '../../utils/network';
 import { formatMs, readStorage, writeStorage } from '../../utils/format';
+import { isTauriNative, nativeBridge } from '../../services/nativeBridge';
 import { Banner, PageHeader, Pill } from '../../components/ui';
 
 interface SiteItem {
@@ -36,6 +37,8 @@ interface SiteStatus {
 }
 
 export const SiteCheckPage: React.FC = () => {
+  const native = isTauriNative();
+  const [proxyMode, setProxyMode] = useState<'system' | 'direct'>('system');
   const [sites, setSites] = useState<SiteItem[]>(() => readStorage(STORAGE_KEY, DEFAULT_SITES));
   const [statuses, setStatuses] = useState<Record<string, SiteStatus>>({});
   const [newName, setNewName] = useState('');
@@ -49,6 +52,32 @@ export const SiteCheckPage: React.FC = () => {
 
   const testOne = async (site: SiteItem) => {
     setStatuses((prev) => ({ ...prev, [site.id]: { state: 'testing', rttMs: null } }));
+    if (native) {
+      try {
+        const res = await nativeBridge.httpRequest({
+          method: 'GET',
+          url: site.url,
+          timeoutMs: 5000,
+          proxyMode,
+          followRedirects: true,
+        });
+        const reachable = res.status < 500;
+        setStatuses((prev) => ({
+          ...prev,
+          [site.id]: {
+            state: reachable ? 'ok' : 'fail',
+            rttMs: res.elapsedMs,
+            msg: `HTTP ${res.status}`,
+          },
+        }));
+      } catch {
+        setStatuses((prev) => ({
+          ...prev,
+          [site.id]: { state: 'fail', rttMs: null, msg: '超时/不可达' },
+        }));
+      }
+      return;
+    }
     const res = await browserHttpPing(site.url, 4500, true);
     setStatuses((prev) => ({
       ...prev,
@@ -89,11 +118,25 @@ export const SiteCheckPage: React.FC = () => {
     <div className="stack">
       <PageHeader
         title="站点 / AI 连通性测试"
-        subtitle="由访客浏览器直接并发探测常用站点与 AI 服务，支持自由增删自定义站点"
+        subtitle={
+          native
+            ? 'Rust 原生引擎并发探测常用站点与 AI 服务，默认自动走系统代理并读取真实 HTTP 状态码'
+            : '由访客浏览器直接并发探测常用站点与 AI 服务，支持自由增删自定义站点'
+        }
         back
-        badge={<Pill tone="ok">访客本机网络</Pill>}
+        badge={<Pill tone="ok">{native ? 'Rust 原生 · 真实状态码' : '访客本机网络'}</Pill>}
         actions={
           <div className="row">
+            {native && (
+              <div className="seg">
+                <button type="button" className={`seg-btn${proxyMode === 'system' ? ' active' : ''}`} onClick={() => setProxyMode('system')}>
+                  系统代理
+                </button>
+                <button type="button" className={`seg-btn${proxyMode === 'direct' ? ' active' : ''}`} onClick={() => setProxyMode('direct')}>
+                  强制直连
+                </button>
+              </div>
+            )}
             <button type="button" className="btn btn-sm btn-sq" onClick={() => save(DEFAULT_SITES)} title="恢复默认预设">
               <RotateCcw size={13} /> 重置
             </button>
@@ -105,9 +148,11 @@ export const SiteCheckPage: React.FC = () => {
         }
       />
 
-      <Banner tone="accent">
-        检测直接通过你当前浏览器的网络与代理发起（<span className="mono">fetch no-cors</span>，不经过任何第三方中转服务器）。可达表示能完成 HTTPS 连接并收到响应，但不读取具体 HTTP 状态码（例如 403/地区提示页在网络层仍算可达）。
-      </Banner>
+      {!native && (
+        <Banner tone="accent">
+          检测直接通过你当前浏览器的网络与代理发起（<span className="mono">fetch no-cors</span>，不经过任何第三方中转服务器）。可达表示能完成 HTTPS 连接并收到响应，但不读取具体 HTTP 状态码（例如 403/地区提示页在网络层仍算可达）。
+        </Banner>
+      )}
 
       <div className="card">
         <div className="row-wrap">

@@ -4,6 +4,7 @@ import {
   ArrowLeft,
   ArrowLeftRight,
   BadgeCheck,
+  BellRing,
   BookOpen,
   Braces,
   Calculator,
@@ -18,17 +19,23 @@ import {
   Gauge,
   Globe,
   Info,
+  Lock,
   MapPin,
   Network,
+  Plug,
+  Power,
   Radar,
   Radio,
   Regex,
   Rocket,
+  Ruler,
   Shield,
   ShieldAlert,
   ShieldCheck,
   Sparkles,
+  Timer,
   TriangleAlert,
+  Waypoints,
   XCircle,
 } from 'lucide-react';
 import type { Tone } from '../data/tools';
@@ -61,6 +68,13 @@ export const ToolGlyph: React.FC<{ id: string; size?: number }> = ({ id, size = 
     case 'lan-scan': return <Radar {...p} />;
     case 'port-scan': return <Shield {...p} />;
     case 'sys-info': return <Cpu {...p} />;
+    case 'tls-cert': return <Lock {...p} />;
+    case 'http-timing': return <Timer {...p} />;
+    case 'proxy-test': return <Waypoints {...p} />;
+    case 'monitor': return <BellRing {...p} />;
+    case 'socket-debug': return <Plug {...p} />;
+    case 'pmtud': return <Ruler {...p} />;
+    case 'wol': return <Power {...p} />;
     default: return <Globe {...p} />;
   }
 };

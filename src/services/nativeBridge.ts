@@ -109,6 +109,29 @@ export interface NativeSystemNetInfo {
   arpEntries: ArpRow[];
 }
 
+export interface RouteRow {
+  destination: string;
+  gateway: string;
+  netmask: string;
+  interface: string;
+  flagsOrMetric: string;
+}
+
+export interface ListeningPortRow {
+  proto: string;
+  localAddr: string;
+  port: number;
+  state: string;
+  pid: number | null;
+  processName: string;
+}
+
+export interface RoutesAndPortsResult {
+  os: string;
+  routes: RouteRow[];
+  listeningPorts: ListeningPortRow[];
+}
+
 export interface NativeHttpRequest {
   method: string;
   url: string;
@@ -131,6 +154,162 @@ export interface NativeHttpResponse {
   bodyBytes: number;
   truncated: boolean;
   finalUrl: string;
+}
+
+export interface CertChainEntry {
+  index: number;
+  subject: string;
+  commonName: string | null;
+  issuer: string;
+  issuerOrg: string | null;
+  sans: string[];
+  notBefore: string;
+  notAfter: string;
+  daysRemaining: number;
+  isExpired: boolean;
+  isSelfSigned: boolean;
+  serialHex: string;
+  sigAlgorithm: string;
+  sha256Fingerprint: string;
+}
+
+export interface TlsInspectResult {
+  host: string;
+  sni: string;
+  port: number;
+  resolvedIp: string;
+  tcpMs: number;
+  tlsMs: number;
+  protocolVersion: string;
+  cipherSuite: string;
+  chainTrusted: boolean;
+  verifyError: string | null;
+  chain: CertChainEntry[];
+}
+
+export interface HttpTimingHop {
+  hopIndex: number;
+  url: string;
+  resolvedIp: string;
+  status: number;
+  statusText: string;
+  protocol: string;
+  tlsVersion: string | null;
+  dnsMs: number;
+  tcpMs: number;
+  tlsMs: number;
+  ttfbMs: number;
+  downloadMs: number;
+  totalMs: number;
+  bodyBytes: number;
+  redirectLocation: string | null;
+  headers: Record<string, string>;
+}
+
+export interface HttpTimingResult {
+  finalUrl: string;
+  totalMs: number;
+  hops: HttpTimingHop[];
+}
+
+export interface ProxyTestRequest {
+  scheme: 'system' | 'http' | 'https' | 'socks5' | 'socks5h';
+  host?: string;
+  port?: number;
+  username?: string;
+  password?: string;
+  targetUrl: string;
+  timeoutMs?: number;
+  fetchExitIp?: boolean;
+}
+
+export interface ProxyTestResult {
+  ok: boolean;
+  proxyLabel: string;
+  targetUrl: string;
+  proxyTcpMs: number | null;
+  totalMs: number;
+  httpStatus: number | null;
+  exitIp: string | null;
+  message: string;
+}
+
+export interface WolResult {
+  macNormalized: string;
+  targetAddr: string;
+  bytesSent: number;
+  packetPreviewHex: string;
+  message: string;
+}
+
+export interface PmtudStep {
+  payloadBytes: number;
+  mtuBytes: number;
+  ok: boolean;
+  rttMs: number | null;
+  note: string;
+}
+
+export interface PmtudResult {
+  host: string;
+  discoveredMtu: number;
+  recommendedMss: number;
+  maxTestedMtu: number;
+  elapsedMs: number;
+  steps: PmtudStep[];
+}
+
+export interface SocketExchangeRequest {
+  protocol: 'tcp' | 'tls' | 'udp';
+  host: string;
+  port: number;
+  payload: string;
+  payloadIsHex?: boolean;
+  lineEnding?: 'none' | 'lf' | 'crlf';
+  timeoutMs?: number;
+  sni?: string;
+}
+
+export interface SocketExchangeResult {
+  protocol: string;
+  remoteAddr: string;
+  connectMs: number;
+  rttMs: number;
+  bytesSent: number;
+  bytesReceived: number;
+  text: string;
+  hex: string;
+  truncated: boolean;
+}
+
+export interface MonitorTargetInput {
+  id: string;
+  name: string;
+  kind: 'ping' | 'tcping' | 'http';
+  target: string;
+  port?: number;
+  timeoutMs?: number;
+}
+
+export interface MonitorSampleResult {
+  id: string;
+  ok: boolean;
+  rttMs: number | null;
+  statusLabel: string;
+  message: string;
+}
+
+export interface WebhookAlertRequest {
+  channel: 'feishu' | 'dingtalk' | 'wecom' | 'generic';
+  url: string;
+  title: string;
+  message: string;
+}
+
+export interface WebhookAlertResult {
+  ok: boolean;
+  status: number;
+  responseSnippet: string;
 }
 
 export interface UpdateAsset {
@@ -179,8 +358,25 @@ export const nativeBridge = {
   lanScan: (cidr: string, timeoutMs = 350, concurrency = 96) =>
     invoke<NativeLanScanResult>('native_lan_scan', { cidr, timeoutMs, concurrency }),
   systemInfo: () => invoke<NativeSystemNetInfo>('native_system_info'),
+  routesAndPorts: () => invoke<RoutesAndPortsResult>('native_routes_and_ports'),
   httpRequest: (req: NativeHttpRequest) =>
     invoke<NativeHttpResponse>('native_http_request', { req }),
+  tlsInspect: (host: string, port = 443, sni?: string, originIp?: string, timeoutMs = 8000) =>
+    invoke<TlsInspectResult>('native_tls_inspect', { host, port, sni, originIp, timeoutMs }),
+  httpTiming: (url: string, method = 'GET', followRedirects = true, resolveIp?: string, timeoutMs = 10000) =>
+    invoke<HttpTimingResult>('native_http_timing', { url, method, followRedirects, resolveIp, timeoutMs }),
+  proxyTest: (req: ProxyTestRequest) =>
+    invoke<ProxyTestResult>('native_proxy_test', { req }),
+  wol: (mac: string, broadcastIp = '255.255.255.255', port = 9) =>
+    invoke<WolResult>('native_wol', { mac, broadcastIp, port }),
+  pmtud: (host: string, maxMtu = 1500, timeoutMs = 1500) =>
+    invoke<PmtudResult>('native_pmtud', { host, maxMtu, timeoutMs }),
+  socketExchange: (req: SocketExchangeRequest) =>
+    invoke<SocketExchangeResult>('native_socket_exchange', { req }),
+  monitorTick: (targets: MonitorTargetInput[]) =>
+    invoke<MonitorSampleResult[]>('native_monitor_tick', { targets }),
+  sendWebhook: (req: WebhookAlertRequest) =>
+    invoke<WebhookAlertResult>('native_send_webhook', { req }),
   updaterCheck: (proxyMode = 'system', proxyUrl?: string) =>
     invoke<UpdateCheckInfo>('updater_check', { proxyMode, proxyUrl }),
   updaterDownloadAndVerify: (params: {

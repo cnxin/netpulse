@@ -11,15 +11,19 @@
   <strong>分支说明：</strong>本分支（<code>v3</code>）为 v3.0 Rust 重构开发分支；稳定正式版（Flutter <code>v2.11.3</code>）继续保留在 <a href="https://github.com/cnxin/netpulse/tree/main"><code>main</code></a> 分支。
 </p>
 
-## Phase 1 Desktop MVP 已实现能力
+## 当前已实现能力（`v3.0.0-alpha.2` · 30 个工具）
 
-- **统一前端架构（23 个工具）**：直接整合原 Web 版全部 **20 个纯离线与在线工具**（配置对比 Diff、20 项安全体检 Lint、10 厂商 156 条 CLI 速查、CyberChef 风格配方管道、子网/VLSM/CIDR、IP/MAC 换算含华为 `0835-712e-4913` 格式、光功率、HAR 分析、正则、API 调试等），并新增 **3 个 Rust 原生桌面工具**。
-- **Rust 原生网络引擎（`src-tauri/src/net/`）**：
-  - **连通诊断**：零配置真实 ICMP Ping、任意端口 TCPing（22/3306/6379 等不受浏览器禁用端口限制）、免 root 逐跳路由追踪（Traceroute）。
-  - **TCP 端口扫描**：Tokio 异步高并发扫描 + 常见服务识别 + 明文 Banner 自动抓取。
-  - **局域网设备扫描**：子网并发 TCP 探测 + 系统 ARP 表融合 + 本地离线 OUI 厂商识别。
-  - **本机网络与代理信息**：跨平台读取网卡 IPv4/IPv6/MAC、默认网关、Windows 注册表 / macOS `scutil` 系统代理与完整 ARP 邻接表。
-  - **无 CORS API 调试**：桌面端自动经由 Rust `reqwest (rustls-tls)` 转发请求，彻底突破浏览器 CORS 限制并支持系统代理。
+- **统一前端架构（30 个工具）**：完整整合原 Web 全部 **20 个纯离线/在线工具**（配置对比 Diff、20 项安全体检 Lint、10 厂商 156 条 CLI 速查、CyberChef 风格配方管道、子网/VLSM/CIDR、IP/MAC 换算含华为 `0835-712e-4913` 格式、光功率、HAR 分析、正则等），并内置 **10 个 Rust 原生桌面工具**。
+- **Rust 原生网络引擎（`src-tauri/src/net/` · 22 个 IPC 命令）**：
+  - **连通诊断**：零配置真实 ICMP Ping、任意端口 TCPing（22/3306/6379 等）、免 root 逐跳路由追踪（Traceroute）。
+  - **SSL / TLS 证书检测**：纯 Rust `tokio-rustls` + `x509-parser` 握手解析完整证书链、到期天数、SAN、SHA-256 指纹，支持指定 SNI、回源 IP 与批量巡检。
+  - **HTTP 细分耗时诊断**：手动精确拆解 DNS / TCP / TLS / TTFB / 下载全阶段瀑布条与最多 5 跳重定向链，支持强制解析 IP。
+  - **本机网络、路由与监听端口**：跨平台读取网卡 IPv4/IPv6/MAC、默认网关、完整系统路由表、进程监听端口（含 PID 与进程名）、系统代理与 ARP 表。
+  - **TCP 端口扫描 & 局域网设备扫描**：Tokio 异步高并发端口扫描（+Banner 抓取）与子网扫描（TCP + 系统 ARP + 离线 OUI）。
+  - **代理连通测试（HTTP / HTTPS / SOCKS5）**：代理握手延迟、多目标并发验证与出口 IP 检测（认证凭据仅存内存）。
+  - **全局后台掉线监控与 Webhook 告警**：切页不中断巡检、顶栏实时状态胶囊、飞书/钉钉/企业微信/通用 JSON Webhook 自动推送与 CSV 导出。
+  - **Socket 调试助手 / 路径 MTU / WOL 唤醒**：原生 TCP/TLS/UDP 报文收发（UTF-8 & Hex）、DF 不分片二分探测 Path MTU（支持 9000 巨帧）与标准 102 字节 WOL 魔术包唤醒。
+  - **无 CORS API 调试 & 站点连通**：桌面端自动经由 Rust `reqwest (rustls-tls)` 转发，返回真实 HTTP 状态码并支持系统代理。
 - **Arke 风格 Rust 单文件进程内自更新（`src-tauri/src/updater.rs`）**：
   - 支持官方 `api.github.com` 资产摘要与 `SHA256SUMS.txt` 双源校验 + 国内 HTTPS 加速镜像；
   - Windows 单文件 `netpulse.exe` 进程内原子改名替换（`netpulse.exe` → `netpulse.exe.old`）+ **1.5 秒健康检查与失败秒级回滚**；

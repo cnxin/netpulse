@@ -30,6 +30,13 @@ const OpticalPage = lazy(() => import('./pages/tools/OpticalPage').then((m) => (
 const LanScanPage = lazy(() => import('./pages/tools/LanScanPage').then((m) => ({ default: m.LanScanPage })));
 const PortScanPage = lazy(() => import('./pages/tools/PortScanPage').then((m) => ({ default: m.PortScanPage })));
 const SysInfoPage = lazy(() => import('./pages/tools/SysInfoPage').then((m) => ({ default: m.SysInfoPage })));
+const TlsCertPage = lazy(() => import('./pages/tools/TlsCertPage').then((m) => ({ default: m.TlsCertPage })));
+const HttpTimingPage = lazy(() => import('./pages/tools/HttpTimingPage').then((m) => ({ default: m.HttpTimingPage })));
+const ProxyTestPage = lazy(() => import('./pages/tools/ProxyTestPage').then((m) => ({ default: m.ProxyTestPage })));
+const MonitorPage = lazy(() => import('./pages/tools/MonitorPage').then((m) => ({ default: m.MonitorPage })));
+const SocketDebugPage = lazy(() => import('./pages/tools/SocketDebugPage').then((m) => ({ default: m.SocketDebugPage })));
+const PmtudPage = lazy(() => import('./pages/tools/PmtudPage').then((m) => ({ default: m.PmtudPage })));
+const WolPage = lazy(() => import('./pages/tools/WolPage').then((m) => ({ default: m.WolPage })));
 
 const RouterView: React.FC = () => {
   const { route } = useApp();
@@ -66,6 +73,13 @@ const RouterView: React.FC = () => {
         case 'lan-scan': return <LanScanPage />;
         case 'port-scan': return <PortScanPage />;
         case 'sys-info': return <SysInfoPage />;
+        case 'tls-cert': return <TlsCertPage />;
+        case 'http-timing': return <HttpTimingPage />;
+        case 'proxy-test': return <ProxyTestPage />;
+        case 'monitor': return <MonitorPage />;
+        case 'socket-debug': return <SocketDebugPage />;
+        case 'pmtud': return <PmtudPage />;
+        case 'wol': return <WolPage />;
         default: return <ToolboxPage />;
       }
     };

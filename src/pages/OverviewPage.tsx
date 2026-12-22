@@ -7,7 +7,8 @@ import { isTauriNative, nativeBridge, type NativeSystemNetInfo } from '../servic
 import { maskSensitive } from '../utils/format';
 import { Copyable, Pill, ToolGlyph } from '../components/ui';
 
-const QUICK_IDS = ['dns', 'site-check', 'codec', 'subnet', 'ip-geo', 'regex', 'api-debug', 'har'];
+const WEB_QUICK_IDS = ['dns', 'site-check', 'codec', 'subnet', 'ip-geo', 'regex', 'api-debug', 'har'];
+const NATIVE_QUICK_IDS = ['lan-scan', 'port-scan', 'tls-cert', 'http-timing', 'sys-info', 'socket-debug', 'monitor', 'config-lint'];
 
 export const OverviewPage: React.FC = () => {
   const { privacy, navigate } = useApp();
@@ -43,7 +44,8 @@ export const OverviewPage: React.FC = () => {
 
   const dualStack = Boolean(ipv4 && ipv6);
   const online = Boolean(ipv4 || ipv6);
-  const quickTools = QUICK_IDS.map((id) => WEB_TOOLS.find((t) => t.id === id)!).filter(Boolean);
+  const quickIds = native ? NATIVE_QUICK_IDS : WEB_QUICK_IDS;
+  const quickTools = quickIds.map((id) => WEB_TOOLS.find((t) => t.id === id)!).filter(Boolean);
 
   return (
     <div className="stack">
@@ -72,17 +74,17 @@ export const OverviewPage: React.FC = () => {
                   未检测到公网出口（离线或接口受限）
                 </Pill>
               )}
-              <Pill>
+              <Pill tone={native ? 'ok' : 'neutral'}>
                 <Shield size={11} />
-                纯前端运行 · 离线工具不上传数据
+                {native ? 'Rust 原生引擎 · 本地执行零上传' : '纯前端运行 · 离线工具不上传数据'}
               </Pill>
             </div>
             <h1 className="page-title" style={{ fontSize: 23 }}>
               {native ? 'NetPulse v3.0 · Rust 原生网络工作台' : 'NetPulse Web 在线网络工具箱'}
             </h1>
-            <p className="page-subtitle" style={{ marginTop: 4, maxWidth: 640 }}>
+            <p className="page-subtitle" style={{ marginTop: 4, maxWidth: 680 }}>
               {native
-                ? `Tauri v2 + Rust 原生内核，内置 ${WEB_TOOLS.length} 个网络诊断与运维工具（支持原生 ICMP/TCPing/Traceroute、局域网扫描、端口扫描与零脚本原地自更新）。`
+                ? `Tauri v2 + Rust 原生内核，内置 ${WEB_TOOLS.length} 个网络诊断与网工工具（含原生 ICMP/TCPing/路由追踪、TLS 证书、HTTP 瀑布、路由表/进程端口、Socket 调试与后台掉线告警）。`
                 : `面向开发者与运维的轻量在线工具：内置 ${WEB_TOOLS.length} 个免安装工具，支持「访客本机直连」与「可选本机伴侣」本地 Ping / TCPing。`}
             </p>
           </div>
@@ -178,8 +180,8 @@ export const OverviewPage: React.FC = () => {
 
       <div className="section-header">
         <div>
-          <h2 className="section-title">常用工具直达</h2>
-          <div className="section-sub">点击即可打开，支持复制 URL 单独分享某个工具</div>
+          <h2 className="section-title">{native ? '原生桌面工具直达' : '常用工具直达'}</h2>
+          <div className="section-sub">{native ? '按 Ctrl / ⌘ + K 可快速搜工具、IP、域名或端口' : '点击即可打开，支持复制 URL 单独分享某个工具'}</div>
         </div>
         <button type="button" className="btn btn-sm" onClick={() => navigate('/toolbox')}>
           查看全部 {WEB_TOOLS.length} 个工具
@@ -202,7 +204,7 @@ export const OverviewPage: React.FC = () => {
               <span className={`tool-icon ${t.tone}`}>
                 <ToolGlyph id={t.id} size={18} />
               </span>
-              <Pill tone={t.mode === 'offline' ? 'ok' : 'neutral'} sq>{t.modeLabel}</Pill>
+              <Pill tone={t.mode === 'native' ? 'accent' : t.mode === 'offline' ? 'ok' : 'neutral'} sq>{t.modeLabel}</Pill>
             </div>
             <div className="tool-card-title">{t.title}</div>
             <div className="tool-card-sub">{t.subtitle}</div>
@@ -210,23 +212,25 @@ export const OverviewPage: React.FC = () => {
         ))}
       </div>
 
-      <div className="card" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 14, flexWrap: 'wrap' }}>
-        <div>
-          <div style={{ fontWeight: 700, fontSize: 14 }}>需要局域网扫描、Wi-Fi 信道分析、原生 MTR 或抓包？</div>
-          <div style={{ fontSize: 12.5, color: 'var(--muted)', marginTop: 2 }}>
-            NetPulse {CLIENT_VERSION} 提供 Windows / macOS / Android / iOS 原生客户端，免 root 即可访问完整底层网络能力。
+      {!native && (
+        <div className="card" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 14, flexWrap: 'wrap' }}>
+          <div>
+            <div style={{ fontWeight: 700, fontSize: 14 }}>需要局域网扫描、Wi-Fi 信道分析、原生 MTR 或抓包？</div>
+            <div style={{ fontSize: 12.5, color: 'var(--muted)', marginTop: 2 }}>
+              NetPulse {CLIENT_VERSION} 提供 Windows / macOS / Linux 原生客户端，免 root 即可访问完整底层网络能力。
+            </div>
+          </div>
+          <div className="row-wrap">
+            <button type="button" className="btn btn-sm" onClick={() => navigate('/desktop')}>
+              查看客户端专属功能
+            </button>
+            <a href={RELEASES_URL} target="_blank" rel="noreferrer" className="btn btn-sm btn-cta">
+              <Download size={13} />
+              前往下载
+            </a>
           </div>
         </div>
-        <div className="row-wrap">
-          <button type="button" className="btn btn-sm" onClick={() => navigate('/desktop')}>
-            查看客户端专属功能
-          </button>
-          <a href={RELEASES_URL} target="_blank" rel="noreferrer" className="btn btn-sm btn-cta">
-            <Download size={13} />
-            前往下载
-          </a>
-        </div>
-      </div>
+      )}
     </div>
   );
 };

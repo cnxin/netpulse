@@ -2,13 +2,16 @@ import React from 'react';
 import {
   Activity,
   ArrowLeft,
+  BellRing,
   ChevronRight,
+  Cpu,
   Download,
   Eye,
   EyeOff,
   Home,
   LayoutGrid,
   Moon,
+  Radar,
   Search,
   Settings,
   Sun,
@@ -29,7 +32,20 @@ import { CommandPalette } from './CommandPalette';
 const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent);
 
 export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const { theme, toggleTheme, privacy, togglePrivacy, route, navigate, goBack, setPaletteOpen, toastMsg } = useApp();
+  const {
+    theme,
+    toggleTheme,
+    privacy,
+    togglePrivacy,
+    route,
+    navigate,
+    goBack,
+    setPaletteOpen,
+    toastMsg,
+    monitorRunning,
+    monitorTargets,
+    monitorStates,
+  } = useApp();
 
   const isTool = route.path.startsWith('/tools/');
   const toolId = isTool ? route.path.split('/')[2] : '';
@@ -42,6 +58,9 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
   const isToolbox = route.path === '/toolbox';
   const isDesktop = route.path === '/desktop';
   const isSettings = route.path === '/settings';
+
+  const monDown = monitorTargets.filter((t) => monitorStates[t.id]?.lastOk === false).length;
+  const monOk = monitorTargets.filter((t) => monitorStates[t.id]?.lastOk === true).length;
 
   const navClick = (e: React.MouseEvent, path: string, moduleFilter?: string) => {
     e.preventDefault();
@@ -66,14 +85,35 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
           <div className="nav-group-label">工作台</div>
           <a href="#/" className={`nav-item${isHome ? ' active' : ''}`} onClick={(e) => navClick(e, '/')}>
             <Home size={16} />
-            <span>概览与 IPv6</span>
-            <span className="nav-dot" title="纯静态在线" />
+            <span>{native ? '网络概览' : '概览与 IPv6'}</span>
+            {!native && <span className="nav-dot" title="纯静态在线" />}
           </a>
+          {native && (
+            <a href="#/tools/lan-scan" className={`nav-item${toolId === 'lan-scan' ? ' active' : ''}`} onClick={(e) => navClick(e, '/tools/lan-scan')}>
+              <Radar size={16} />
+              <span>局域网扫描</span>
+              <span className="nav-count">ARP</span>
+            </a>
+          )}
           <a href="#/probe" className={`nav-item${isProbe ? ' active' : ''}`} onClick={(e) => navClick(e, '/probe')}>
             <Activity size={16} />
             <span>连通诊断</span>
-            <span className="nav-count">Ping</span>
+            <span className="nav-count">{native ? 'ICMP' : 'Ping'}</span>
           </a>
+          {native && (
+            <>
+              <a href="#/tools/sys-info" className={`nav-item${toolId === 'sys-info' ? ' active' : ''}`} onClick={(e) => navClick(e, '/tools/sys-info')}>
+                <Cpu size={16} />
+                <span>本机与路由</span>
+                <span className="nav-count">端口</span>
+              </a>
+              <a href="#/tools/monitor" className={`nav-item${toolId === 'monitor' ? ' active' : ''}`} onClick={(e) => navClick(e, '/tools/monitor')}>
+                <BellRing size={16} />
+                <span>后台掉线监控</span>
+                <span className="nav-count">{monitorRunning ? (monDown > 0 ? `${monDown}异常` : '运行中') : '待机'}</span>
+              </a>
+            </>
+          )}
 
           <div className="nav-group-label">工具模块</div>
           <a
@@ -186,6 +226,22 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
           </div>
 
           <div className="topbar-right">
+            {native && monitorRunning && (
+              <button
+                type="button"
+                className="chip"
+                onClick={() => navigate('/tools/monitor')}
+                style={{
+                  borderColor: monDown > 0 ? 'var(--err)' : 'var(--ok)',
+                  color: monDown > 0 ? 'var(--err)' : 'var(--ok)',
+                  fontWeight: 600,
+                }}
+                title="点击查看全局后台监控详情"
+              >
+                <BellRing size={12} />
+                {monDown > 0 ? `监控告警 ${monDown} 异常` : `监控中 ${monOk}/${monitorTargets.length}`}
+              </button>
+            )}
             <button type="button" className="search-trigger" onClick={() => setPaletteOpen(true)} aria-label="搜索工具">
               <Search size={14} />
               <span className="search-text">搜索工具、IP 或域名...</span>

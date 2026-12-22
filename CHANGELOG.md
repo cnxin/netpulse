@@ -2,6 +2,20 @@
 
 本文件记录 **NetPulse** 每个正式版本的变更内容；GitHub Actions 在检测到 `pubspec.yaml` 版本号升级（对应 `vX.Y.Z` 标签尚未存在）时，会自动提取此处对应 `## vX.Y.Z` 小节作为 GitHub Release 更新说明，并永久保留该版本的各平台安装包与校验文件。
 
+## v2.11.1 — 2026-12-22
+
+### 修复 Windows 应用内「立即替换并重启」更新失败与静默退出问题
+- **彻底修复 Windows 中文路径 / 非 ASCII 目录更新脚本解析失败**：
+  - 根因定位：此前 `apply_update.ps1` 以无 BOM UTF-8 落盘，Windows PowerShell 5.1 在中文系统下默认按本地 ANSI（GBK / CP936）读取无 BOM 脚本，导致用户名或安装目录包含中文字符时路径乱码或语法中断，应用退出后既未替换文件也未重启。
+  - 修复方案：`apply_update.ps1` 强制以 **UTF-8 with BOM (`EF BB BF`) + CRLF** 写入，并通过 `powershell.exe -EncodedCommand`（UTF-16LE Base64）与 `[WildcardPattern]::Escape` 调起，彻底绕过 Windows 命令行空格、引号、中括号 `[ ]` 与代码页解析缺陷。
+- **消除父目录权限限制、PowerShell 5.1 `Copy-Item` 目录冲突与文件锁竞态**：
+  - 将更新备份目录从安装目录同级 `$target.bak.<pid>` 迁至临时暂存区 `$stageRoot\backup`，无需应用父目录写权限且绝不残留 `.bak` 文件夹。
+  - 替换原通配符 `Copy-Item -Path ... -Recurse` 为纯 .NET `Copy-TreeWithRetry` / `Copy-FileWithRetry` + `Wait-FilesUnlocked` 独占锁释放轮询（最长等待 15 秒并自动清除只读属性、单文件最多 16 次重试），彻底避免退出瞬间 Defender / 资源管理器短暂占用 `netpulse.exe` 或 `flutter_windows.dll` 导致覆盖失败；ZIP 解压升级为 .NET `ZipFile::ExtractToDirectory`（保留 `Expand-Archive -LiteralPath` 回退）。
+- **增强自动回滚与更新诊断可见性**：
+  - 修复 `Invoke-Rollback` 中回滚复制异常会跳过 `Start-Process` 的缺陷，确保任何回滚分支都会携带 `-WorkingDirectory` 与 `-WindowStyle Normal` 尝试拉起应用；同时保留已校验更新包不误删。
+  - 新增 `%TEMP%\netpulse_updates\last_update.log` 结构化更新日志；若上次自动更新失败或被安全软件拦截，再次打开 **设置 → 应用更新** 时会显示具体原因并提供一键「打开更新目录」。
+- **实机验证与测试覆盖**：新增 `test/v2_11_1_windows_updater_test.dart`（含 CI `windows-latest` 实机 PowerShell 5.1 AST 语法解析、中文/括号路径执行与解压端到端验证）；Android 延续固定 RSA-4096 正式签名（`versionCode` `24 → 25`）。
+
 ## v2.11.0 — 2026-12-22
 
 ### SNMPv3 USM 加密认证、全局后台掉线监控、凭据库异步改密与自动锁库、API 调试与全量备份升级

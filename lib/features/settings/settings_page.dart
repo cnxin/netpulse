@@ -41,6 +41,7 @@ class _SettingsPageState extends State<SettingsPage> {
   VerifiedUpdatePackage? _verifiedPkg;
   String? _dlError;
   bool _installing = false;
+  String? _lastUpdateFailure;
 
   @override
   void didChangeDependencies() {
@@ -49,7 +50,14 @@ class _SettingsPageState extends State<SettingsPage> {
       final ctrl = AppScope.of(context);
       _syncFieldsFromController(ctrl);
       _initialized = true;
+      unawaited(_loadLastUpdateFailure());
     }
+  }
+
+  Future<void> _loadLastUpdateFailure() async {
+    final msg = await UpdateService.readLastUpdateFailureSummary();
+    if (!mounted || msg == null) return;
+    setState(() => _lastUpdateFailure = msg);
   }
 
   void _syncFieldsFromController(AppController ctrl) {
@@ -313,10 +321,11 @@ class _SettingsPageState extends State<SettingsPage> {
 
     setState(() => _installing = true);
     final res = await UpdateService.installVerifiedUpdate(pkg, openFolderOnly: openFolderOnly);
+    final stillExists = res.ok ? true : await UpdateService.packageFileExists(pkg.filePath);
     if (!mounted) return;
     setState(() {
       _installing = false;
-      if (!res.ok) _verifiedPkg = null;
+      if (!res.ok && !stillExists) _verifiedPkg = null;
     });
     showNotice(context, res.message);
   }
@@ -674,6 +683,33 @@ class _SettingsPageState extends State<SettingsPage> {
                         },
                       ),
                     ],
+                  ),
+                ],
+              ),
+            ),
+          ],
+          if (_lastUpdateFailure != null) ...[
+            const SizedBox(height: 8),
+            NpBanner(
+              tone: NpTone.warn,
+              title: '上次自动更新未完成（已保持原版本）',
+              message: _lastUpdateFailure!,
+              action: Wrap(
+                spacing: 6,
+                runSpacing: 4,
+                children: [
+                  NpGhostButton(
+                    label: '打开更新目录',
+                    height: 30,
+                    onPressed: () => unawaited(UpdateService.openUpdateCacheDirectory()),
+                  ),
+                  NpGhostButton(
+                    label: '忽略',
+                    height: 30,
+                    onPressed: () async {
+                      await UpdateService.clearLastUpdateFailureLog();
+                      if (mounted) setState(() => _lastUpdateFailure = null);
+                    },
                   ),
                 ],
               ),

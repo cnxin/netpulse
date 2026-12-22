@@ -1580,6 +1580,176 @@ rm -rf "\$BACKUP" "\$STAGE_ROOT" "\$ZIP_FILE" || true
     );
   }
 
+  /// Encodes a Windows PowerShell `.ps1` script as UTF-8 **with BOM** (`EF BB BF`) and CRLF
+  /// line endings so Windows PowerShell 5.1 always parses Chinese / non-ASCII paths as UTF-8
+  /// instead of falling back to the legacy ANSI code page (GBK / CP936).
+  @visibleForTesting
+  static Uint8List encodeWindowsPs1Bytes(String script) {
+    final crlf = script.replaceAll('\r\n', '\n').replaceAll('\n', '\r\n');
+    final body = utf8.encode(crlf);
+    final out = Uint8List(3 + body.length);
+    out[0] = 0xEF;
+    out[1] = 0xBB;
+    out[2] = 0xBF;
+    out.setRange(3, out.length, body);
+    return out;
+  }
+
+  /// Encodes a PowerShell command string as UTF-16LE Base64 for `-EncodedCommand`,
+  /// completely bypassing Windows command-line quoting, space, bracket, and ANSI code page bugs.
+  @visibleForTesting
+  static String encodePowerShellEncodedCommand(String command) {
+    final units = command.codeUnits;
+    final bytes = Uint8List(units.length * 2);
+    for (var i = 0; i < units.length; i++) {
+      final u = units[i];
+      bytes[i * 2] = u & 0xFF;
+      bytes[i * 2 + 1] = (u >> 8) & 0xFF;
+    }
+    return base64Encode(bytes);
+  }
+
+  static String _psQuote(String s) => "'${s.replaceAll("'", "''")}'";
+
+  @visibleForTesting
+  static String buildWindowsExtractCommand({
+    required String zipFilePath,
+    required String stageDirPath,
+  }) {
+    return '''\$ErrorActionPreference = 'Stop'
+\$zip = ${_psQuote(zipFilePath)}
+\$dst = ${_psQuote(stageDirPath)}
+try {
+  Add-Type -AssemblyName System.IO.Compression.FileSystem
+  [System.IO.Compression.ZipFile]::ExtractToDirectory(\$zip, \$dst)
+} catch {
+  Expand-Archive -LiteralPath \$zip -DestinationPath \$dst -Force
+}
+''';
+  }
+
+  @visibleForTesting
+  static String buildWindowsScriptLaunchCommand(String scriptFilePath) {
+    return '''\$scriptPath = ${_psQuote(scriptFilePath)}
+\$escapedPath = [System.Management.Automation.WildcardPattern]::Escape(\$scriptPath)
+& \$escapedPath
+''';
+  }
+
+  @visibleForTesting
+  static String resolveWindowsPowerShellExecutable({
+    Map<String, String>? envOverride,
+    bool Function(String path)? fileExistsOverride,
+  }) {
+    final env = envOverride ?? Platform.environment;
+    final sysRoot = (env['SystemRoot'] ?? env['WINDIR'] ?? r'C:\Windows').replaceAll(RegExp(r'[\\/]+$'), '');
+    final candidate = '$sysRoot\\System32\\WindowsPowerShell\\v1.0\\powershell.exe';
+    final exists = fileExistsOverride ?? (p) => File(p).existsSync();
+    if (exists(candidate)) return candidate;
+    return 'powershell.exe';
+  }
+
+  /// Returns true if the verified package file still exists on disk.
+  static Future<bool> packageFileExists(String filePath) async {
+    try {
+      return await File(filePath).exists();
+    } catch (_) {
+      return false;
+    }
+  }
+
+  static Future<File> _resolveWindowsUpdateLogFile({String? logFilePathOverride}) async {
+    if (logFilePathOverride != null && logFilePathOverride.isNotEmpty) {
+      return File(logFilePathOverride);
+    }
+    final cacheDir = await resolveUpdateCacheDir();
+    return File('${cacheDir.path}${Platform.pathSeparator}last_update.log');
+  }
+
+  /// Reads the most recent Windows updater diagnostic log and returns a user-friendly
+  /// failure summary if the last automatic update failed or stalled before completion.
+  static Future<String?> readLastUpdateFailureSummary({
+    String? logFilePathOverride,
+    String? currentVersionOverride,
+    DateTime? nowOverride,
+  }) async {
+    if (logFilePathOverride == null && !PlatformInfo.isWindows) return null;
+    try {
+      final logFile = await _resolveWindowsUpdateLogFile(logFilePathOverride: logFilePathOverride);
+      if (!await logFile.exists()) return null;
+      final stat = await logFile.stat();
+      final now = nowOverride ?? DateTime.now();
+      if (now.difference(stat.modified) > const Duration(hours: 24)) return null;
+
+      final raw = await logFile.readAsString(encoding: const Utf8Codec(allowMalformed: true));
+      final lines = raw.replaceAll('\r\n', '\n').split('\n').map((e) => e.trim()).where((e) => e.isNotEmpty).toList();
+      if (lines.isEmpty) return null;
+
+      String? targetVer;
+      String? lastStatus;
+      String? failReason;
+      for (final line in lines) {
+        final targetMatch = RegExp(r'TARGET_VERSION=([^\s]+)').firstMatch(line);
+        if (targetMatch != null) targetVer = targetMatch.group(1);
+        if (line.contains('STATUS=SUCCESS')) {
+          lastStatus = 'SUCCESS';
+          failReason = null;
+        } else if (line.contains('STATUS=FAILED:')) {
+          lastStatus = 'FAILED';
+          failReason = line.substring(line.indexOf('STATUS=FAILED:') + 'STATUS=FAILED:'.length).trim();
+        } else if (line.contains('STATUS=LAUNCHED')) {
+          lastStatus = 'LAUNCHED';
+        }
+      }
+
+      final curVer = currentVersionOverride ?? kAppVersion;
+      if (targetVer != null && compareSemVer(curVer, targetVer) >= 0) {
+        // Already running the target (or newer) version; clear stale log silently.
+        return null;
+      }
+      if (lastStatus == 'SUCCESS') return null;
+      if (lastStatus == 'FAILED') {
+        return (failReason != null && failReason.isNotEmpty)
+            ? failReason
+            : '替换文件或启动新版本失败，请查看更新目录中的 last_update.log';
+      }
+      if (lastStatus == 'LAUNCHED' && now.difference(stat.modified) > const Duration(seconds: 20)) {
+        return '后台更新脚本未能正常执行（可能被安全软件拦截或权限受限），可点击「仅打开更新包目录」手动覆盖';
+      }
+      return null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Dismisses/removes the persisted Windows updater diagnostic log.
+  static Future<void> clearLastUpdateFailureLog({String? logFilePathOverride}) async {
+    try {
+      final logFile = await _resolveWindowsUpdateLogFile(logFilePathOverride: logFilePathOverride);
+      if (await logFile.exists()) {
+        await logFile.delete();
+      }
+    } catch (_) {}
+  }
+
+  /// Opens the local update cache/log directory in Explorer or Finder.
+  static Future<bool> openUpdateCacheDirectory() async {
+    try {
+      final dir = await resolveUpdateCacheDir();
+      if (PlatformInfo.isWindows) {
+        await Process.start('explorer.exe', [dir.path], mode: ProcessStartMode.detached);
+        return true;
+      }
+      if (PlatformInfo.isMacOS) {
+        await Process.start('/usr/bin/open', [dir.path], mode: ProcessStartMode.detached);
+        return true;
+      }
+      return false;
+    } catch (_) {
+      return false;
+    }
+  }
+
   @visibleForTesting
   static String buildWindowsUpdateScript({
     required int curPid,
@@ -1587,44 +1757,234 @@ rm -rf "\$BACKUP" "\$STAGE_ROOT" "\$ZIP_FILE" || true
     required String targetDirPath,
     required String stageRootPath,
     required String zipFilePath,
+    String? logFilePath,
+    String? targetVersion,
   }) {
-    String psQuote(String s) => "'${s.replaceAll("'", "''")}'";
+    final logExpr = (logFilePath != null && logFilePath.trim().isNotEmpty)
+        ? _psQuote(logFilePath)
+        : r"[System.IO.Path]::Combine([System.IO.Path]::GetDirectoryName($stageRoot), 'last_update.log')";
+    final verLiteral = _psQuote((targetVersion ?? '').trim());
     return '''\$ErrorActionPreference = 'Stop'
 \$curPid = $curPid
-\$payload = ${psQuote(payloadDirPath)}
-\$target = ${psQuote(targetDirPath)}
-\$backup = "\$target.bak.\$curPid"
-\$stageRoot = ${psQuote(stageRootPath)}
-\$zipFile = ${psQuote(zipFilePath)}
+\$payload = ${_psQuote(payloadDirPath)}
+\$target = ${_psQuote(targetDirPath)}
+\$stageRoot = ${_psQuote(stageRootPath)}
+\$backup = [System.IO.Path]::Combine(\$stageRoot, 'backup')
+\$zipFile = ${_psQuote(zipFilePath)}
+\$logFile = $logExpr
+\$targetVersion = $verLiteral
+\$targetModified = \$false
+
+function Write-UpdateLog {
+  param([string]\$Message)
+  try {
+    \$logParent = [System.IO.Path]::GetDirectoryName(\$logFile)
+    if (-not [string]::IsNullOrEmpty(\$logParent)) {
+      [System.IO.Directory]::CreateDirectory(\$logParent) | Out-Null
+    }
+    \$ts = [DateTime]::Now.ToString('yyyy-MM-dd HH:mm:ss.fff')
+    \$line = "[\$ts] \$Message" + [Environment]::NewLine
+    [System.IO.File]::AppendAllText(\$logFile, \$line, [System.Text.Encoding]::UTF8)
+  } catch {}
+}
+
+function Wait-FilesUnlocked {
+  param(
+    [string]\$DirPath,
+    [int]\$MaxAttempts = 30,
+    [int]\$DelayMs = 500
+  )
+  \$probeNames = @('netpulse.exe', 'flutter_windows.dll', 'data\\app.so')
+  for (\$attempt = 1; \$attempt -le \$MaxAttempts; \$attempt++) {
+    \$locked = \$null
+    foreach (\$rel in \$probeNames) {
+      \$fp = [System.IO.Path]::Combine(\$DirPath, \$rel)
+      if ([System.IO.File]::Exists(\$fp)) {
+        try {
+          \$fs = [System.IO.File]::Open(\$fp, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+          \$fs.Close()
+          \$fs.Dispose()
+        } catch {
+          \$locked = "\$rel (\$(\$_.Exception.Message))"
+          break
+        }
+      }
+    }
+    if (\$null -eq \$locked) {
+      Write-UpdateLog "Target binaries unlocked (attempt \$attempt)."
+      return \$true
+    }
+    if (\$attempt -eq 1 -or (\$attempt % 5) -eq 0 -or \$attempt -eq \$MaxAttempts) {
+      Write-UpdateLog "Waiting for file unlock (attempt \$attempt/\$MaxAttempts): \$locked"
+    }
+    Start-Sleep -Milliseconds \$DelayMs
+  }
+  return \$false
+}
+
+function Copy-FileWithRetry {
+  param(
+    [string]\$SrcFile,
+    [string]\$DstFile,
+    [int]\$MaxAttempts = 16,
+    [int]\$DelayMs = 400
+  )
+  \$parent = [System.IO.Path]::GetDirectoryName(\$DstFile)
+  if (-not [string]::IsNullOrEmpty(\$parent)) {
+    [System.IO.Directory]::CreateDirectory(\$parent) | Out-Null
+  }
+  for (\$i = 1; \$i -le \$MaxAttempts; \$i++) {
+    try {
+      if ([System.IO.File]::Exists(\$DstFile)) {
+        \$attr = [System.IO.File]::GetAttributes(\$DstFile)
+        if ((\$attr -band [System.IO.FileAttributes]::ReadOnly) -ne 0) {
+          \$cleared = [System.IO.FileAttributes](\$attr -band (-bnot [int][System.IO.FileAttributes]::ReadOnly))
+          [System.IO.File]::SetAttributes(\$DstFile, \$cleared)
+        }
+      }
+      [System.IO.File]::Copy(\$SrcFile, \$DstFile, \$true)
+      return
+    } catch {
+      if (\$i -eq \$MaxAttempts) {
+        throw "Copy failed '\$SrcFile' -> '\$DstFile' after \$MaxAttempts attempts: \$(\$_.Exception.Message)"
+      }
+      Start-Sleep -Milliseconds \$DelayMs
+    }
+  }
+}
+
+function Copy-TreeWithRetry {
+  param(
+    [string]\$SrcDir,
+    [string]\$DstDir
+  )
+  \$trimChars = [char[]]@('\\', '/')
+  \$srcFull = [System.IO.Path]::GetFullPath(\$SrcDir)
+  if (\$srcFull.Length -gt 3) { \$srcFull = \$srcFull.TrimEnd(\$trimChars) }
+  \$dstFull = [System.IO.Path]::GetFullPath(\$DstDir)
+  if (\$dstFull.Length -gt 3) { \$dstFull = \$dstFull.TrimEnd(\$trimChars) }
+  [System.IO.Directory]::CreateDirectory(\$dstFull) | Out-Null
+  foreach (\$dir in [System.IO.Directory]::EnumerateDirectories(\$srcFull, '*', [System.IO.SearchOption]::AllDirectories)) {
+    \$rel = \$dir.Substring(\$srcFull.Length).TrimStart(\$trimChars)
+    [System.IO.Directory]::CreateDirectory([System.IO.Path]::Combine(\$dstFull, \$rel)) | Out-Null
+  }
+  foreach (\$file in [System.IO.Directory]::EnumerateFiles(\$srcFull, '*', [System.IO.SearchOption]::AllDirectories)) {
+    \$rel = \$file.Substring(\$srcFull.Length).TrimStart(\$trimChars)
+    \$dstFile = [System.IO.Path]::Combine(\$dstFull, \$rel)
+    Copy-FileWithRetry -SrcFile \$file -DstFile \$dstFile
+  }
+}
 
 function Invoke-Rollback {
-  if (Test-Path -LiteralPath \$backup) {
+  param([string]\$Reason = 'Unknown error')
+  Write-UpdateLog "STATUS=FAILED: \$Reason"
+  if (\$targetModified -and [System.IO.Directory]::Exists(\$backup)) {
     try {
-      Get-ChildItem -LiteralPath \$target -Force -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
-      Copy-Item -Path (Join-Path \$backup '*') -Destination \$target -Recurse -Force
-      Start-Process -FilePath (Join-Path \$target 'netpulse.exe') -ErrorAction SilentlyContinue
-    } catch {}
+      Wait-FilesUnlocked -DirPath \$target -MaxAttempts 12 -DelayMs 400 | Out-Null
+      Copy-TreeWithRetry -SrcDir \$backup -DstDir \$target
+      Write-UpdateLog "Rollback restored original files successfully."
+    } catch {
+      Write-UpdateLog "Rollback restore error: \$(\$_.Exception.Message)"
+    }
   }
-  Remove-Item -LiteralPath \$stageRoot -Recurse -Force -ErrorAction SilentlyContinue
+  # Always attempt to relaunch the app even if backup restore was unneeded or partially failed.
+  try {
+    \$relaunchExe = [System.IO.Path]::Combine(\$target, 'netpulse.exe')
+    if ([System.IO.File]::Exists(\$relaunchExe)) {
+      Start-Process -FilePath \$relaunchExe -WorkingDirectory \$target -WindowStyle Normal -ErrorAction SilentlyContinue | Out-Null
+      Write-UpdateLog "Relaunched application after rollback."
+    }
+  } catch {
+    Write-UpdateLog "Rollback relaunch error: \$(\$_.Exception.Message)"
+  }
+  try { Remove-Item -LiteralPath \$stageRoot -Recurse -Force -ErrorAction SilentlyContinue } catch {}
   exit 1
 }
 
-try { Wait-Process -Id \$curPid -Timeout 30 -ErrorAction SilentlyContinue } catch {}
-Start-Sleep -Milliseconds 400
+try {
+  \$logParent = [System.IO.Path]::GetDirectoryName(\$logFile)
+  if (-not [string]::IsNullOrEmpty(\$logParent)) {
+    [System.IO.Directory]::CreateDirectory(\$logParent) | Out-Null
+  }
+  [System.IO.File]::WriteAllText(\$logFile, '', [System.Text.Encoding]::UTF8)
+} catch {}
+
+Write-UpdateLog "STATUS=LAUNCHED Updater script started. PS=\$(\$PSVersionTable.PSVersion) PID=\$curPid TARGET_VERSION=\$targetVersion"
+Write-UpdateLog "Target=\$target"
+Write-UpdateLog "Payload=\$payload"
 
 try {
-  if (Test-Path -LiteralPath \$backup) { Remove-Item -LiteralPath \$backup -Recurse -Force }
-  New-Item -ItemType Directory -Path \$backup -Force | Out-Null
-  Copy-Item -Path (Join-Path \$target '*') -Destination \$backup -Recurse -Force
-  Copy-Item -Path (Join-Path \$payload '*') -Destination \$target -Recurse -Force
-
-  \$proc = Start-Process -FilePath (Join-Path \$target 'netpulse.exe') -PassThru
-  Start-Sleep -Seconds 3
-  if (\$null -eq \$proc -or \$proc.HasExited) {
-    Invoke-Rollback
+  \$oldProc = Get-Process -Id \$curPid -ErrorAction SilentlyContinue
+  if (\$null -ne \$oldProc) {
+    Write-UpdateLog "Waiting for PID \$curPid to exit..."
+    Wait-Process -Id \$curPid -Timeout 30 -ErrorAction SilentlyContinue
   }
+} catch {}
+Start-Sleep -Milliseconds 500
+
+try {
+  if (-not [System.IO.Directory]::Exists(\$payload)) {
+    throw "Payload directory missing: \$payload"
+  }
+  if (-not [System.IO.Directory]::Exists(\$target)) {
+    throw "Target directory missing: \$target"
+  }
+  \$unlocked = Wait-FilesUnlocked -DirPath \$target -MaxAttempts 30 -DelayMs 500
+  if (-not \$unlocked) {
+    throw '目标目录程序文件仍被占用（请关闭其他正在运行的 NetPulse 窗口或稍后重试）'
+  }
+
+  if ([System.IO.Directory]::Exists(\$backup)) {
+    Remove-Item -LiteralPath \$backup -Recurse -Force
+  }
+  Write-UpdateLog "Backing up current installation to \$backup"
+  Copy-TreeWithRetry -SrcDir \$target -DstDir \$backup
+
+  Write-UpdateLog "Applying new files from \$payload to \$target"
+  \$targetModified = \$true
+  Copy-TreeWithRetry -SrcDir \$payload -DstDir \$target
+
+  \$payloadExe = [System.IO.Path]::Combine(\$payload, 'netpulse.exe')
+  \$targetExe = [System.IO.Path]::Combine(\$target, 'netpulse.exe')
+  if (-not [System.IO.File]::Exists(\$targetExe)) {
+    throw 'Updated netpulse.exe missing after copy'
+  }
+  \$expectedLen = (New-Object System.IO.FileInfo(\$payloadExe)).Length
+  \$actualLen = (New-Object System.IO.FileInfo(\$targetExe)).Length
+  if (\$expectedLen -ne \$actualLen) {
+    throw "Updated netpulse.exe size mismatch (expected=\$expectedLen actual=\$actualLen)"
+  }
+
+  # Best-effort cleanup of stale asset files under target\\data that are absent from payload\\data.
+  try {
+    \$payloadData = [System.IO.Path]::Combine(\$payload, 'data')
+    \$targetData = [System.IO.Path]::Combine(\$target, 'data')
+    if ([System.IO.Directory]::Exists(\$payloadData) -and [System.IO.Directory]::Exists(\$targetData)) {
+      \$trimChars = [char[]]@('\\', '/')
+      \$pFull = [System.IO.Path]::GetFullPath(\$payloadData).TrimEnd(\$trimChars)
+      \$tFull = [System.IO.Path]::GetFullPath(\$targetData).TrimEnd(\$trimChars)
+      foreach (\$existing in [System.IO.Directory]::EnumerateFiles(\$tFull, '*', [System.IO.SearchOption]::AllDirectories)) {
+        \$rel = \$existing.Substring(\$tFull.Length).TrimStart(\$trimChars)
+        if (-not [System.IO.File]::Exists([System.IO.Path]::Combine(\$pFull, \$rel))) {
+          try { [System.IO.File]::Delete(\$existing) } catch {}
+        }
+      }
+    }
+  } catch {}
+
+  Write-UpdateLog "Launching updated binary: \$targetExe"
+  \$proc = Start-Process -FilePath \$targetExe -WorkingDirectory \$target -WindowStyle Normal -PassThru
+  Start-Sleep -Seconds 3
+  if (\$null -ne \$proc) {
+    try { \$proc.Refresh() } catch {}
+  }
+  if (\$null -eq \$proc -or \$proc.HasExited) {
+    \$exitCode = if (\$null -ne \$proc) { \$proc.ExitCode } else { 'null' }
+    throw "新版本启动后异常退出（ExitCode=\$exitCode）"
+  }
+  Write-UpdateLog "STATUS=SUCCESS NewPID=\$(\$proc.Id)"
 } catch {
-  Invoke-Rollback
+  Invoke-Rollback -Reason \$_.Exception.Message
 }
 
 Remove-Item -LiteralPath \$backup -Recurse -Force -ErrorAction SilentlyContinue
@@ -1634,18 +1994,30 @@ Remove-Item -LiteralPath \$zipFile -Force -ErrorAction SilentlyContinue
   }
 
   static Future<UpdateInstallResult> _installWindowsZip(VerifiedUpdatePackage pkg) async {
+    final cacheDir = await resolveUpdateCacheDir();
     final stageDir = Directory(
-      '${Directory.systemTemp.path}\\netpulse_updates\\stage_${pkg.version}_${DateTime.now().millisecondsSinceEpoch}',
+      '${cacheDir.path}\\stage_${pkg.version}_${DateTime.now().millisecondsSinceEpoch}',
     );
     await stageDir.create(recursive: true);
 
-    String psQuote(String s) => "'${s.replaceAll("'", "''")}'";
-    final expand = await Process.run('powershell', [
-      '-NoProfile',
-      '-NonInteractive',
-      '-Command',
-      'Expand-Archive -LiteralPath ${psQuote(pkg.filePath)} -DestinationPath ${psQuote(stageDir.path)} -Force',
-    ]);
+    final psExe = resolveWindowsPowerShellExecutable();
+    final expandCmd = buildWindowsExtractCommand(
+      zipFilePath: pkg.filePath,
+      stageDirPath: stageDir.path,
+    );
+    final expand = await Process.run(
+      psExe,
+      [
+        '-NoProfile',
+        '-NonInteractive',
+        '-ExecutionPolicy',
+        'Bypass',
+        '-EncodedCommand',
+        encodePowerShellEncodedCommand(expandCmd),
+      ],
+      stdoutEncoding: systemEncoding,
+      stderrEncoding: systemEncoding,
+    );
     if (expand.exitCode != 0) {
       return UpdateInstallResult(status: 'error', message: '解压 Windows 更新包失败：${expand.stderr}');
     }
@@ -1668,6 +2040,7 @@ Remove-Item -LiteralPath \$zipFile -Force -ErrorAction SilentlyContinue
       );
     }
 
+    final logFile = File('${cacheDir.path}\\last_update.log');
     final scriptFile = File('${stageDir.path}\\apply_update.ps1');
     final script = buildWindowsUpdateScript(
       curPid: pid,
@@ -1675,14 +2048,43 @@ Remove-Item -LiteralPath \$zipFile -Force -ErrorAction SilentlyContinue
       targetDirPath: currentDir.path,
       stageRootPath: stageDir.path,
       zipFilePath: pkg.filePath,
+      logFilePath: logFile.path,
+      targetVersion: pkg.version,
     );
-    await scriptFile.writeAsString(script, encoding: utf8);
-    await Process.start(
-      'powershell',
-      ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', scriptFile.path],
-      mode: ProcessStartMode.detached,
-    );
-    Timer(const Duration(milliseconds: 350), () => exit(0));
+    await scriptFile.writeAsBytes(encodeWindowsPs1Bytes(script), flush: true);
+
+    // Record pre-launch sentinel so we can detect if AV/policy blocks PowerShell before script line 1.
+    try {
+      await logFile.writeAsString(
+        '[${DateTime.now().toIso8601String()}] STATUS=LAUNCHED TARGET_VERSION=${pkg.version} PID=$pid\r\n',
+        encoding: utf8,
+        flush: true,
+      );
+    } catch (_) {}
+
+    final launchCmd = buildWindowsScriptLaunchCommand(scriptFile.path);
+    try {
+      await Process.start(
+        psExe,
+        [
+          '-NoProfile',
+          '-NonInteractive',
+          '-ExecutionPolicy',
+          'Bypass',
+          '-WindowStyle',
+          'Hidden',
+          '-EncodedCommand',
+          encodePowerShellEncodedCommand(launchCmd),
+        ],
+        mode: ProcessStartMode.detached,
+      );
+    } catch (e) {
+      return UpdateInstallResult(
+        status: 'error',
+        message: '启动 Windows 更新进程失败（$e），可点击「仅打开更新包目录」手动覆盖。',
+      );
+    }
+    Timer(const Duration(milliseconds: 450), () => exit(0));
     return const UpdateInstallResult(
       status: 'restarting',
       message: '已复验 SHA-256，正在备份并更新文件、验证新版启动（失败自动回滚）…',

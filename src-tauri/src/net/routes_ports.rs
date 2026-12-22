@@ -35,6 +35,7 @@ pub struct RoutesAndPortsResult {
     pub listening_ports: Vec<ListeningPortRow>,
 }
 
+#[allow(dead_code)]
 async fn run_cmd(program: &str, args: &[&str]) -> Option<String> {
     let mut cmd = Command::new(program);
     cmd.args(args);

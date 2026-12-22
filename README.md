@@ -11,7 +11,9 @@
   <strong>分支说明：</strong>本分支（<code>v3</code>）为 v3.0 Rust 重构开发分支；稳定正式版（Flutter <code>v2.11.3</code>）继续保留在 <a href="https://github.com/cnxin/netpulse/tree/main"><code>main</code></a> 分支。
 </p>
 
-## 当前已实现能力（`v3.0.0-alpha.2` · 30 个工具）
+## 当前已实现能力（`v3.0.0-alpha.3` · 五端全平台 · 30 个工具）
+
+- **五端同源发布**：支持 **Windows x64（单文件 `.exe` + NSIS）** · **macOS Apple Silicon（`.app`）** · **Linux x86_64（`.deb` + 二进制）** · **Android arm64（正式签名 `.apk`）** · **iOS arm64（无签名 `.ipa`）**。
 
 - **统一前端架构（30 个工具）**：完整整合原 Web 全部 **20 个纯离线/在线工具**（配置对比 Diff、20 项安全体检 Lint、10 厂商 156 条 CLI 速查、CyberChef 风格配方管道、子网/VLSM/CIDR、IP/MAC 换算含华为 `0835-712e-4913` 格式、光功率、HAR 分析、正则等），并内置 **10 个 Rust 原生桌面工具**。
 - **Rust 原生网络引擎（`src-tauri/src/net/` · 22 个 IPC 命令）**：

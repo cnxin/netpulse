@@ -130,6 +130,11 @@ async fn probe_df_payload(host: &str, payload: u16, timeout_ms: u64) -> (bool, O
         let mut c = Command::new("/sbin/ping");
         c.args(["-c", "1", "-D", "-s", &payload_str, "-W", &timeout_ms.to_string(), host]);
         c
+    } else if cfg!(target_os = "android") {
+        let sec = timeout_ms.div_ceil(1000).max(1).to_string();
+        let mut c = Command::new("/system/bin/ping");
+        c.args(["-c", "1", "-M", "do", "-s", &payload_str, "-W", &sec, host]);
+        c
     } else {
         let sec = timeout_ms.div_ceil(1000).max(1).to_string();
         let mut c = Command::new("ping");
@@ -170,6 +175,9 @@ pub async fn native_pmtud(
     timeout_ms: Option<u64>,
 ) -> Result<PmtudResult, String> {
     let clean_host = validate_host(&host)?;
+    if cfg!(target_os = "ios") {
+        return Err("iOS 系统沙盒限制调用系统 DF Ping 探测，请在桌面端或 Android 端使用".to_string());
+    }
     let max_m = max_mtu.unwrap_or(1500).clamp(576, 9200);
     let per_probe_ms = timeout_ms.unwrap_or(1500).clamp(500, 4000);
     let started = Instant::now();

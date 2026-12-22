@@ -331,6 +331,10 @@ fn select_platform_asset(assets: &[UpdateAsset]) -> Option<UpdateAsset> {
         &["-windows-x64.exe", "-windows-x64.zip"]
     } else if cfg!(target_os = "macos") {
         &["-macos-arm64.zip"]
+    } else if cfg!(target_os = "android") {
+        &["-android.apk"]
+    } else if cfg!(target_os = "ios") {
+        &["-ios-unsigned.ipa"]
     } else {
         &["-linux-x86_64.tar.gz"]
     };
@@ -724,6 +728,16 @@ pub async fn updater_apply_and_restart(
         return Ok(ApplyResult {
             status: "restarting".to_string(),
             message: "已复验 SHA-256 并完成原地替换，新版本已启动，即将关闭旧窗口…".to_string(),
+        });
+    }
+
+    if cfg!(any(target_os = "android", target_os = "ios")) {
+        return Ok(ApplyResult {
+            status: "opened_folder".to_string(),
+            message: format!(
+                "安装包已通过二次 SHA-256 校验（{}），移动端请前往 GitHub Releases 页面直接下载并覆盖安装。",
+                pkg_path.display()
+            ),
         });
     }
 

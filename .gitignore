@@ -5,7 +5,7 @@ dist/
 
 # Rust / Tauri
 src-tauri/target/
-src-tauri/gen/schemas/
+src-tauri/gen/
 Cargo.lock.bak
 
 # OS / IDE

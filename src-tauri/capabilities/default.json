@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Default capability for NetPulse v3.0 desktop main window",
+  "description": "Default capability for NetPulse v3.0 desktop and mobile main window",
   "windows": ["main"],
   "permissions": [
     "core:default"

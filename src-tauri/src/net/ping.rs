@@ -115,6 +115,9 @@ pub fn parse_ping_output(stdout: &str, ok_exit: bool) -> (Option<String>, Option
 #[tauri::command]
 pub async fn native_ping(host: String, timeout_ms: Option<u64>) -> Result<PingResult, String> {
     let clean_host = validate_host(&host)?;
+    if cfg!(target_os = "ios") {
+        return Err("iOS 系统沙盒禁止调用系统 ping 子进程，请切换至「TCPing（任意端口）」探测 443 / 80 / 22 等端口".to_string());
+    }
     let timeout = timeout_ms.unwrap_or(2500).clamp(300, 10_000);
     let started = Instant::now();
 
@@ -125,6 +128,11 @@ pub async fn native_ping(host: String, timeout_ms: Option<u64>) -> Result<PingRe
     } else if cfg!(target_os = "macos") {
         let mut c = Command::new("/sbin/ping");
         c.args(["-c", "1", "-W", &timeout.to_string(), &clean_host]);
+        c
+    } else if cfg!(target_os = "android") {
+        let sec = timeout.div_ceil(1000).max(1);
+        let mut c = Command::new("/system/bin/ping");
+        c.args(["-c", "1", "-W", &sec.to_string(), &clean_host]);
         c
     } else {
         let sec = timeout.div_ceil(1000).max(1);
@@ -342,6 +350,9 @@ pub async fn native_traceroute(
     timeout_ms: Option<u64>,
 ) -> Result<TracerouteResult, String> {
     let clean_host = validate_host(&host)?;
+    if cfg!(any(target_os = "android", target_os = "ios")) {
+        return Err("移动端系统沙盒不支持调用系统 traceroute 命令行，请在 Windows / macOS / Linux 桌面端使用".to_string());
+    }
     let hops_limit = max_hops.unwrap_or(20).clamp(1, 30);
     let per_hop_ms = timeout_ms.unwrap_or(1500).clamp(500, 5000);
     let started = Instant::now();

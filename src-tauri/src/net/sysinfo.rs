@@ -46,6 +46,7 @@ pub struct SystemNetInfo {
     pub arp_entries: Vec<ArpRow>,
 }
 
+#[allow(dead_code)]
 async fn run_quick_cmd(program: &str, args: &[&str]) -> Option<String> {
     let mut cmd = Command::new(program);
     cmd.args(args);
@@ -101,6 +102,9 @@ pub fn parse_arp_output(raw: &str) -> HashMap<String, String> {
 }
 
 pub async fn read_arp_table_map() -> HashMap<String, String> {
+    if cfg!(any(target_os = "ios", target_os = "android")) {
+        return HashMap::new();
+    }
     let out = if cfg!(target_os = "windows") {
         run_quick_cmd("arp", &["-a"]).await
     } else if cfg!(target_os = "macos") {
@@ -250,6 +254,7 @@ async fn read_default_gateway() -> Option<String> {
 }
 
 async fn read_local_interfaces() -> Vec<LocalInterfaceRow> {
+    #[allow(unused_mut)]
     let mut rows = Vec::new();
     #[cfg(any(target_os = "macos", target_os = "linux"))]
     {
@@ -357,11 +362,17 @@ async fn read_local_interfaces() -> Vec<LocalInterfaceRow> {
 
 #[tauri::command]
 pub async fn native_system_info() -> Result<SystemNetInfo, String> {
-    let hostname = run_quick_cmd("hostname", &[])
-        .await
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "localhost".to_string());
+    let hostname = if cfg!(target_os = "ios") {
+        "iOS Device".to_string()
+    } else if cfg!(target_os = "android") {
+        "Android Device".to_string()
+    } else {
+        run_quick_cmd("hostname", &[])
+            .await
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "localhost".to_string())
+    };
     let primary_ipv4 = detect_primary_ipv4_via_udp();
     let (default_gateway, proxy, interfaces, arp_map) = tokio::join!(
         read_default_gateway(),

@@ -271,18 +271,24 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
         <main className="content-wrap">{children}</main>
       </div>
 
-      <nav className="mobile-nav" aria-label="移动端底部导航">
+      <nav className={`mobile-nav${native ? ' mobile-nav-5' : ''}`} aria-label="移动端底部导航">
         <a href="#/" className={`mobile-nav-tile${isHome ? ' active' : ''}`} onClick={(e) => navClick(e, '/')}>
           <Home size={18} />
           <span>概览</span>
         </a>
+        {native && (
+          <a href="#/tools/lan-scan" className={`mobile-nav-tile${toolId === 'lan-scan' ? ' active' : ''}`} onClick={(e) => navClick(e, '/tools/lan-scan')}>
+            <Radar size={18} />
+            <span>局域网</span>
+          </a>
+        )}
         <a href="#/probe" className={`mobile-nav-tile${isProbe ? ' active' : ''}`} onClick={(e) => navClick(e, '/probe')}>
           <Activity size={18} />
           <span>诊断</span>
         </a>
         <a
           href="#/toolbox"
-          className={`mobile-nav-tile${isToolbox || isTool ? ' active' : ''}`}
+          className={`mobile-nav-tile${isToolbox || (isTool && toolId !== 'lan-scan') ? ' active' : ''}`}
           onClick={(e) => navClick(e, '/toolbox')}
         >
           <LayoutGrid size={18} />

@@ -10,6 +10,7 @@ import '../utils/platform_info.dart';
 import '../utils/subnet_math.dart';
 import '../utils/system_parsers.dart';
 import '../utils/text_encoding.dart';
+import 'discovery_service.dart';
 
 class LanScanProgress {
   const LanScanProgress({
@@ -156,10 +157,10 @@ class LanScannerService {
       return;
     }
 
-    // Stage 3: Refresh ARP table + reverse DNS lookup
+    // Stage 3: Refresh ARP table + mDNS/SSDP enrichment + reverse DNS lookup
     yield LanScanProgress(
       progress: 0.85,
-      stage: '阶段 3/3：刷新 ARP 表与反向 DNS 主机名...',
+      stage: '阶段 3/3：刷新 ARP、合并 mDNS/SSDP 与反向 DNS 主机名...',
       devices: _finalize(found, selfIps, gatewayIp, knownKeys),
     );
 
@@ -171,11 +172,14 @@ class LanScannerService {
       mergeArp();
     }
 
+    final mdnsFuture = DiscoveryService.discover(duration: const Duration(milliseconds: 1100))
+        .catchError((_) => const <DiscoveredService>[]);
+
     final ipsToResolve = found.keys
         .where((ip) => (found[ip]?.hostname ?? '').isEmpty)
         .take(40)
         .toList();
-    await Future.wait(ipsToResolve.map((ip) async {
+    final reverseFuture = Future.wait(ipsToResolve.map((ip) async {
       try {
         final rev = await InternetAddress(ip)
             .reverse()
@@ -186,12 +190,69 @@ class LanScannerService {
       } catch (_) {}
     }));
 
+    final discovered = await mdnsFuture;
+    await reverseFuture;
+    mergeDiscoveredServices(found, discovered, subnetSet);
+
     yield LanScanProgress(
       progress: 1,
       stage: '扫描完成：发现 ${found.length} 台设备',
       devices: _finalize(found, selfIps, gatewayIp, knownKeys),
       done: true,
     );
+  }
+
+  /// Merges mDNS / Bonjour & SSDP discovered services into LAN scan results, enriching
+  /// hostnames (`.local`), open service ports, and device kind inference (especially helpful
+  /// on Android 11+ / iOS where OS sandboxes hide peer MAC addresses).
+  static void mergeDiscoveredServices(
+    Map<String, LanDevice> found,
+    List<DiscoveredService> services,
+    Set<String> subnetSet,
+  ) {
+    final now = DateTime.now();
+    for (final svc in services) {
+      final ip = (svc.ip ?? '').trim();
+      if (ip.isEmpty) continue;
+      if (!subnetSet.contains(ip) && !found.containsKey(ip)) continue;
+
+      final existing = found[ip] ?? LanDevice(ip: ip, online: true, lastSeen: now);
+      var nextHost = existing.hostname;
+      if (nextHost == null || nextHost.isEmpty) {
+        final candidate = (svc.host ?? '').trim().isNotEmpty
+            ? svc.host!.trim()
+            : svc.name.trim();
+        if (candidate.isNotEmpty && candidate != ip) {
+          nextHost = candidate;
+        }
+      }
+
+      var nextPorts = existing.ports;
+      if (svc.port != null && svc.port! > 0 && svc.port! <= 65535) {
+        final already = nextPorts.any((p) => p.port == svc.port);
+        if (!already) {
+          final svcLabel = svc.serviceType
+              .replaceAll(RegExp(r'^_'), '')
+              .replaceAll(RegExp(r'\._(?:tcp|udp)$'), '')
+              .toUpperCase();
+          nextPorts = [
+            ...nextPorts,
+            OpenPort(
+              port: svc.port!,
+              service: svcLabel.isEmpty ? serviceNameForPort(svc.port!) : svcLabel,
+              banner: '${svc.protocol}: ${svc.name}',
+            ),
+          ];
+        }
+      }
+
+      found[ip] = existing.copyWith(
+        hostname: nextHost,
+        ports: nextPorts,
+        online: true,
+        lastSeen: existing.lastSeen ?? now,
+      );
+    }
   }
 
   /// Returns true if the host responded either with SYN-ACK (open) OR RST (closed).
@@ -300,7 +361,7 @@ class LanScannerService {
     if (h.contains('printer') || h.contains('laserjet') || v.contains('epson') || v.contains('brother') || v.contains('canon') || portSet.contains(631) || portSet.contains(9100)) {
       return 'printer';
     }
-    if (h.contains('apple-tv') || h.contains('tv') || portSet.contains(7000)) {
+    if (h.contains('apple-tv') || h.contains('tv') || portSet.contains(7000) || portSet.contains(8009)) {
       return 'tv';
     }
     if (v.contains('raspberry') || v.contains('espressif') || h.contains('pi')) {

@@ -5,15 +5,67 @@ import 'network_models.dart';
 /// Models for v2.2.0 device inspection & monitoring suite:
 /// SNMP v1/v2c, Syslog receiver, IP asset matrix + snapshot diff, batch SSL, TWAMP-Light.
 
-// ==================== SNMP v1 / v2c ====================
+// ==================== SNMP v1 / v2c / v3 ====================
 
 enum SnmpVersion {
   v1(0, 'SNMPv1'),
-  v2c(1, 'SNMPv2c');
+  v2c(1, 'SNMPv2c'),
+  v3(3, 'SNMPv3');
 
   const SnmpVersion(this.wire, this.label);
   final int wire;
   final String label;
+}
+
+enum SnmpV3SecurityLevel {
+  noAuthNoPriv('noAuthNoPriv', '无认证无加密'),
+  authNoPriv('authNoPriv', '仅认证 (Auth)'),
+  authPriv('authPriv', '认证+加密 (AuthPriv)');
+
+  const SnmpV3SecurityLevel(this.wire, this.label);
+  final String wire;
+  final String label;
+
+  bool get usesAuth => this != noAuthNoPriv;
+  bool get usesPriv => this == authPriv;
+}
+
+enum SnmpV3AuthProtocol {
+  md5('MD5'),
+  sha1('SHA-1'),
+  sha256('SHA-256');
+
+  const SnmpV3AuthProtocol(this.label);
+  final String label;
+}
+
+enum SnmpV3PrivProtocol {
+  aes128('AES-128');
+
+  const SnmpV3PrivProtocol(this.label);
+  final String label;
+}
+
+/// Session-only SNMPv3 USM credentials (never persisted to SharedPreferences).
+@immutable
+class SnmpV3Credentials {
+  const SnmpV3Credentials({
+    required this.username,
+    this.securityLevel = SnmpV3SecurityLevel.authPriv,
+    this.authProtocol = SnmpV3AuthProtocol.sha256,
+    this.authPassphrase = '',
+    this.privProtocol = SnmpV3PrivProtocol.aes128,
+    this.privPassphrase = '',
+    this.contextName = '',
+  });
+
+  final String username;
+  final SnmpV3SecurityLevel securityLevel;
+  final SnmpV3AuthProtocol authProtocol;
+  final String authPassphrase;
+  final SnmpV3PrivProtocol privProtocol;
+  final String privPassphrase;
+  final String contextName;
 }
 
 enum SnmpValueType {

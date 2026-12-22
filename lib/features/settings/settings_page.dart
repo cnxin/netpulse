@@ -30,6 +30,7 @@ class _SettingsPageState extends State<SettingsPage> {
   final _updateMirrorCtrl = TextEditingController();
   double _concurrency = 64;
   bool _includeSecretsExport = false;
+  bool _includeWorkspaceExport = true;
   bool _showUpdateNetOptions = false;
   bool _initialized = false;
 
@@ -113,7 +114,8 @@ class _SettingsPageState extends State<SettingsPage> {
     final needsConfirm = preview.icpUrlChanged ||
         preview.v6ProbeUrlChanged ||
         preview.apiHosts.isNotEmpty ||
-        preview.containsSecrets;
+        preview.containsSecrets ||
+        preview.workspaceModules.isNotEmpty;
 
     if (needsConfirm) {
       final confirmed = await showDialog<bool>(
@@ -166,6 +168,14 @@ class _SettingsPageState extends State<SettingsPage> {
                           style: TextStyle(fontSize: 12, color: t.muted),
                         ),
                       ),
+                    if (preview.workspaceModules.isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.only(bottom: 6),
+                        child: Text(
+                          '• 包含工作区数据：${preview.workspaceModules.join(" · ")}',
+                          style: TextStyle(fontSize: 12, color: t.accent),
+                        ),
+                      ),
                     if (preview.containsSecrets) ...[
                       const SizedBox(height: 6),
                       Row(
@@ -201,7 +211,11 @@ class _SettingsPageState extends State<SettingsPage> {
       if (confirmed != true || !mounted) return;
     }
 
-    final err = ctrl.importConfigJson(rawJson, allowImportedSecrets: allowImportedSecrets);
+    final err = await ctrl.importFullConfigJson(
+      rawJson,
+      allowImportedSecrets: allowImportedSecrets,
+    );
+    if (!mounted) return;
     showNotice(context, err ?? '配置已安全导入');
     if (err == null) {
       setState(() => _syncFieldsFromController(ctrl));
@@ -920,75 +934,129 @@ class _SettingsPageState extends State<SettingsPage> {
                   ValueListenableBuilder<int>(
                     valueListenable: CredentialVault.instance.revision,
                     builder: (context, _, _) {
-                      final unlocked = CredentialVault.instance.isUnlocked;
-                      return Wrap(
-                        alignment: WrapAlignment.spaceBetween,
-                        crossAxisAlignment: WrapCrossAlignment.center,
-                        spacing: 12,
-                        runSpacing: 8,
+                      final vault = CredentialVault.instance;
+                      final unlocked = vault.isUnlocked;
+                      return Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
-                          Column(
-                            crossAxisAlignment: CrossAxisAlignment.start,
+                          Wrap(
+                            alignment: WrapAlignment.spaceBetween,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            spacing: 12,
+                            runSpacing: 8,
                             children: [
-                              Row(
-                                mainAxisSize: MainAxisSize.min,
+                              Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
-                                  Text('本地加密凭据库', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: t.ink)),
-                                  const SizedBox(width: 8),
-                                  NpPill(
-                                    unlocked ? '已解锁 · AES-256-GCM' : '未解锁 · 凭据仅存内存',
-                                    tone: unlocked ? NpTone.ok : NpTone.muted,
+                                  Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Text('本地加密凭据库', style: TextStyle(fontSize: 13, fontWeight: FontWeight.w600, color: t.ink)),
+                                      const SizedBox(width: 8),
+                                      NpPill(
+                                        unlocked
+                                            ? '已解锁 · AES-256-GCM'
+                                            : (vault.lockedByTimeout ? '空闲已自动锁定' : '未解锁 · 凭据仅存内存'),
+                                        tone: unlocked ? NpTone.ok : (vault.lockedByTimeout ? NpTone.warn : NpTone.muted),
+                                      ),
+                                    ],
+                                  ),
+                                  const SizedBox(height: 2),
+                                  Text(
+                                    '后台 Isolate 派生密钥（不卡顿），用于加密终端密码、API/ICP 密钥与完整设备配置快照',
+                                    style: TextStyle(fontSize: 11.5, color: t.muted),
                                   ),
                                 ],
                               ),
-                              const SizedBox(height: 2),
-                              Text(
-                                '用于加密保存终端密码、API/ICP 密钥与完整设备配置快照（未解锁时快照自动脱敏保存）',
-                                style: TextStyle(fontSize: 11.5, color: t.muted),
+                              Wrap(
+                                spacing: 8,
+                                runSpacing: 8,
+                                children: [
+                                  if (unlocked) ...[
+                                    NpGhostButton(
+                                      label: '立即锁定',
+                                      icon: Icons.lock_outline_rounded,
+                                      height: 34,
+                                      onPressed: () {
+                                        vault.lock();
+                                        setState(() => _syncFieldsFromController(ctrl));
+                                        showNotice(context, '凭据库已锁定，内存密文已清除');
+                                      },
+                                    ),
+                                    NpGhostButton(
+                                      label: '修改主密码',
+                                      icon: Icons.password_rounded,
+                                      height: 34,
+                                      onPressed: () async {
+                                        final ok = await showVaultChangePasswordDialog(context);
+                                        if (ok && mounted) {
+                                          setState(() => _syncFieldsFromController(ctrl));
+                                        }
+                                      },
+                                    ),
+                                  ] else
+                                    NpGhostButton(
+                                      label: '创建 / 解锁凭据库',
+                                      icon: Icons.lock_open_rounded,
+                                      height: 34,
+                                      onPressed: () async {
+                                        final ok = await showVaultUnlockDialog(context);
+                                        if (ok && mounted) {
+                                          setState(() => _syncFieldsFromController(ctrl));
+                                        }
+                                      },
+                                    ),
+                                  NpGhostButton(
+                                    label: '清空并重置',
+                                    icon: Icons.delete_forever_outlined,
+                                    height: 34,
+                                    onPressed: () async {
+                                      final hasVault = await vault.hasVault();
+                                      if (!context.mounted) return;
+                                      if (!hasVault) {
+                                        showNotice(context, '当前尚未创建本地加密凭据库');
+                                        return;
+                                      }
+                                      final ok = await showVaultResetConfirmDialog(context);
+                                      if (ok && mounted) {
+                                        setState(() => _syncFieldsFromController(ctrl));
+                                      }
+                                    },
+                                  ),
+                                ],
                               ),
                             ],
                           ),
+                          const SizedBox(height: 10),
                           Wrap(
-                            spacing: 8,
+                            alignment: WrapAlignment.spaceBetween,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            spacing: 12,
                             runSpacing: 8,
                             children: [
-                              if (unlocked)
-                                NpGhostButton(
-                                  label: '立即锁定',
-                                  icon: Icons.lock_outline_rounded,
-                                  height: 34,
-                                  onPressed: () {
-                                    CredentialVault.instance.lock();
-                                    setState(() => _syncFieldsFromController(ctrl));
-                                    showNotice(context, '凭据库已锁定，内存密文已清除');
-                                  },
-                                )
-                              else
-                                NpGhostButton(
-                                  label: '创建 / 解锁凭据库',
-                                  icon: Icons.lock_open_rounded,
-                                  height: 34,
-                                  onPressed: () async {
-                                    final ok = await showVaultUnlockDialog(context);
-                                    if (ok && mounted) {
-                                      setState(() => _syncFieldsFromController(ctrl));
-                                    }
-                                  },
-                                ),
-                              NpGhostButton(
-                                label: '清空并重置',
-                                icon: Icons.delete_forever_outlined,
+                              Text(
+                                '空闲自动锁定超时',
+                                style: TextStyle(fontSize: 12.5, color: t.ink2),
+                              ),
+                              NpDropdown<int>(
+                                value: CredentialVault.autoLockMinuteOptions.contains(vault.autoLockMinutes)
+                                    ? vault.autoLockMinutes
+                                    : 15,
                                 height: 34,
-                                onPressed: () async {
-                                  final hasVault = await CredentialVault.instance.hasVault();
-                                  if (!context.mounted) return;
-                                  if (!hasVault) {
-                                    showNotice(context, '当前尚未创建本地加密凭据库');
-                                    return;
-                                  }
-                                  final ok = await showVaultResetConfirmDialog(context);
-                                  if (ok && mounted) {
-                                    setState(() => _syncFieldsFromController(ctrl));
+                                items: const [
+                                  (5, '5 分钟'),
+                                  (15, '15 分钟（推荐）'),
+                                  (30, '30 分钟'),
+                                  (60, '60 分钟'),
+                                  (0, '不自动锁定'),
+                                ],
+                                onChanged: (v) async {
+                                  await vault.setAutoLockMinutes(v);
+                                  if (context.mounted) {
+                                    showNotice(
+                                      context,
+                                      v == 0 ? '已关闭凭据库自动锁定' : '已设为 $v 分钟无操作自动锁定',
+                                    );
                                   }
                                 },
                               ),
@@ -1146,11 +1214,25 @@ class _SettingsPageState extends State<SettingsPage> {
                   Row(
                     children: [
                       Checkbox(
+                        value: _includeWorkspaceExport,
+                        onChanged: (v) => setState(() => _includeWorkspaceExport = v ?? true),
+                      ),
+                      Expanded(
+                        child: Text(
+                          '包含完整工作区数据（设备资产台账、无密钥终端会话、快捷按钮、高亮规则、SSL 巡检清单、Socket 模板与自定义配方）',
+                          style: TextStyle(fontSize: 12, color: t.ink2),
+                        ),
+                      ),
+                    ],
+                  ),
+                  Row(
+                    children: [
+                      Checkbox(
                         value: _includeSecretsExport,
                         onChanged: (v) => setState(() => _includeSecretsExport = v ?? false),
                       ),
                       Expanded(
-                        child: Text('导出时包含完整凭据（ICP 密钥、API Token/密码/Body/Query 与环境变量，切勿分享给他人）', style: TextStyle(fontSize: 12, color: t.ink2)),
+                        child: Text('导出时包含 API / ICP 完整凭据（终端密码与私钥始终不导出，切勿分享给他人）', style: TextStyle(fontSize: 12, color: t.ink2)),
                       ),
                     ],
                   ),
@@ -1162,13 +1244,20 @@ class _SettingsPageState extends State<SettingsPage> {
                       NpGhostButton(
                         label: '复制导出 JSON',
                         icon: Icons.upload_rounded,
-                        onPressed: () => copyWithToast(
-                          context,
-                          ctrl.exportConfigJson(includeSecrets: _includeSecretsExport),
-                          label: _includeSecretsExport
-                              ? '已复制完整配置 JSON（含密钥，请勿分享）'
-                              : '已复制脱敏配置 JSON（已自动脱敏常见凭据，分享前请人工复核）',
-                        ),
+                        onPressed: () async {
+                          final payload = await ctrl.exportFullConfigJson(
+                            includeSecrets: _includeSecretsExport,
+                            includeWorkspaceData: _includeWorkspaceExport,
+                          );
+                          if (!context.mounted) return;
+                          await copyWithToast(
+                            context,
+                            payload,
+                            label: _includeSecretsExport
+                                ? '已复制完整配置 JSON（含 API/ICP 密钥，请勿分享）'
+                                : '已复制脱敏配置 JSON（v3 全量备份，分享前请人工复核）',
+                          );
+                        },
                       ),
                       NpGhostButton(
                         label: '导入 JSON 配置',

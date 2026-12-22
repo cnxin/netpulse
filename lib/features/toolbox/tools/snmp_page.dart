@@ -25,6 +25,15 @@ class _SnmpPageState extends State<SnmpPage> {
   SnmpVersion _version = SnmpVersion.v2c;
   bool _includeIfX = true;
 
+  // SNMPv3 USM fields (session-only, never persisted)
+  final _v3UserCtrl = TextEditingController();
+  final _v3AuthPassCtrl = TextEditingController();
+  final _v3PrivPassCtrl = TextEditingController();
+  final _v3ContextCtrl = TextEditingController();
+  SnmpV3SecurityLevel _v3SecLevel = SnmpV3SecurityLevel.authPriv;
+  SnmpV3AuthProtocol _v3AuthProto = SnmpV3AuthProtocol.sha256;
+  bool _obscureV3Pass = true;
+
   String _tab = 'interfaces'; // interfaces | oid
   String _ifFilter = 'all'; // all | up | down | err
   final _ifSearchCtrl = TextEditingController();
@@ -66,12 +75,44 @@ class _SnmpPageState extends State<SnmpPage> {
     _hostCtrl.dispose();
     _portCtrl.dispose();
     _communityCtrl.dispose();
+    _v3UserCtrl.dispose();
+    _v3AuthPassCtrl.dispose();
+    _v3PrivPassCtrl.dispose();
+    _v3ContextCtrl.dispose();
     _ifSearchCtrl.dispose();
     _oidCtrl.dispose();
     super.dispose();
   }
 
   int get _port => (int.tryParse(_portCtrl.text.trim()) ?? 161).clamp(1, 65535);
+
+  SnmpV3Credentials? get _v3Creds => _version == SnmpVersion.v3
+      ? SnmpV3Credentials(
+          username: _v3UserCtrl.text.trim(),
+          securityLevel: _v3SecLevel,
+          authProtocol: _v3AuthProto,
+          authPassphrase: _v3AuthPassCtrl.text,
+          privPassphrase: _v3PrivPassCtrl.text,
+          contextName: _v3ContextCtrl.text.trim(),
+        )
+      : null;
+
+  String? _validateAuthInputs() {
+    if (_version == SnmpVersion.v3) {
+      if (_v3UserCtrl.text.trim().isEmpty) return '请输入 SNMPv3 用户名 (Security Name)';
+      if (_v3SecLevel.usesAuth && _v3AuthPassCtrl.text.length < 8) {
+        return 'SNMPv3 认证口令长度至少为 8 位';
+      }
+      if (_v3SecLevel.usesPriv && _v3PrivPassCtrl.text.length < 8) {
+        return 'SNMPv3 AES-128 加密口令长度至少为 8 位';
+      }
+      return null;
+    }
+    if (_communityCtrl.text.isEmpty) {
+      return '请输入只读团体字（仅本次会话使用，不落盘）';
+    }
+    return null;
+  }
 
   Future<void> _pollOnce() async {
     if (_polling) return;
@@ -81,8 +122,9 @@ class _SnmpPageState extends State<SnmpPage> {
       showNotice(context, '请输入设备 IP 或域名');
       return;
     }
-    if (community.isEmpty) {
-      showNotice(context, '请输入只读团体字（仅本次会话使用，不落盘）');
+    final authErr = _validateAuthInputs();
+    if (authErr != null) {
+      showNotice(context, authErr);
       return;
     }
     setState(() {
@@ -95,6 +137,7 @@ class _SnmpPageState extends State<SnmpPage> {
         community: community,
         port: _port,
         version: _version,
+        v3: _v3Creds,
         previous: _result,
         includeIfX: _includeIfX,
         isCancelled: () => _disposed,
@@ -114,8 +157,9 @@ class _SnmpPageState extends State<SnmpPage> {
       setState(() => _autoPoll = false);
       return;
     }
-    if (_hostCtrl.text.trim().isEmpty || _communityCtrl.text.isEmpty) {
-      showNotice(context, '请先填写设备地址与只读团体字');
+    final authErr = _validateAuthInputs();
+    if (_hostCtrl.text.trim().isEmpty || authErr != null) {
+      showNotice(context, authErr ?? '请先填写设备地址');
       return;
     }
     setState(() => _autoPoll = true);
@@ -129,8 +173,9 @@ class _SnmpPageState extends State<SnmpPage> {
     final host = _hostCtrl.text.trim();
     final community = _communityCtrl.text;
     final oid = _oidCtrl.text.trim();
-    if (host.isEmpty || community.isEmpty || oid.isEmpty) {
-      showNotice(context, '请填写设备地址、团体字与 OID');
+    final authErr = _validateAuthInputs();
+    if (host.isEmpty || oid.isEmpty || authErr != null) {
+      showNotice(context, authErr ?? '请填写设备地址与 OID');
       return;
     }
     _oidCancelled = false;
@@ -146,6 +191,7 @@ class _SnmpPageState extends State<SnmpPage> {
               rootOid: oid,
               port: _port,
               version: _version,
+              v3: _v3Creds,
               isCancelled: () => _oidCancelled || _disposed,
             )
           : await SnmpService.get(
@@ -154,6 +200,7 @@ class _SnmpPageState extends State<SnmpPage> {
               oids: oid.split(RegExp(r'[\s,;]+')).where((e) => e.isNotEmpty).toList(),
               port: _port,
               version: _version,
+              v3: _v3Creds,
             );
       if (mounted) setState(() => _oidResults = rows);
     } catch (e) {
@@ -174,8 +221,8 @@ class _SnmpPageState extends State<SnmpPage> {
         padding: npPagePadding(c.maxWidth),
         children: [
           NpPageHeader(
-            title: 'SNMP v1 / v2c 实时监控',
-            subtitle: '纯 Dart UDP ASN.1/BER 巡检交换机、路由器与服务器：系统信息、IF-MIB / 64 位接口实时速率与自定义 OID GET / WALK',
+            title: 'SNMP v1 / v2c / v3 实时监控',
+            subtitle: '纯 Dart UDP ASN.1/BER（含 SNMPv3 USM SHA/AES 加密认证）：系统信息、IF-MIB / 64 位接口实时速率与自定义 OID GET / WALK',
             onBack: ctrl.closeActiveTool,
           ),
           const SizedBox(height: 14),
@@ -205,34 +252,39 @@ class _SnmpPageState extends State<SnmpPage> {
                         decoration: const InputDecoration(labelText: '端口', hintText: '161'),
                       ),
                     ),
-                    SizedBox(
-                      width: 195,
-                      child: TextField(
-                        controller: _communityCtrl,
-                        obscureText: _obscureCommunity,
-                        style: monoText(context, size: 13),
-                        decoration: InputDecoration(
-                          labelText: '团体字 (RO)',
-                          hintText: '仅本次会话使用',
-                          suffixIcon: IconButton(
-                            icon: Icon(
-                              _obscureCommunity ? Icons.visibility_off_outlined : Icons.visibility_outlined,
-                              size: 16,
+                    if (_version != SnmpVersion.v3)
+                      SizedBox(
+                        width: 195,
+                        child: TextField(
+                          controller: _communityCtrl,
+                          obscureText: _obscureCommunity,
+                          style: monoText(context, size: 13),
+                          decoration: InputDecoration(
+                            labelText: '团体字 (RO)',
+                            hintText: '仅本次会话使用',
+                            suffixIcon: IconButton(
+                              icon: Icon(
+                                _obscureCommunity ? Icons.visibility_off_outlined : Icons.visibility_outlined,
+                                size: 16,
+                              ),
+                              onPressed: () => setState(() => _obscureCommunity = !_obscureCommunity),
                             ),
-                            onPressed: () => setState(() => _obscureCommunity = !_obscureCommunity),
                           ),
                         ),
                       ),
-                    ),
                     SingleChildScrollView(
                       scrollDirection: Axis.horizontal,
                       child: NpSegmented<SnmpVersion>(
                         value: _version,
-                        items: const [(SnmpVersion.v2c, 'v2c'), (SnmpVersion.v1, 'v1')],
+                        items: const [
+                          (SnmpVersion.v3, 'v3 USM'),
+                          (SnmpVersion.v2c, 'v2c'),
+                          (SnmpVersion.v1, 'v1'),
+                        ],
                         onChanged: (v) => setState(() => _version = v),
                       ),
                     ),
-                    if (_version == SnmpVersion.v2c)
+                    if (_version == SnmpVersion.v2c || _version == SnmpVersion.v3)
                       NpFilterChip(
                         label: '64 位 ifXTable',
                         selected: _includeIfX,
@@ -240,6 +292,74 @@ class _SnmpPageState extends State<SnmpPage> {
                       ),
                   ],
                 ),
+                if (_version == SnmpVersion.v3) ...[
+                  const SizedBox(height: 10),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    children: [
+                      SizedBox(
+                        width: 170,
+                        child: TextField(
+                          controller: _v3UserCtrl,
+                          style: monoText(context, size: 12.5),
+                          decoration: const InputDecoration(labelText: 'SNMPv3 用户名', hintText: '如 monitor_ro'),
+                        ),
+                      ),
+                      NpDropdown<SnmpV3SecurityLevel>(
+                        value: _v3SecLevel,
+                        height: 38,
+                        items: SnmpV3SecurityLevel.values.map((e) => (e, e.label)).toList(),
+                        onChanged: (v) => setState(() => _v3SecLevel = v),
+                      ),
+                      if (_v3SecLevel.usesAuth) ...[
+                        NpDropdown<SnmpV3AuthProtocol>(
+                          value: _v3AuthProto,
+                          height: 38,
+                          items: SnmpV3AuthProtocol.values.map((e) => (e, '认证 ${e.label}')).toList(),
+                          onChanged: (v) => setState(() => _v3AuthProto = v),
+                        ),
+                        SizedBox(
+                          width: 175,
+                          child: TextField(
+                            controller: _v3AuthPassCtrl,
+                            obscureText: _obscureV3Pass,
+                            style: monoText(context, size: 12.5),
+                            decoration: InputDecoration(
+                              labelText: '认证口令 (≥8位)',
+                              suffixIcon: IconButton(
+                                icon: Icon(
+                                  _obscureV3Pass ? Icons.visibility_off_outlined : Icons.visibility_outlined,
+                                  size: 16,
+                                ),
+                                onPressed: () => setState(() => _obscureV3Pass = !_obscureV3Pass),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
+                      if (_v3SecLevel.usesPriv)
+                        SizedBox(
+                          width: 175,
+                          child: TextField(
+                            controller: _v3PrivPassCtrl,
+                            obscureText: _obscureV3Pass,
+                            style: monoText(context, size: 12.5),
+                            decoration: const InputDecoration(labelText: 'AES-128 加密口令'),
+                          ),
+                        ),
+                      SizedBox(
+                        width: 130,
+                        child: TextField(
+                          controller: _v3ContextCtrl,
+                          style: monoText(context, size: 12.5),
+                          decoration: const InputDecoration(labelText: 'Context (可选)'),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
                 const SizedBox(height: 10),
                 Wrap(
                   spacing: 8,
@@ -248,7 +368,9 @@ class _SnmpPageState extends State<SnmpPage> {
                   alignment: WrapAlignment.spaceBetween,
                   children: [
                     Text(
-                      '安全提示：SNMP v1/v2c 团体字为明文传输，请仅使用只读 (RO) 团体字并配合 ACL 限制源 IP；本工具不落盘保存团体字。',
+                      _version == SnmpVersion.v3
+                          ? 'SNMPv3 USM：支持 RFC 3414 引擎自动发现、MD5/SHA-1/SHA-256 认证与 AES-128-CFB 加密；口令仅限本次会话不落盘。'
+                          : '安全提示：SNMP v1/v2c 团体字为明文传输，建议生产环境优先选用 SNMPv3 authPriv 或配合只读 ACL；本工具不落盘保存凭据。',
                       style: TextStyle(fontSize: 11.5, color: t.muted),
                     ),
                     Wrap(

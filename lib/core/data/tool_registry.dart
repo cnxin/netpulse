@@ -583,7 +583,7 @@ const List<ToolMeta> kBatch1Tools = [
     id: ToolIds.configLint,
     title: '配置安全体检 Lint',
     shortTitle: '配置体检',
-    subtitle: '纯离线扫描华为/华三/思科/锐捷配置：Telnet/默认 SNMP/弱口令/VTY ACL/MTU 不一致/重复 IP 等 17 项',
+    subtitle: '纯离线扫描华为/华三/思科/锐捷/国产防火墙配置：全放行策略/口令/VTY/MTU 等 20 项',
     category: ToolModuleIds.ops,
     icon: Icons.health_and_safety_outlined,
     tone: NpTone.err,
@@ -632,7 +632,7 @@ const List<ToolMeta> kBatch1Tools = [
   ),
   ToolMeta(
     id: ToolIds.snmp,
-    title: 'SNMP v1 / v2c 监控',
+    title: 'SNMP v1 / v2c / v3 监控',
     shortTitle: 'SNMP巡检',
     subtitle: '纯 Dart ASN.1/BER 采集系统信息、64 位接口实时速率/错包与 OID GET/WALK',
     category: ToolModuleIds.ops,

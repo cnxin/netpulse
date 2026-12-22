@@ -40,37 +40,38 @@ class _NetPulseAppState extends State<NetPulseApp> {
   Widget build(BuildContext context) {
     return AppScope(
       controller: _controller,
-      child: AnimatedBuilder(
-        animation: _controller,
-        builder: (context, _) {
+      child: ValueListenableBuilder<ThemeMode>(
+        valueListenable: _controller.themeModeNotifier,
+        child: Shortcuts(
+          shortcuts: const {
+            SingleActivator(LogicalKeyboardKey.keyK, meta: true): _OpenCommandPaletteIntent(),
+            SingleActivator(LogicalKeyboardKey.keyK, control: true): _OpenCommandPaletteIntent(),
+          },
+          child: Actions(
+            actions: {
+              _OpenCommandPaletteIntent: CallbackAction<_OpenCommandPaletteIntent>(
+                onInvoke: (_) {
+                  final ctx = _navKey.currentContext;
+                  if (ctx != null) showCommandPalette(ctx, _controller);
+                  return null;
+                },
+              ),
+            },
+            child: const Focus(
+              autofocus: true,
+              child: AppShell(),
+            ),
+          ),
+        ),
+        builder: (context, themeMode, home) {
           return MaterialApp(
             navigatorKey: _navKey,
             title: 'NetPulse',
             debugShowCheckedModeBanner: false,
             theme: AppTheme.light(),
             darkTheme: AppTheme.dark(),
-            themeMode: _controller.themeMode,
-            home: Shortcuts(
-              shortcuts: const {
-                SingleActivator(LogicalKeyboardKey.keyK, meta: true): _OpenCommandPaletteIntent(),
-                SingleActivator(LogicalKeyboardKey.keyK, control: true): _OpenCommandPaletteIntent(),
-              },
-              child: Actions(
-                actions: {
-                  _OpenCommandPaletteIntent: CallbackAction<_OpenCommandPaletteIntent>(
-                    onInvoke: (_) {
-                      final ctx = _navKey.currentContext;
-                      if (ctx != null) showCommandPalette(ctx, _controller);
-                      return null;
-                    },
-                  ),
-                },
-                child: const Focus(
-                  autofocus: true,
-                  child: AppShell(),
-                ),
-              ),
-            ),
+            themeMode: themeMode,
+            home: home,
           );
         },
       ),

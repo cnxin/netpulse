@@ -1,5 +1,7 @@
 import 'dart:convert';
+import 'dart:typed_data';
 
+import 'package:file_selector/file_selector.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../../../core/models/v2_models.dart';
@@ -8,6 +10,40 @@ import '../../../core/state/app_controller.dart';
 import '../../../core/theme/app_tokens.dart';
 import '../../../core/utils/formatters.dart';
 import '../../../core/widgets/np_components.dart';
+
+class _MultipartDraft {
+  _MultipartDraft({
+    String name = '',
+    String value = '',
+    this.isFile = false,
+    this.filePath = '',
+    this.fileName = '',
+  })  : nameCtrl = TextEditingController(text: name),
+        valCtrl = TextEditingController(text: value);
+
+  final TextEditingController nameCtrl;
+  final TextEditingController valCtrl;
+  bool isFile;
+  String filePath;
+  String fileName;
+  Uint8List? fileBytes;
+  bool enabled = true;
+
+  ApiMultipartField toModel() => ApiMultipartField(
+        name: nameCtrl.text,
+        value: valCtrl.text,
+        isFile: isFile,
+        filePath: filePath,
+        fileName: fileName,
+        fileBytes: fileBytes,
+        enabled: enabled,
+      );
+
+  void dispose() {
+    nameCtrl.dispose();
+    valCtrl.dispose();
+  }
+}
 
 class _KvDraft {
   _KvDraft({String key = '', String value = '', this.enabled = true})
@@ -54,6 +90,12 @@ class _ApiDebugPageState extends State<ApiDebugPage> {
 
   final List<_KvDraft> _params = [];
   final List<_KvDraft> _headers = [];
+  final List<_MultipartDraft> _multipart = [];
+
+  String _proxyMode = 'system'; // system | direct | http
+  final _proxyHostCtrl = TextEditingController(text: '127.0.0.1');
+  final _proxyPortCtrl = TextEditingController(text: '7890');
+  bool _allowInsecureTls = false;
 
   bool _showSidebar = true;
   bool _sideBySide = true;
@@ -84,6 +126,13 @@ class _ApiDebugPageState extends State<ApiDebugPage> {
       _loadItem(consumed.apiDraft!, notify: false);
       _response = consumed.apiPreviewResponse;
     }
+  }
+
+  void _clearMultipartList(List<_MultipartDraft> list) {
+    for (final d in list) {
+      d.dispose();
+    }
+    list.clear();
   }
 
   void _clearDraftList(List<_KvDraft> list) {
@@ -117,6 +166,7 @@ class _ApiDebugPageState extends State<ApiDebugPage> {
       _headers.add(_KvDraft(key: h.key, value: h.value, enabled: h.enabled));
     }
     if (_headers.isEmpty) _headers.add(_KvDraft(key: 'Accept', value: 'application/json'));
+    if (_multipart.isEmpty) _multipart.add(_MultipartDraft());
 
     if (_method != 'GET' && _method != 'HEAD' && _bodyCtrl.text.isNotEmpty) {
       _reqTab = 'body';
@@ -150,8 +200,11 @@ class _ApiDebugPageState extends State<ApiDebugPage> {
     _authKeyNameCtrl.dispose();
     _authUserCtrl.dispose();
     _authPassCtrl.dispose();
+    _proxyHostCtrl.dispose();
+    _proxyPortCtrl.dispose();
     _clearDraftList(_params);
     _clearDraftList(_headers);
+    _clearMultipartList(_multipart);
     super.dispose();
   }
 
@@ -172,13 +225,87 @@ class _ApiDebugPageState extends State<ApiDebugPage> {
     }
     final req = _currentRequest();
     setState(() => _sending = true);
-    final res = await ApiDebugService.send(req, env: ctrl.apiEnvVars);
+    final res = await ApiDebugService.send(
+      req,
+      env: ctrl.apiEnvVars,
+      proxyMode: _proxyMode,
+      proxyHost: _proxyHostCtrl.text.trim(),
+      proxyPort: int.tryParse(_proxyPortCtrl.text.trim()) ?? 7890,
+      allowInsecureTls: _allowInsecureTls,
+      multipartFields: _multipart.map((e) => e.toModel()).toList(),
+    );
     if (!mounted) return;
     ctrl.addApiHistory(req);
     setState(() {
       _sending = false;
       _response = res;
     });
+  }
+
+  Future<void> _importCurlDialog() async {
+    final inputCtrl = TextEditingController();
+    final raw = await showDialog<String>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('导入 cURL 命令'),
+        content: SizedBox(
+          width: 480,
+          child: TextField(
+            controller: inputCtrl,
+            maxLines: 8,
+            autofocus: true,
+            style: monoText(ctx, size: 12),
+            decoration: const InputDecoration(
+              hintText: "粘贴 curl -X POST 'https://api.example.com' -H 'Authorization: Bearer ...' -d '{\"a\":1}'",
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx), child: const Text('取消')),
+          NpCtaButton(label: '解析并载入', height: 36, onPressed: () => Navigator.pop(ctx, inputCtrl.text)),
+        ],
+      ),
+    );
+    inputCtrl.dispose();
+    if (raw == null || raw.trim().isEmpty || !mounted) return;
+    final parsed = ApiDebugService.parseCurl(raw);
+    if (parsed.error != null || parsed.request == null) {
+      showNotice(context, parsed.error ?? '解析 cURL 失败');
+      return;
+    }
+    _clearMultipartList(_multipart);
+    for (final mf in parsed.multipartFields) {
+      _multipart.add(_MultipartDraft(
+        name: mf.name,
+        value: mf.value,
+        isFile: mf.isFile,
+        filePath: mf.filePath,
+        fileName: mf.fileName,
+      ));
+    }
+    if (_multipart.isEmpty) _multipart.add(_MultipartDraft());
+    _allowInsecureTls = parsed.insecure;
+    _loadItem(parsed.request!);
+    showNotice(context, '已从 cURL 载入 ${parsed.request!.method} 请求');
+  }
+
+  Future<void> _pickMultipartFile(_MultipartDraft row) async {
+    try {
+      final picked = await openFile();
+      if (picked == null || !mounted) return;
+      final bytes = await picked.readAsBytes();
+      if (bytes.length > ApiDebugService.maxMultipartFileBytes) {
+        if (mounted) showNotice(context, '单个附件大小不能超过 20 MB');
+        return;
+      }
+      setState(() {
+        row.fileName = picked.name;
+        row.filePath = picked.path;
+        row.fileBytes = bytes;
+      });
+    } catch (e) {
+      if (mounted) showNotice(context, '选择文件失败：$e');
+    }
   }
 
   Future<void> _saveToCollection(AppController ctrl) async {
@@ -626,15 +753,19 @@ class _ApiDebugPageState extends State<ApiDebugPage> {
             alignment: WrapAlignment.spaceBetween,
             crossAxisAlignment: WrapCrossAlignment.center,
             children: [
-              NpSegmented<String>(
-                value: _bodyType,
-                items: const [
-                  ('none', 'None'),
-                  ('json', 'JSON'),
-                  ('text', 'Text'),
-                  ('form', 'Form'),
-                ],
-                onChanged: (v) => setState(() => _bodyType = v),
+              SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: NpSegmented<String>(
+                  value: _bodyType,
+                  items: const [
+                    ('none', 'None'),
+                    ('json', 'JSON'),
+                    ('text', 'Text'),
+                    ('form', 'Form'),
+                    ('multipart', 'Multipart'),
+                  ],
+                  onChanged: (v) => setState(() => _bodyType = v),
+                ),
               ),
               if (_bodyType == 'json')
                 NpGhostButton(
@@ -650,6 +781,79 @@ class _ApiDebugPageState extends State<ApiDebugPage> {
             Padding(
               padding: const EdgeInsets.symmetric(vertical: 20),
               child: Text('当前请求不包含 Body', style: TextStyle(fontSize: 12, color: t.muted)),
+            )
+          else if (_bodyType == 'multipart')
+            Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                for (var i = 0; i < _multipart.length; i++) ...[
+                  Row(
+                    children: [
+                      Checkbox(
+                        value: _multipart[i].enabled,
+                        visualDensity: VisualDensity.compact,
+                        onChanged: (v) => setState(() => _multipart[i].enabled = v ?? true),
+                      ),
+                      Expanded(
+                        flex: 3,
+                        child: TextField(
+                          controller: _multipart[i].nameCtrl,
+                          style: monoText(context, size: 12),
+                          decoration: const InputDecoration(hintText: '字段名'),
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      NpDropdown<bool>(
+                        value: _multipart[i].isFile,
+                        height: 36,
+                        items: const [(false, '文本'), (true, '文件')],
+                        onChanged: (v) => setState(() => _multipart[i].isFile = v),
+                      ),
+                      const SizedBox(width: 6),
+                      Expanded(
+                        flex: 4,
+                        child: _multipart[i].isFile
+                            ? NpGhostButton(
+                                label: _multipart[i].fileName.isEmpty
+                                    ? '选择附件 (≤20MB)'
+                                    : '${_multipart[i].fileName}${_multipart[i].fileBytes != null ? " (${formatBytes(_multipart[i].fileBytes!.length)})" : ""}',
+                                icon: Icons.attach_file_rounded,
+                                height: 36,
+                                onPressed: () => _pickMultipartFile(_multipart[i]),
+                              )
+                            : TextField(
+                                controller: _multipart[i].valCtrl,
+                                style: monoText(context, size: 12),
+                                decoration: const InputDecoration(hintText: '字段值'),
+                              ),
+                      ),
+                      IconButton(
+                        visualDensity: VisualDensity.compact,
+                        icon: Icon(Icons.delete_outline_rounded, size: 16, color: t.muted),
+                        onPressed: _multipart.length <= 1
+                            ? () => setState(() {
+                                  _multipart[0].nameCtrl.clear();
+                                  _multipart[0].valCtrl.clear();
+                                  _multipart[0].filePath = '';
+                                  _multipart[0].fileName = '';
+                                  _multipart[0].fileBytes = null;
+                                })
+                            : () => setState(() {
+                                  _multipart[i].dispose();
+                                  _multipart.removeAt(i);
+                                }),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                ],
+                NpGhostButton(
+                  label: '新增表单项',
+                  height: 30,
+                  icon: Icons.add_rounded,
+                  onPressed: () => setState(() => _multipart.add(_MultipartDraft())),
+                ),
+              ],
             )
           else
             TextField(
@@ -944,12 +1148,23 @@ class _ApiDebugPageState extends State<ApiDebugPage> {
                     onPressed: () => _openEnvDialog(ctrl),
                   ),
                   NpGhostButton(
-                    label: 'cURL',
+                    label: '导入 cURL',
+                    height: 32,
+                    icon: Icons.file_download_outlined,
+                    onPressed: _importCurlDialog,
+                  ),
+                  NpGhostButton(
+                    label: '复制 cURL',
                     height: 32,
                     icon: Icons.code_rounded,
                     onPressed: () => copyWithToast(
                       context,
-                      ApiDebugService.toCurl(_currentRequest(), env: ctrl.apiEnvVars),
+                      ApiDebugService.toCurl(
+                        _currentRequest(),
+                        env: ctrl.apiEnvVars,
+                        allowInsecureTls: _allowInsecureTls,
+                        multipartFields: _multipart.map((e) => e.toModel()).toList(),
+                      ),
                       label: '已复制 cURL 命令',
                     ),
                   ),
@@ -980,67 +1195,122 @@ class _ApiDebugPageState extends State<ApiDebugPage> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      // URL bar
+                      // URL bar + network/TLS options
                       NpCard(
                         padding: const EdgeInsets.all(10),
-                        child: Row(
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.stretch,
                           children: [
-                            Container(
-                              height: 38,
-                              padding: const EdgeInsets.symmetric(horizontal: 10),
-                              decoration: BoxDecoration(
-                                color: t.surface2,
-                                borderRadius: BorderRadius.circular(10),
-                                border: Border.all(color: t.border),
-                              ),
-                              child: DropdownButtonHideUnderline(
-                                child: DropdownButton<String>(
-                                  value: _method,
-                                  isDense: true,
-                                  dropdownColor: t.surface,
-                                  style: monoText(
-                                    context,
-                                    size: 12.5,
-                                    weight: FontWeight.w700,
-                                    color: _methodColor(t, _method),
+                            Row(
+                              children: [
+                                Container(
+                                  height: 38,
+                                  padding: const EdgeInsets.symmetric(horizontal: 10),
+                                  decoration: BoxDecoration(
+                                    color: t.surface2,
+                                    borderRadius: BorderRadius.circular(10),
+                                    border: Border.all(color: t.border),
                                   ),
-                                  items: _methods
-                                      .map((m) => DropdownMenuItem(
-                                            value: m,
-                                            child: Text(
-                                              m,
-                                              style: monoText(
-                                                context,
-                                                size: 12.5,
-                                                weight: FontWeight.w700,
-                                                color: _methodColor(t, m),
-                                              ),
-                                            ),
-                                          ))
-                                      .toList(),
-                                  onChanged: (v) {
-                                    if (v != null) setState(() => _method = v);
-                                  },
+                                  child: DropdownButtonHideUnderline(
+                                    child: DropdownButton<String>(
+                                      value: _method,
+                                      isDense: true,
+                                      dropdownColor: t.surface,
+                                      style: monoText(
+                                        context,
+                                        size: 12.5,
+                                        weight: FontWeight.w700,
+                                        color: _methodColor(t, _method),
+                                      ),
+                                      items: _methods
+                                          .map((m) => DropdownMenuItem(
+                                                value: m,
+                                                child: Text(
+                                                  m,
+                                                  style: monoText(
+                                                    context,
+                                                    size: 12.5,
+                                                    weight: FontWeight.w700,
+                                                    color: _methodColor(t, m),
+                                                  ),
+                                                ),
+                                              ))
+                                          .toList(),
+                                      onChanged: (v) {
+                                        if (v != null) setState(() => _method = v);
+                                      },
+                                    ),
+                                  ),
                                 ),
-                              ),
-                            ),
-                            const SizedBox(width: 8),
-                            Expanded(
-                              child: TextField(
-                                controller: _urlCtrl,
-                                style: monoText(context, size: 12.5),
-                                onSubmitted: (_) => _send(ctrl),
-                                decoration: const InputDecoration(
-                                  hintText: 'https://api.example.com/v1/...',
+                                const SizedBox(width: 8),
+                                Expanded(
+                                  child: TextField(
+                                    controller: _urlCtrl,
+                                    style: monoText(context, size: 12.5),
+                                    onSubmitted: (_) => _send(ctrl),
+                                    decoration: const InputDecoration(
+                                      hintText: 'https://api.example.com/v1/...',
+                                    ),
+                                  ),
                                 ),
-                              ),
+                                const SizedBox(width: 8),
+                                NpCtaButton(
+                                  label: '发送',
+                                  height: 38,
+                                  loading: _sending,
+                                  onPressed: () => _send(ctrl),
+                                ),
+                              ],
                             ),
-                            const SizedBox(width: 8),
-                            NpCtaButton(
-                              label: '发送',
-                              height: 38,
-                              loading: _sending,
-                              onPressed: () => _send(ctrl),
+                            const SizedBox(height: 8),
+                            Wrap(
+                              spacing: 8,
+                              runSpacing: 6,
+                              crossAxisAlignment: WrapCrossAlignment.center,
+                              children: [
+                                NpDropdown<String>(
+                                  value: _proxyMode,
+                                  height: 30,
+                                  items: const [
+                                    ('system', '系统代理'),
+                                    ('direct', '直连'),
+                                    ('http', '手动 HTTP 代理'),
+                                  ],
+                                  onChanged: (v) => setState(() => _proxyMode = v),
+                                ),
+                                if (_proxyMode == 'http') ...[
+                                  SizedBox(
+                                    width: 132,
+                                    height: 30,
+                                    child: TextField(
+                                      controller: _proxyHostCtrl,
+                                      style: monoText(context, size: 11.5),
+                                      decoration: const InputDecoration(
+                                        hintText: '127.0.0.1',
+                                        contentPadding: EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                                      ),
+                                    ),
+                                  ),
+                                  SizedBox(
+                                    width: 68,
+                                    height: 30,
+                                    child: TextField(
+                                      controller: _proxyPortCtrl,
+                                      keyboardType: TextInputType.number,
+                                      style: monoText(context, size: 11.5),
+                                      decoration: const InputDecoration(
+                                        hintText: '7890',
+                                        contentPadding: EdgeInsets.symmetric(horizontal: 8, vertical: 6),
+                                      ),
+                                    ),
+                                  ),
+                                ],
+                                NpFilterChip(
+                                  label: _allowInsecureTls ? '忽略自签 TLS（已开启）' : '严格校验 TLS',
+                                  selected: _allowInsecureTls,
+                                  onTap: () => setState(() => _allowInsecureTls = !_allowInsecureTls),
+                                ),
+                              ],
                             ),
                           ],
                         ),

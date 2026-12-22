@@ -9,6 +9,7 @@ import '../utils/address_converter.dart';
 import '../utils/formatters.dart';
 import '../utils/platform_info.dart';
 import '../utils/text_encoding.dart';
+import 'snmp_v3_usm.dart';
 
 /// Pure-Dart ASN.1/BER codec for SNMP v1 / v2c messages (zero external dependencies).
 class SnmpCodec {
@@ -352,14 +353,33 @@ class SnmpCodec {
     final community = utf8.decode(commTlv.value, allowMalformed: true);
 
     final pdu = readTlv(seq.value, pos);
+    final decodedPdu = decodePdu(pdu.tag, pdu.value);
+
+    return (
+      version: version,
+      community: community,
+      pduTag: pdu.tag,
+      requestId: decodedPdu.requestId,
+      errorStatus: decodedPdu.errorStatus,
+      errorIndex: decodedPdu.errorIndex,
+      varBinds: decodedPdu.varBinds,
+    );
+  }
+
+  static ({
+    int requestId,
+    int errorStatus,
+    int errorIndex,
+    List<SnmpVarBind> varBinds,
+  }) decodePdu(int pduTag, Uint8List pduValue) {
     var pPos = 0;
-    final reqTlv = readTlv(pdu.value, pPos);
+    final reqTlv = readTlv(pduValue, pPos);
     pPos = reqTlv.nextOffset;
-    final errStatusTlv = readTlv(pdu.value, pPos);
+    final errStatusTlv = readTlv(pduValue, pPos);
     pPos = errStatusTlv.nextOffset;
-    final errIndexTlv = readTlv(pdu.value, pPos);
+    final errIndexTlv = readTlv(pduValue, pPos);
     pPos = errIndexTlv.nextOffset;
-    final vbListTlv = readTlv(pdu.value, pPos);
+    final vbListTlv = readTlv(pduValue, pPos);
 
     final varBinds = <SnmpVarBind>[];
     var vPos = 0;
@@ -373,9 +393,6 @@ class SnmpCodec {
     }
 
     return (
-      version: version,
-      community: community,
-      pduTag: pdu.tag,
       requestId: decodeSignedInt(reqTlv.value),
       errorStatus: decodeSignedInt(errStatusTlv.value),
       errorIndex: decodeSignedInt(errIndexTlv.value),
@@ -482,6 +499,121 @@ class SnmpService {
     return list.first;
   }
 
+  static Future<SnmpV3EngineParams> _discoverV3Engine({
+    required RawDatagramSocket socket,
+    required InternetAddress addr,
+    required int port,
+    required Stream<Uint8List> rxStream,
+    Duration timeout = const Duration(seconds: 2),
+  }) async {
+    final msgId = _nextReqId();
+    final reqId = _nextReqId();
+    final packet = SnmpV3Usm.encodeDiscoveryRequest(msgId: msgId, requestId: reqId);
+
+    for (var attempt = 0; attempt <= 1; attempt++) {
+      final completer = Completer<SnmpV3EngineParams>();
+      late StreamSubscription<Uint8List> sub;
+      sub = rxStream.listen((bytes) {
+        if (completer.isCompleted) return;
+        try {
+          final msg = SnmpV3Usm.decodeMessage(bytes);
+          if (msg.msgId != msgId && msg.requestId != reqId) return;
+          if (msg.authoritativeEngineId.isNotEmpty) {
+            completer.complete(SnmpV3EngineParams(
+              engineId: msg.authoritativeEngineId,
+              engineBoots: msg.authoritativeEngineBoots,
+              engineTime: msg.authoritativeEngineTime,
+            ));
+          }
+        } catch (_) {}
+      });
+      try {
+        socket.send(packet, addr, port);
+        return await completer.future.timeout(timeout);
+      } on TimeoutException {
+        if (attempt == 1) {
+          throw const SnmpException('SNMPv3 引擎发现超时（请确认设备已开启 SNMPv3 且允许访问）');
+        }
+      } finally {
+        await sub.cancel();
+      }
+    }
+    throw const SnmpException('SNMPv3 引擎发现失败');
+  }
+
+  static Future<List<SnmpVarBind>> _exchangeV3({
+    required RawDatagramSocket socket,
+    required InternetAddress addr,
+    required int port,
+    required SnmpV3Credentials credentials,
+    required SnmpV3EngineParams engine,
+    required int pduTag,
+    required List<String> oids,
+    int nonRepeaters = 0,
+    int maxRepetitions = 0,
+    Duration timeout = const Duration(seconds: 2),
+    int retries = 1,
+    required Stream<Uint8List> rxStream,
+  }) async {
+    Object? lastErr;
+    for (var attempt = 0; attempt <= retries; attempt++) {
+      final msgId = _nextReqId();
+      final reqId = _nextReqId();
+      final packet = SnmpV3Usm.encodeMessage(
+        msgId: msgId,
+        requestId: reqId,
+        pduTag: pduTag,
+        oids: oids,
+        nonRepeaters: nonRepeaters,
+        maxRepetitions: maxRepetitions,
+        credentials: credentials,
+        engine: engine,
+      );
+
+      final completer = Completer<SnmpV3DecodedMessage>();
+      late StreamSubscription<Uint8List> sub;
+      sub = rxStream.listen((bytes) {
+        if (completer.isCompleted) return;
+        try {
+          final msg = SnmpV3Usm.decodeMessage(bytes, credentials: credentials);
+          if (msg.msgId != msgId && msg.requestId != reqId) return;
+          completer.complete(msg);
+        } on SnmpException catch (e) {
+          if (!completer.isCompleted) completer.completeError(e);
+        } catch (_) {}
+      });
+
+      try {
+        socket.send(packet, addr, port);
+        final msg = await completer.future.timeout(timeout);
+        if (msg.pduTag == SnmpV3Usm.pduReport) {
+          // Resync boots/time once if agent reported NotInTimeWindows
+          if (SnmpV3Usm.isNotInTimeWindowsReport(msg.varBinds) && attempt == 0) {
+            engine.engineBoots = msg.authoritativeEngineBoots;
+            engine.engineTime = msg.authoritativeEngineTime;
+            engine.syncedAt = DateTime.now();
+            continue;
+          }
+          final reason = SnmpV3Usm.describeUsmReportOid(msg.varBinds) ??
+              'SNMPv3 返回 Report 异常（请检查用户名、安全级别与口令）';
+          throw SnmpException(reason);
+        }
+        if (msg.errorStatus != 0) {
+          throw SnmpException(
+            'SNMPv3 返回错误：${_errorStatusName(msg.errorStatus)} (index=${msg.errorIndex})',
+            errorStatus: msg.errorStatus,
+          );
+        }
+        return msg.varBinds;
+      } on TimeoutException {
+        lastErr = const SnmpException('SNMPv3 请求超时（请检查设备 IP、端口、用户名与 ACL）');
+      } finally {
+        await sub.cancel();
+      }
+    }
+    throw lastErr ?? const SnmpException('SNMPv3 请求失败');
+  }
+
   static Future<List<SnmpVarBind>> _exchange({
     required RawDatagramSocket socket,
     required InternetAddress addr,
@@ -495,7 +627,37 @@ class SnmpService {
     Duration timeout = const Duration(seconds: 2),
     int retries = 1,
     required Stream<Uint8List> rxStream,
+    SnmpV3Credentials? v3,
+    SnmpV3EngineParams? v3Engine,
   }) async {
+    if (version == SnmpVersion.v3) {
+      if (v3 == null || v3.username.trim().isEmpty) {
+        throw const SnmpException('SNMPv3 请填写用户名 (Security Name)');
+      }
+      final engine = v3Engine ??
+          await _discoverV3Engine(
+            socket: socket,
+            addr: addr,
+            port: port,
+            rxStream: rxStream,
+            timeout: timeout,
+          );
+      return _exchangeV3(
+        socket: socket,
+        addr: addr,
+        port: port,
+        credentials: v3,
+        engine: engine,
+        pduTag: pduTag,
+        oids: oids,
+        nonRepeaters: nonRepeaters,
+        maxRepetitions: maxRepetitions,
+        timeout: timeout,
+        retries: retries,
+        rxStream: rxStream,
+      );
+    }
+
     final reqId = _nextReqId();
     final packet = SnmpCodec.encodeRequest(
       version: version,
@@ -578,6 +740,7 @@ class SnmpService {
     required List<String> oids,
     int port = 161,
     SnmpVersion version = SnmpVersion.v2c,
+    SnmpV3Credentials? v3,
     Duration timeout = const Duration(seconds: 2),
   }) {
     if (oids.isEmpty) return Future.value(const []);
@@ -592,6 +755,7 @@ class SnmpService {
         oids: oids,
         timeout: timeout,
         rxStream: rx,
+        v3: v3,
       );
     });
   }
@@ -602,6 +766,7 @@ class SnmpService {
     required String rootOid,
     int port = 161,
     SnmpVersion version = SnmpVersion.v2c,
+    SnmpV3Credentials? v3,
     Duration timeout = const Duration(seconds: 2),
     int maxRepetitions = 20,
     int maxRows = 2000,
@@ -611,19 +776,36 @@ class SnmpService {
     SnmpCodec.parseOidParts(cleanRoot); // validate early
     return _withSocket(
       host,
-      (sock, addr, rx) => _walkOnSocket(
-        sock: sock,
-        addr: addr,
-        rx: rx,
-        port: port,
-        version: version,
-        community: community,
-        rootOid: cleanRoot,
-        timeout: timeout,
-        maxRepetitions: maxRepetitions,
-        maxRows: maxRows,
-        isCancelled: isCancelled,
-      ),
+      (sock, addr, rx) async {
+        SnmpV3EngineParams? engine;
+        if (version == SnmpVersion.v3) {
+          if (v3 == null || v3.username.trim().isEmpty) {
+            throw const SnmpException('SNMPv3 请填写用户名 (Security Name)');
+          }
+          engine = await _discoverV3Engine(
+            socket: sock,
+            addr: addr,
+            port: port,
+            rxStream: rx,
+            timeout: timeout,
+          );
+        }
+        return _walkOnSocket(
+          sock: sock,
+          addr: addr,
+          rx: rx,
+          port: port,
+          version: version,
+          community: community,
+          rootOid: cleanRoot,
+          timeout: timeout,
+          maxRepetitions: maxRepetitions,
+          maxRows: maxRows,
+          isCancelled: isCancelled,
+          v3: v3,
+          v3Engine: engine,
+        );
+      },
     );
   }
 
@@ -639,10 +821,12 @@ class SnmpService {
     int maxRepetitions = 20,
     int maxRows = 2000,
     bool Function()? isCancelled,
+    SnmpV3Credentials? v3,
+    SnmpV3EngineParams? v3Engine,
   }) async {
     final results = <SnmpVarBind>[];
     var current = rootOid;
-    var useBulk = version == SnmpVersion.v2c && maxRepetitions > 1;
+    var useBulk = (version == SnmpVersion.v2c || version == SnmpVersion.v3) && maxRepetitions > 1;
 
     while (results.length < maxRows) {
       if (isCancelled != null && isCancelled()) break;
@@ -660,6 +844,8 @@ class SnmpService {
           maxRepetitions: useBulk ? maxRepetitions : 0,
           timeout: timeout,
           rxStream: rx,
+          v3: v3,
+          v3Engine: v3Engine,
         );
       } on SnmpException catch (e) {
         if (useBulk && e.errorStatus == 1) {
@@ -700,12 +886,13 @@ class SnmpService {
     return results;
   }
 
-  /// Polls system group + IF-MIB `ifTable` (+ `ifXTable` on v2c) and computes real-time Mbps deltas.
+  /// Polls system group + IF-MIB `ifTable` (+ `ifXTable` on v2c/v3) and computes real-time Mbps deltas.
   static Future<SnmpPollResult> pollDevice({
     required String host,
     required String community,
     int port = 161,
     SnmpVersion version = SnmpVersion.v2c,
+    SnmpV3Credentials? v3,
     Duration timeout = const Duration(seconds: 2),
     SnmpPollResult? previous,
     bool includeIfX = true,
@@ -713,6 +900,19 @@ class SnmpService {
   }) {
     return _withSocket(host, (sock, addr, rx) async {
       final sw = Stopwatch()..start();
+      SnmpV3EngineParams? v3Engine;
+      if (version == SnmpVersion.v3) {
+        if (v3 == null || v3.username.trim().isEmpty) {
+          throw const SnmpException('SNMPv3 请填写用户名 (Security Name)');
+        }
+        v3Engine = await _discoverV3Engine(
+          socket: sock,
+          addr: addr,
+          port: port,
+          rxStream: rx,
+          timeout: timeout,
+        );
+      }
       const sysOids = [
         '1.3.6.1.2.1.1.1.0', // sysDescr
         '1.3.6.1.2.1.1.2.0', // sysObjectID
@@ -734,6 +934,8 @@ class SnmpService {
           oids: sysOids,
           timeout: timeout,
           rxStream: rx,
+          v3: v3,
+          v3Engine: v3Engine,
         );
         for (final vb in sysVbs) {
           if (!vb.isException) sysMap[vb.oid] = vb;
@@ -754,6 +956,8 @@ class SnmpService {
               timeout: timeout,
               retries: 0,
               rxStream: rx,
+              v3: v3,
+              v3Engine: v3Engine,
             );
             if (one.isNotEmpty && !one.first.isException) sysMap[oid] = one.first;
           } catch (_) {}
@@ -784,6 +988,8 @@ class SnmpService {
             timeout: timeout,
             maxRows: 1024,
             isCancelled: isCancelled,
+            v3: v3,
+            v3Engine: v3Engine,
           );
           for (final vb in rows) {
             final idx = int.tryParse(vb.oid.split('.').last);
@@ -811,7 +1017,7 @@ class SnmpService {
       Map<int, SnmpVarBind> hcOut = const {};
       Map<int, SnmpVarBind> highSpeed = const {};
       Map<int, SnmpVarBind> aliasCol = const {};
-      if (includeIfX && version == SnmpVersion.v2c) {
+      if (includeIfX && (version == SnmpVersion.v2c || version == SnmpVersion.v3)) {
         nameCol = await walkCol('1.3.6.1.2.1.31.1.1.1.1');
         hcIn = await walkCol('1.3.6.1.2.1.31.1.1.1.6');
         hcOut = await walkCol('1.3.6.1.2.1.31.1.1.1.10');

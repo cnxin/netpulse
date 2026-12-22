@@ -2,12 +2,12 @@
   <img src="assets/icon/netpulse_icon.png" width="84" height="84" alt="NetPulse Logo" />
 </p>
 
-<h1 align="center">NetPulse v2.10.1</h1>
+<h1 align="center">NetPulse v2.11.0</h1>
 
 <p align="center">
   跨平台现代网络诊断、开发与网工运维工具箱，基于 <strong>Flutter</strong> 构建（<strong>MIT 开源许可</strong>）。<br />
   面向 <strong>Android · Windows · iOS · macOS</strong>，同步支持 <strong>浅色极简</strong> 与 <strong>深色监控</strong> 双主题，内置 <strong>6 大模块 · 38 个实用工具</strong>。<br />
-  轻量在线 Web 版 v1.3.1（纯静态零后端 · 20 工具）：<a href="https://cnxin.github.io/netpulse-web/">cnxin.github.io/netpulse-web</a>
+  轻量在线 Web 版 v1.4.0（纯静态零后端 · 20 工具）：<a href="https://cnxin.github.io/netpulse-web/">cnxin.github.io/netpulse-web</a>
 </p>
 
 ## 下载与安装（免登录 · 支持应用内校验自更新）
@@ -21,7 +21,7 @@
 | **macOS (Apple Silicon)** | `NetPulse-v*-macos-arm64.zip` | [下载最新版](https://github.com/cnxin/netpulse/releases/latest) | 已启用 **Hardened Runtime** 并移除 `get-task-allow`；因无付费 Apple Developer ID 证书故为 Ad-hoc 签名（无公证）。安全起见建议先用下方命令校验源码溯源，或直接从源码自行构建 |
 | **iOS (无签名)** | `NetPulse-v*-ios-unsigned.ipa` | [下载最新版](https://github.com/cnxin/netpulse/releases/latest) | 需使用个人 Apple ID 通过 Sideloadly / AltStore / SideStore / Xcode 签名安装 |
 
-> **二进制溯源校验（推荐）**：每个正式版资产均附带 `SHA256SUMS.txt` 与 GitHub 构建溯源证明，可通过 GitHub CLI 验证二进制确由本仓库公开源码在 GitHub Actions 编译：`gh attestation verify NetPulse-v2.10.1-macos-arm64.zip --repo cnxin/netpulse`。
+> **二进制溯源校验（推荐）**：每个正式版资产均附带 `SHA256SUMS.txt` 与 GitHub 构建溯源证明，可通过 GitHub CLI 验证二进制确由本仓库公开源码在 GitHub Actions 编译：`gh attestation verify NetPulse-v2.11.0-macos-arm64.zip --repo cnxin/netpulse`。
 >
 > 完整产品设计、四端平台权限矩阵与分批路线图见 [docs/design-plan.md](docs/design-plan.md)。Linux 服务器无界面打流伴侣脚本见 [tools/netpulse-bench.py](tools/netpulse-bench.py)（Python 3.8+）与 [tools/netpulse-bench.mjs](tools/netpulse-bench.mjs)（Node.js 18+）。
 
@@ -73,13 +73,28 @@
 | **域名与站长 (5)** | ICP 备案查询（免 Key 一键查）、**DNS 多源并发对比（含 DoH / DoT TCP 853 / DNSSEC AD & RRSIG）**、**SSL / TLS 证书检测（支持批量巡检）**、WHOIS / RDAP、IP 归属地与 ASN |
 | **开发与抓包 (5)** | API 调试台、抓包与流量分析（HTTP 代理 + HAR 分析 + 活跃连接）、正则测试器、**Socket 调试助手（TCP / TLS / UDP / WS · 报文模板库 · `127.0.0.1` 规则 Mock 服务端）**、端口与协议速查 |
 | **计算与加密 (4)** | **编码与加密（11 合一 · 含 CyberChef 风格 18 算子配方管道）**、子网掩码计算（IPv4/IPv6 CIDR/VLSM/聚合）、IP / MAC 换算（含离线 OUI）、带宽与 MTU 计算 |
-| **网工运维 (14)** | **配置安全体检 Lint（17 项离线基线/脱敏报告）**、**设备资产台账（零明文凭据/一键联动）**、**配置快照库（gzip 压缩/SHA-256 去重/Diff & HTML）**、**全协议终端（SSH/Telnet/串口/桌面本地 Shell/Xmodem & Ymodem）**、临时 TFTP / HTTP 服务、SNMP v1/v2c 监控、Syslog 日志接收器、IP 资产矩阵与 Diff、TWAMP-Light 探测、路径 MTU / 巨帧探测、专业配置对比 Diff、10 厂商 156 条 CLI 速查、Cron 与配置转换、光功率与链路预算 |
+| **网工运维 (14)** | **配置安全体检 Lint（20 项离线基线 · 含国产防火墙）**、**设备资产台账（零明文凭据/一键联动）**、**配置快照库（gzip 压缩/SHA-256 去重/Diff & HTML）**、**全协议终端（SSH/Telnet/串口/桌面本地 Shell/Xmodem & Ymodem）**、临时 TFTP / HTTP 服务、**SNMP v1/v2c/v3 (USM) 监控**、Syslog 日志接收器、IP 资产矩阵与 Diff、TWAMP-Light 探测、路径 MTU / 巨帧探测、专业配置对比 Diff、10 厂商 156 条 CLI 速查、Cron 与配置转换、光功率与链路预算 |
 
 ## 版本更新记录
 
 > 完整更新日志与 Release 自动提取说明见 [CHANGELOG.md](CHANGELOG.md)；各历史版本安装包与 `SHA256SUMS.txt` 请前往 [Releases 页面](https://github.com/cnxin/netpulse/releases)。
 
-### v2.9.5 — 工具箱角标极简升级：点击即消小圆点（当前版本 ✅）
+### v2.11.0 — SNMPv3 USM、全局后台掉线监控、凭据库异步改密与全量备份 v3（当前版本 ✅）
+- **纯 Dart SNMPv3 USM**：支持 RFC 3414/3826/7860 引擎发现、MD5/SHA-1/SHA-256 认证与 AES-128-CFB 加密，口令仅存会话内存。
+- **全局后台掉线监控与 Webhook 告警**：切换页面持续运行、顶栏实时状态胶囊、告警日志持久化与 CSV 导出、桌面系统通知及飞书/钉钉/企微/通用 Webhook 推送。
+- **凭据库异步 KDF / 自动锁库 / 无损改密**：100k PBKDF2 迁至后台 Isolate、可配置空闲自动锁库，并支持无损重加密全部 AES 配置快照。
+- **API 调试台 / 局域网 mDNS / 国产防火墙 Lint / 全量备份 v3**：API 支持 cURL 导入、Multipart 文件上传、系统代理与自签 TLS 选项；局域网扫描合并 mDNS/SSDP；配置体检扩充至 20 项覆盖华为 USG / 华三 SecPath / 山石 / 深信服（同步至 Web `v1.4.0`）；设置页支持 v3 全量工作区迁移，同时优化根节点重建、主页面懒加载并模块化拆分终端工作台。
+
+### v2.10.1 — 修复检查更新解压异常、全局按钮对齐与站点连通系统代理
+- **修复「无法连接 GitHub 检查更新：FormatException」**：改用 RFC 1952 gzip 魔数与 RFC 1950 zlib 头精确识别压缩态，彻底避免 `HttpClient(autoUncompress: true)` 二次解压明文 JSON 报错。
+- **全局按钮与下拉框尺寸对齐**：排查并统一全仓 14 个页面、19 处同排控件高度与视觉重心。
+- **站点 / AI 连通性测试默认启用「系统代理」**：自动读取 Windows 注册表 / macOS `scutil` 系统代理，与「直连 / TUN」明确区分并内置四种网络模式说明卡片。
+
+### v2.10.0 — Wi-Fi 扫描与分析重构：物理 AP 聚合、漫游对比与射频体检
+- **物理 AP 自动聚合 & 三视角切换**：按 OUI / 射频段智能聚合多 VAP 与同机双频热点，支持「物理 AP / SSID 漫游 / 原始」切换并对比同名 SSID 信号落差（`ΔdB`）与协议代差。
+- **独立射频健康体检子页 & 企业 AC 排障命令**：自动检测同频重叠、混布与非标准信道并支持脱敏导出 Markdown 报告；补充 H3C / 锐捷 / Aruba / 中兴 / 烽火等企业级 OUI 并生成对应 AC 核查命令。
+
+### v2.9.5 — 工具箱角标极简升级：点击即消小圆点
 - **移除全部常驻「新 / 升 / 升级」文字胶囊**：清理 22 个历史工具角标，改为按版本号驱动的轻量 **右上角提示小圆点**；当前仅在近期重点升级的 2 个工具（「配置对比 Diff」「全协议终端」）显示，点击进入后立即永久消失并本地持久化记录。
 
 ### v2.9.4 — 修复内置更新 SLSA 溯源解析异常与更新卡片布局优化

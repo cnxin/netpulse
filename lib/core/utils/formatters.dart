@@ -21,6 +21,7 @@ String maskMac(String value, bool enabled) {
 }
 
 final RegExp _ipv4LiteralRe = RegExp(r'^(?:\d{1,3}\.){3}\d{1,3}$');
+final RegExp _ipv4InlineRe = RegExp(r'\b(?:\d{1,3}\.){3}\d{1,3}\b');
 
 /// Masks IPv4 or IPv6 literals when [enabled] is true; preserves hostnames untouched.
 String maskIp(String value, bool enabled) {
@@ -30,6 +31,12 @@ String maskIp(String value, bool enabled) {
   if (_ipv4LiteralRe.hasMatch(trimmed)) return maskIpv4(trimmed, true);
   if (trimmed.contains(':')) return maskIpv6(trimmed, true);
   return value;
+}
+
+/// Masks IPv4 literals embedded anywhere inside arbitrary text (e.g. `10.0.0.1:443`).
+String maskIpInText(String text, bool enabled) {
+  if (!enabled || text.isEmpty) return text;
+  return text.replaceAllMapped(_ipv4InlineRe, (m) => maskIpv4(m.group(0)!, true));
 }
 
 String formatTimeHms(DateTime dt) {

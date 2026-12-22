@@ -247,3 +247,131 @@ Future<bool> showVaultResetConfirmDialog(BuildContext context) async {
   }
   return false;
 }
+
+/// Safe master password rotation dialog that re-encrypts the vault and all AES-encrypted
+/// config snapshots atomically (without losing any existing encrypted data).
+Future<bool> showVaultChangePasswordDialog(BuildContext context) async {
+  if (!CredentialVault.instance.isUnlocked) {
+    showNotice(context, '请先解锁凭据库后再修改主密码');
+    return false;
+  }
+  final encryptedCount = await ConfigSnapshotStore.countEncryptedSnapshots();
+  if (!context.mounted) return false;
+
+  final curCtrl = TextEditingController();
+  final newCtrl = TextEditingController();
+  final confirmCtrl = TextEditingController();
+  String? errText;
+  var busy = false;
+  var reencrypted = 0;
+
+  final ok = await showDialog<bool>(
+    context: context,
+    barrierDismissible: !busy,
+    builder: (ctx) => StatefulBuilder(
+      builder: (ctx, setLocal) {
+        final t = NetPulseTokens.of(ctx);
+        return AlertDialog(
+          title: const Text('修改凭据库主密码'),
+          content: SizedBox(
+            width: 420,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  encryptedCount > 0
+                      ? '将使用全新随机盐重新派生 AES-256 密钥，并自动无损重加密 $encryptedCount 份加密配置快照。'
+                      : '将使用全新随机盐重新派生 AES-256 密钥并更新本地加密凭据库。',
+                  style: TextStyle(fontSize: 12.5, color: t.muted),
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: curCtrl,
+                  obscureText: true,
+                  autofocus: true,
+                  enabled: !busy,
+                  decoration: const InputDecoration(labelText: '当前主密码'),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: newCtrl,
+                  obscureText: true,
+                  enabled: !busy,
+                  decoration: const InputDecoration(labelText: '新主密码（至少 6 位）'),
+                ),
+                const SizedBox(height: 10),
+                TextField(
+                  controller: confirmCtrl,
+                  obscureText: true,
+                  enabled: !busy,
+                  decoration: const InputDecoration(labelText: '确认新主密码'),
+                ),
+                if (errText != null) ...[
+                  const SizedBox(height: 8),
+                  Text(errText!, style: TextStyle(fontSize: 12, color: t.err)),
+                ],
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: busy ? null : () => Navigator.pop(ctx, false),
+              child: const Text('取消'),
+            ),
+            NpCtaButton(
+              label: busy ? '重加密中…' : '确认修改',
+              height: 36,
+              onPressed: busy
+                  ? null
+                  : () async {
+                      final cur = curCtrl.text;
+                      final next = newCtrl.text;
+                      if (cur.isEmpty) {
+                        setLocal(() => errText = '请输入当前主密码');
+                        return;
+                      }
+                      if (next.length < 6) {
+                        setLocal(() => errText = '新主密码长度至少为 6 位');
+                        return;
+                      }
+                      if (next != confirmCtrl.text) {
+                        setLocal(() => errText = '两次输入的新主密码不一致');
+                        return;
+                      }
+                      setLocal(() {
+                        busy = true;
+                        errText = null;
+                      });
+                      final res = await ConfigSnapshotStore.rotateVaultPassword(
+                        currentPassword: cur,
+                        newPassword: next,
+                      );
+                      if (!ctx.mounted) return;
+                      if (res.ok) {
+                        reencrypted = res.reencryptedSnapshots;
+                        Navigator.pop(ctx, true);
+                      } else {
+                        setLocal(() {
+                          busy = false;
+                          errText = res.error ?? '修改主密码失败';
+                        });
+                      }
+                    },
+            ),
+          ],
+        );
+      },
+    ),
+  );
+
+  curCtrl.dispose();
+  newCtrl.dispose();
+  confirmCtrl.dispose();
+  if (ok == true && context.mounted) {
+    final snapNote = reencrypted > 0 ? '，已无损重加密 $reencrypted 份快照' : '';
+    showNotice(context, '主密码已更新$snapNote');
+    return true;
+  }
+  return false;
+}

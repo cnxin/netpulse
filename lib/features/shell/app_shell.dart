@@ -47,6 +47,7 @@ class _AppShellState extends State<AppShell> {
   DateTime? _lastBackAt;
   double _edgeDragDx = 0;
   bool _startupUpdateChecked = false;
+  final Set<MainTab> _mountedTabs = {};
 
   @override
   void didChangeDependencies() {
@@ -115,15 +116,16 @@ class _AppShellState extends State<AppShell> {
     final width = MediaQuery.sizeOf(context).width;
     final isDesktop = width >= 820;
 
+    _mountedTabs.add(ctrl.activeTab);
     final body = IndexedStack(
       index: _indexFor(ctrl.activeTab),
-      children: const [
-        OverviewPage(),
-        LanPage(),
-        ProbePage(),
-        RoutesPage(),
-        ToolboxPage(),
-        SettingsPage(),
+      children: [
+        _mountedTabs.contains(MainTab.overview) ? const OverviewPage() : const SizedBox.shrink(),
+        _mountedTabs.contains(MainTab.lan) ? const LanPage() : const SizedBox.shrink(),
+        _mountedTabs.contains(MainTab.probe) ? const ProbePage() : const SizedBox.shrink(),
+        _mountedTabs.contains(MainTab.routes) ? const RoutesPage() : const SizedBox.shrink(),
+        _mountedTabs.contains(MainTab.toolbox) ? const ToolboxPage() : const SizedBox.shrink(),
+        _mountedTabs.contains(MainTab.settings) ? const SettingsPage() : const SizedBox.shrink(),
       ],
     );
 
@@ -675,6 +677,25 @@ class _TopStatusBar extends StatelessWidget {
 
           if (isDesktop) ...[
             const SizedBox(width: 12),
+            ListenableBuilder(
+              listenable: ctrl.monitor,
+              builder: (context, _) {
+                if (!ctrl.monitor.running) return const SizedBox.shrink();
+                final down = ctrl.monitor.downCount;
+                return Padding(
+                  padding: const EdgeInsets.only(right: 8),
+                  child: InkWell(
+                    borderRadius: BorderRadius.circular(999),
+                    onTap: () => ctrl.openTool(ToolIds.monitor),
+                    child: NpPill(
+                      down > 0 ? '监控告警 · $down 掉线' : '监控中',
+                      tone: down > 0 ? NpTone.err : NpTone.ok,
+                      dot: true,
+                    ),
+                  ),
+                );
+              },
+            ),
             if (ctrl.offlineMode) ...[
               const NpPill('离线模式', tone: NpTone.warn),
               const SizedBox(width: 8),

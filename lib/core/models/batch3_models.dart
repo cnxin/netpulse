@@ -140,6 +140,20 @@ class MonitorEvent {
   final String targetName;
   final bool isDown;
   final String message;
+
+  Map<String, dynamic> toJson() => {
+        'ts': timestamp.toIso8601String(),
+        'target': targetName,
+        'isDown': isDown,
+        'message': message,
+      };
+
+  factory MonitorEvent.fromJson(Map<String, dynamic> m) => MonitorEvent(
+        timestamp: DateTime.tryParse(m['ts']?.toString() ?? '') ?? DateTime.now(),
+        targetName: m['target']?.toString() ?? '',
+        isDown: m['isDown'] == true,
+        message: m['message']?.toString() ?? '',
+      );
 }
 
 @immutable

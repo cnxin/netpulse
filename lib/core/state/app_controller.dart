@@ -7,6 +7,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../data/tool_registry.dart';
 import '../models/batch2_models.dart';
 import '../models/batch3_models.dart';
+import '../models/inventory_models.dart';
 import '../models/network_models.dart';
 import '../models/site_check_models.dart';
 import '../models/terminal_models.dart';
@@ -14,8 +15,13 @@ import '../models/v2_models.dart';
 import '../services/capture_proxy_service.dart';
 import '../services/credential_vault.dart';
 import '../services/file_server_service.dart';
+import '../services/inventory_store.dart';
+import '../services/monitor_service.dart';
+import '../services/socket_debug_service.dart';
+import '../services/ssl_service.dart';
 import '../services/update_service.dart';
 import '../utils/app_info.dart';
+import '../utils/codec_recipe_engine.dart';
 import '../utils/secret_redactor.dart';
 
 @immutable
@@ -29,6 +35,7 @@ class ConfigImportPreview {
     this.newV6ProbeUrl = '',
     this.apiHosts = const [],
     this.containsSecrets = false,
+    this.workspaceModules = const [],
   });
 
   final String? error;
@@ -39,6 +46,7 @@ class ConfigImportPreview {
   final String newV6ProbeUrl;
   final List<String> apiHosts;
   final bool containsSecrets;
+  final List<String> workspaceModules;
 }
 
 @immutable
@@ -187,6 +195,8 @@ class AppController extends ChangeNotifier {
 
   final CaptureProxyService captureProxy = CaptureProxyService();
   final FileServerService fileServer = FileServerService();
+  final MonitorService monitor = MonitorService();
+  final ValueNotifier<ThemeMode> themeModeNotifier = ValueNotifier<ThemeMode>(ThemeMode.light);
   final List<CaptureEntry> _capturedEntries = [];
   HarAnalysis? _harAnalysis;
   String? stagedDiffBefore;
@@ -474,6 +484,7 @@ class AppController extends ChangeNotifier {
       'system' => ThemeMode.system,
       _ => ThemeMode.light,
     };
+    themeModeNotifier.value = _themeMode;
     _offlineMode = _prefs!.getBool(_kOffline) ?? false;
     _privacyMode = _prefs!.getBool(_kPrivacy) ?? false;
     final rawMirror = (_prefs!.getString(_kUpdateMirrorUrl) ?? '').trim();
@@ -652,6 +663,8 @@ class AppController extends ChangeNotifier {
     }
 
     _hydrateSecretsFromVault();
+    unawaited(CredentialVault.instance.loadAutoLockSetting());
+    await monitor.load();
     if (_activeVaultOwner != null && !identical(_activeVaultOwner, this)) {
       _activeVaultOwner!._detachVaultListener();
     }
@@ -677,6 +690,7 @@ class AppController extends ChangeNotifier {
   void _onVaultStateChanged() {
     if (CredentialVault.instance.isUnlocked) {
       _hydrateSecretsFromVault();
+      monitor.hydrateFromVault();
     } else {
       // Clear vault-backed secrets from memory when the user locks the vault.
       _icpApiUrl = _canonicalIcpBoundUrl(_icpApiUrl);
@@ -685,6 +699,7 @@ class AppController extends ChangeNotifier {
       _v6ProbeUrl = SecretRedactor.redactUrl(_v6ProbeUrl, preservePlaceholders: true);
       _apiCollection = _apiCollection.map((e) => e.redacted()).toList();
       _apiEnvVars = SecretRedactor.splitEnvVars(_apiEnvVars).safe;
+      monitor.onVaultLocked();
     }
     notifyListeners();
   }
@@ -829,6 +844,7 @@ class AppController extends ChangeNotifier {
 
   void setThemeMode(ThemeMode mode) {
     _themeMode = mode;
+    themeModeNotifier.value = mode;
     _prefs?.setString(_kTheme, switch (mode) {
       ThemeMode.dark => 'dark',
       ThemeMode.system => 'system',
@@ -1252,6 +1268,8 @@ class AppController extends ChangeNotifier {
     _detachVaultListener();
     captureProxy.stop();
     fileServer.dispose();
+    monitor.dispose();
+    themeModeNotifier.dispose();
     super.dispose();
   }
 
@@ -1452,6 +1470,7 @@ class AppController extends ChangeNotifier {
 
   void deleteMonitorTarget(String id) {
     _monitorTargets = _monitorTargets.where((t) => t.id != id).toList();
+    monitor.removeTargetState(id);
     _prefs?.setString(_kMonitorTargets, jsonEncode(_monitorTargets.map((t) => t.toJson()).toList()));
     notifyListeners();
   }
@@ -1677,6 +1696,35 @@ class AppController extends ChangeNotifier {
         }
       }
 
+      final workspaceModules = <String>[];
+      final ws = decoded['workspace'];
+      if (ws is Map) {
+        if (ws['deviceAssets'] is List && (ws['deviceAssets'] as List).isNotEmpty) {
+          workspaceModules.add('设备资产 ${(ws['deviceAssets'] as List).length} 台');
+        }
+        if (ws['terminalProfiles'] is List && (ws['terminalProfiles'] as List).isNotEmpty) {
+          workspaceModules.add('终端会话 ${(ws['terminalProfiles'] as List).length} 条（无密钥）');
+        }
+        if (ws['terminalQuickButtons'] is List && (ws['terminalQuickButtons'] as List).isNotEmpty) {
+          workspaceModules.add('终端快捷按钮 ${(ws['terminalQuickButtons'] as List).length} 个');
+        }
+        if (ws['terminalHighlightRules'] is List && (ws['terminalHighlightRules'] as List).isNotEmpty) {
+          workspaceModules.add('终端高亮规则 ${(ws['terminalHighlightRules'] as List).length} 条');
+        }
+        if (ws['sslBatchWatchlist'] is String && (ws['sslBatchWatchlist'] as String).trim().isNotEmpty) {
+          workspaceModules.add('SSL 批量巡检清单');
+        }
+        if (ws['socketTemplates'] is List && (ws['socketTemplates'] as List).isNotEmpty) {
+          workspaceModules.add('Socket 模板 ${(ws['socketTemplates'] as List).length} 条');
+        }
+        if (ws['codecRecipes'] is List && (ws['codecRecipes'] as List).isNotEmpty) {
+          workspaceModules.add('自定义配方 ${(ws['codecRecipes'] as List).length} 套');
+        }
+        if (ws['vendorCliCustom'] is List && (ws['vendorCliCustom'] as List).isNotEmpty) {
+          workspaceModules.add('自定义 CLI ${(ws['vendorCliCustom'] as List).length} 条');
+        }
+      }
+
       return ConfigImportPreview(
         icpUrlChanged: icpChanged,
         newIcpApiUrl: newIcpUrl ?? '',
@@ -1685,6 +1733,7 @@ class AppController extends ChangeNotifier {
         newV6ProbeUrl: newV6Url ?? '',
         apiHosts: apiHosts.take(8).toList(),
         containsSecrets: containsSecrets,
+        workspaceModules: workspaceModules,
       );
     } catch (e) {
       return ConfigImportPreview(error: 'JSON 格式无效：$e');
@@ -1886,6 +1935,133 @@ class AppController extends ChangeNotifier {
       return null;
     } catch (e) {
       return 'JSON 格式无效：$e';
+    }
+  }
+
+  static const String _kVendorCliCustomKey = 'np_cli_custom_v2';
+
+  /// Exports full v3 workspace backup (superset of v2 config JSON) including secret-free
+  /// device assets, terminal session profiles, quick buttons, highlight rules, SSL batch
+  /// watchlist, Socket templates, custom codec recipes, and custom vendor CLI entries.
+  Future<String> exportFullConfigJson({
+    bool includeSecrets = false,
+    bool includeWorkspaceData = true,
+  }) async {
+    final base = jsonDecode(exportConfigJson(includeSecrets: includeSecrets)) as Map<String, dynamic>;
+    if (!includeWorkspaceData) {
+      return const JsonEncoder.withIndent('  ').convert(base);
+    }
+
+    final prefs = _prefs ?? await SharedPreferences.getInstance();
+    final assets = await DeviceAssetStore.loadAssets();
+    final termProfiles = await TerminalStore.loadProfiles();
+    final quickButtons = await TerminalStore.loadQuickButtons();
+    final highlightRules = await TerminalStore.loadHighlightRules();
+    final sslWatchlist = await SslService.loadBatchWatchlist();
+    final socketTemplates = await SocketPresetStore.loadTemplates();
+    final codecRecipes = await CodecRecipeStore.load();
+
+    List<dynamic> customCli = const [];
+    final rawCli = prefs.getString(_kVendorCliCustomKey);
+    if (rawCli != null && rawCli.isNotEmpty) {
+      try {
+        final decoded = jsonDecode(rawCli);
+        if (decoded is List) customCli = decoded;
+      } catch (_) {}
+    }
+
+    base['version'] = 3;
+    base['workspace'] = {
+      'deviceAssets': assets.map((e) => e.toJson()).toList(),
+      // Terminal profiles strictly omit all passwords and private keys even when includeSecrets is true.
+      'terminalProfiles': termProfiles.map((e) => e.toJson(forExport: true)).toList(),
+      'terminalQuickButtons': quickButtons.map((e) => e.toJson()).toList(),
+      'terminalHighlightRules': highlightRules.map((e) => e.toJson()).toList(),
+      'sslBatchWatchlist': sslWatchlist,
+      'socketTemplates': socketTemplates.map((e) => e.toJson()).toList(),
+      'codecRecipes': codecRecipes.map((e) => e.toJson()).toList(),
+      'vendorCliCustom': customCli,
+      'monitorIntervalSec': monitor.intervalSec,
+      'monitorDesktopNotify': monitor.desktopNotify,
+    };
+    return const JsonEncoder.withIndent('  ').convert(base);
+  }
+
+  /// Imports a v1/v2/v3 config JSON, restoring both core preferences and any v3 workspace modules.
+  Future<String?> importFullConfigJson(
+    String raw, {
+    bool allowImportedSecrets = false,
+  }) async {
+    final err = importConfigJson(raw, allowImportedSecrets: allowImportedSecrets);
+    if (err != null) return err;
+
+    try {
+      final map = jsonDecode(raw) as Map<String, dynamic>;
+      final ws = map['workspace'];
+      if (ws is! Map) return null;
+
+      final prefs = _prefs ?? await SharedPreferences.getInstance();
+
+      if (ws['deviceAssets'] is List) {
+        final imported = (ws['deviceAssets'] as List)
+            .whereType<Map<String, dynamic>>()
+            .map(DeviceAsset.fromJson)
+            .where((a) => a.id.isNotEmpty && (a.host.isNotEmpty || a.mac.isNotEmpty))
+            .toList();
+        await DeviceAssetStore.saveAssets(imported);
+      }
+      if (ws['terminalProfiles'] is List) {
+        final imported = (ws['terminalProfiles'] as List)
+            .whereType<Map<String, dynamic>>()
+            .map((m) => TerminalSessionProfile.fromJson({...m, 'hasSavedSecret': false}))
+            .where((p) => p.id.isNotEmpty)
+            .toList();
+        await TerminalStore.saveProfiles(imported);
+      }
+      if (ws['terminalQuickButtons'] is List) {
+        final imported = (ws['terminalQuickButtons'] as List)
+            .whereType<Map<String, dynamic>>()
+            .map(QuickButton.fromJson)
+            .toList();
+        await TerminalStore.saveQuickButtons(imported);
+      }
+      if (ws['terminalHighlightRules'] is List) {
+        final imported = (ws['terminalHighlightRules'] as List)
+            .whereType<Map<String, dynamic>>()
+            .map(HighlightRule.fromJson)
+            .where((r) => r.name.isNotEmpty && r.pattern.isNotEmpty)
+            .toList();
+        await TerminalStore.saveHighlightRules(imported);
+      }
+      if (ws['sslBatchWatchlist'] is String) {
+        await SslService.saveBatchWatchlist(ws['sslBatchWatchlist'] as String);
+      }
+      if (ws['socketTemplates'] is List) {
+        final imported = (ws['socketTemplates'] as List)
+            .whereType<Map<String, dynamic>>()
+            .map(SocketPacketTemplate.fromJson)
+            .toList();
+        await SocketPresetStore.saveTemplates(imported);
+      }
+      if (ws['codecRecipes'] is List) {
+        final imported = (ws['codecRecipes'] as List)
+            .whereType<Map<String, dynamic>>()
+            .map(SavedRecipe.fromJson)
+            .toList();
+        await CodecRecipeStore.save(imported);
+      }
+      if (ws['vendorCliCustom'] is List) {
+        await prefs.setString(_kVendorCliCustomKey, jsonEncode(ws['vendorCliCustom']));
+      }
+      if (ws['monitorIntervalSec'] is int) {
+        await monitor.setIntervalSec(ws['monitorIntervalSec'] as int);
+      }
+      if (ws['monitorDesktopNotify'] is bool) {
+        await monitor.setDesktopNotify(ws['monitorDesktopNotify'] as bool);
+      }
+      return null;
+    } catch (e) {
+      return '工作区扩展数据导入失败：$e';
     }
   }
 }

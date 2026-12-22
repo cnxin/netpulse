@@ -251,6 +251,85 @@ class ConfigSnapshotStore {
     return toRemove.length;
   }
 
+  /// Atomically re-encrypts all AES-encrypted config snapshots from [oldKey] to [newKey]
+  /// during master password rotation. Returns a backup map so the caller can rollback on write failure.
+  static Future<({bool ok, int count, Map<String, String> backup, String? error})>
+      reencryptEncryptedSnapshots({
+    required Uint8List oldKey,
+    required Uint8List newKey,
+  }) async {
+    final prefs = await SharedPreferences.getInstance();
+    final index = await loadIndex();
+    final backup = <String, String>{};
+    final rewritten = <String, String>{};
+
+    for (final m in index) {
+      final key = '$_bodyPrefix${m.id}';
+      final raw = prefs.getString(key);
+      if (raw == null || !_isEncryptedPayload(raw)) continue;
+      backup[key] = raw;
+      final prefix = raw.startsWith('encgz:') ? 'encgz:' : 'encraw:';
+      final envelope = raw.substring(prefix.length);
+      final decrypted = CredentialVault.decryptBytesWithKey(oldKey, envelope);
+      if (decrypted == null) {
+        return (
+          ok: false,
+          count: 0,
+          backup: backup,
+          error: '快照「${m.deviceName}」无法使用当前主密钥解密，已中止改密。',
+        );
+      }
+      final nextEnv = CredentialVault.encryptBytesWithKey(newKey, decrypted);
+      rewritten[key] = '$prefix$nextEnv';
+    }
+
+    try {
+      for (final entry in rewritten.entries) {
+        await prefs.setString(entry.key, entry.value);
+      }
+      return (ok: true, count: rewritten.length, backup: backup, error: null);
+    } catch (e) {
+      await restoreEncryptedSnapshotBackup(backup);
+      return (ok: false, count: 0, backup: backup, error: '重加密快照写入失败，已回滚：$e');
+    }
+  }
+
+  static Future<void> restoreEncryptedSnapshotBackup(Map<String, String> backup) async {
+    if (backup.isEmpty) return;
+    final prefs = await SharedPreferences.getInstance();
+    for (final entry in backup.entries) {
+      await prefs.setString(entry.key, entry.value);
+    }
+  }
+
+  /// Convenience wrapper that rotates [CredentialVault] master password and atomically
+  /// re-encrypts all encrypted config snapshots together.
+  static Future<({bool ok, int reencryptedSnapshots, String? error})> rotateVaultPassword({
+    required String currentPassword,
+    required String newPassword,
+    int? iterations,
+    bool? useIsolate,
+  }) async {
+    Map<String, String> snapshotBackup = const {};
+    final res = await CredentialVault.instance.changeMasterPassword(
+      currentPassword: currentPassword,
+      newPassword: newPassword,
+      iterations: iterations,
+      useIsolate: useIsolate,
+      onReencryptExternal: (oldKey, newKey) async {
+        final r = await reencryptEncryptedSnapshots(oldKey: oldKey, newKey: newKey);
+        snapshotBackup = r.backup;
+        return (ok: r.ok, count: r.count, error: r.error);
+      },
+      onRollbackExternal: () => restoreEncryptedSnapshotBackup(snapshotBackup),
+    );
+    return (
+      ok: res.ok,
+      reencryptedSnapshots: res.reencryptedCount,
+      error: res.error,
+    );
+  }
+
   /// Exports a redacted JSON backup of all encrypted snapshots while the vault is unlocked
   /// (for safe pre-reset backup without leaking plaintext credentials).
   static Future<String?> exportRedactedEncryptedSnapshotsBackup() async {

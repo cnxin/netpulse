@@ -115,6 +115,10 @@ class ConfigLintEngine {
     ('cisco', '思科 IOS / NX-OS'),
     ('ruijie', '锐捷 RGOS'),
     ('juniper', 'Juniper Junos'),
+    ('huawei_usg', '华为 USG 防火墙'),
+    ('h3c_secpath', '华三 SecPath 防火墙'),
+    ('hillstone', '山石 StoneOS 防火墙'),
+    ('sangfor', '深信服 AF 防火墙'),
   ];
 
   static String vendorLabel(String id) {
@@ -140,6 +144,9 @@ class ConfigLintEngine {
     LintRuleMeta(id: 'OPS-001', title: '未配置 NTP 时钟同步', severity: LintSeverity.medium, category: '审计与时钟'),
     LintRuleMeta(id: 'OPS-002', title: '未配置远端 Syslog 日志主机', severity: LintSeverity.medium, category: '审计与时钟'),
     LintRuleMeta(id: 'NET-003', title: '活跃接口显式 MTU 不一致', severity: LintSeverity.medium, category: '接口与路由'),
+    LintRuleMeta(id: 'FW-001', title: '防火墙存在全放行策略 (any → any permit)', severity: LintSeverity.critical, category: '防火墙策略'),
+    LintRuleMeta(id: 'FW-002', title: '防火墙接口暴露明文或全开放管理服务', severity: LintSeverity.high, category: '管理面安全'),
+    LintRuleMeta(id: 'FW-003', title: '防火墙放行策略未开启会话日志审计', severity: LintSeverity.medium, category: '防火墙审计'),
     LintRuleMeta(id: 'OPS-003', title: '仍使用出厂默认主机名', severity: LintSeverity.low, category: '规范与基线'),
     LintRuleMeta(id: 'NET-002', title: '活跃接口缺少 description 描述', severity: LintSeverity.low, category: '规范与基线'),
   ];
@@ -155,19 +162,27 @@ class ConfigLintEngine {
     var cisco = 0;
     var ruijie = 0;
     var juniper = 0;
+    var huaweiUsg = 0;
+    var h3cSecPath = 0;
+    var hillstone = 0;
+    var sangfor = 0;
 
     if (lower.contains('sysname ')) {
       huawei += 2;
       h3c += 2;
+      huaweiUsg += 1;
+      h3cSecPath += 1;
     }
     if (lower.contains('undo ')) {
       huawei += 2;
       h3c += 2;
+      huaweiUsg += 1;
+      h3cSecPath += 1;
     }
     if (lower.contains('vlan batch') || lower.contains('eth-trunk') || lower.contains('vlanif') || lower.contains('stelnet')) {
       huawei += 3;
     }
-    if (lower.contains('comware') || lower.contains('bridge-aggregation') || lower.contains('vlan-interface') || lower.contains('line vty') && lower.contains('sysname')) {
+    if (lower.contains('comware') || lower.contains('bridge-aggregation') || lower.contains('vlan-interface') || (lower.contains('line vty') && lower.contains('sysname'))) {
       h3c += 3;
     }
     if (lower.contains('ruijie') || lower.contains('rgos') || lower.contains('aggregateport')) {
@@ -179,6 +194,18 @@ class ConfigLintEngine {
     if (lower.contains('set system ') || lower.contains('set interfaces ') || lower.contains('set security ')) {
       juniper += 5;
     }
+    if (lower.contains('firewall zone ') || lower.contains('service-manage ') || lower.contains('usg') || (lower.contains('security-policy') && lower.contains('rule name '))) {
+      huaweiUsg += 6;
+    }
+    if (lower.contains('secpath') || lower.contains('security-zone name ') || lower.contains('security-policy ip') || lower.contains('zone-pair security')) {
+      h3cSecPath += 6;
+    }
+    if (lower.contains('stoneos') || lower.contains('sg-6000') || lower.contains('ip vrouter') || (lower.contains('rule id ') && (lower.contains('src-zone ') || lower.contains('dst-zone ')))) {
+      hillstone += 7;
+    }
+    if (lower.contains('sangfor') || lower.contains('af-') || lower.contains('security-rule ')) {
+      sangfor += 6;
+    }
 
     final scores = {
       'huawei': huawei,
@@ -186,6 +213,10 @@ class ConfigLintEngine {
       'cisco': cisco,
       'ruijie': ruijie,
       'juniper': juniper,
+      'huawei_usg': huaweiUsg,
+      'h3c_secpath': h3cSecPath,
+      'hillstone': hillstone,
+      'sangfor': sangfor,
     };
     String best = 'generic';
     var bestVal = 0;
@@ -270,7 +301,11 @@ class ConfigLintEngine {
     return i;
   }
 
-  static bool _isVrpStyle(String v) => v == 'huawei' || v == 'h3c';
+  static bool _isVrpStyle(String v) =>
+      v == 'huawei' || v == 'h3c' || v == 'huawei_usg' || v == 'h3c_secpath';
+
+  static bool _isFirewallVendor(String v) =>
+      v == 'huawei_usg' || v == 'h3c_secpath' || v == 'hillstone' || v == 'sangfor';
 
   static LintResult analyze(
     String config, {
@@ -735,6 +770,153 @@ class ConfigLintEngine {
               : (vrp ? 'info-center loghost 10.0.0.51' : 'logging host 10.0.0.51'),
         );
       }
+    }
+
+    // ==================== Firewall baseline checks (FW-001 / FW-002 / FW-003) ====================
+    final isFw = _isFirewallVendor(effectiveVendor);
+    final untrustIfaces = <String>{};
+    for (final block in blocks) {
+      final hdrLow = block.headerLine.trimmed.toLowerCase();
+      if (RegExp(r'^(?:firewall\s+zone\s+untrust|security-zone\s+name\s+untrust)\b').hasMatch(hdrLow)) {
+        for (final bl in block.body) {
+          final m = RegExp(r'^(?:add\s+interface|import\s+interface)\s+(\S+)', caseSensitive: false)
+              .firstMatch(bl.trimmed);
+          if (m != null) untrustIfaces.add(m.group(1)!.toLowerCase());
+        }
+      }
+    }
+
+    // FW-002: Firewall interface plaintext / overly broad management exposure
+    for (final block in blocks) {
+      final hdr = block.headerLine.trimmed;
+      if (!hdr.toLowerCase().startsWith('interface ')) continue;
+      final isShutdown = block.body.any((l) => l.trimmed.toLowerCase() == 'shutdown');
+      if (isShutdown) continue;
+      final ifaceName = hdr.replaceFirst(RegExp(r'^interface\s+', caseSensitive: false), '').trim().toLowerCase();
+      final inUntrust = untrustIfaces.contains(ifaceName) ||
+          block.body.any((l) => RegExp(r'^\s*zone\s+untrust\b', caseSensitive: false).hasMatch(l.trimmed));
+
+      for (final bl in block.body) {
+        final lt = bl.trimmed;
+        if (_negateRe.hasMatch(lt)) continue;
+        final svcMgmt = RegExp(
+          r'^(?:service-manage\s+(all|http|telnet|snmp)\s+permit|manage\s+(all|http|telnet|snmp))\b',
+          caseSensitive: false,
+        ).firstMatch(lt);
+        if (svcMgmt != null) {
+          final svc = (svcMgmt.group(1) ?? svcMgmt.group(2) ?? 'manage').toUpperCase();
+          add(
+            ruleId: 'FW-002',
+            title: inUntrust
+                ? '非信任区接口开放管理服务 ($svc)'
+                : '防火墙接口开放高危/明文管理服务 ($svc)',
+            severity: inUntrust || svc == 'ALL' ? LintSeverity.critical : LintSeverity.high,
+            category: '管理面安全',
+            description: inUntrust
+                ? '接口属于 untrust 外网/非信任安全域，却放行了 $svc 管理访问，极易遭受公网扫描与暴力破解。'
+                : '接口开启了 $svc 管理服务（明文协议或全协议放行），建议仅在独立带外管理口开放 HTTPS / SSH。',
+            remediation: effectiveVendor == 'hillstone'
+                ? 'no manage ${svc.toLowerCase()}（仅保留受控 HTTPS/SSH）'
+                : 'undo service-manage ${svc.toLowerCase()} permit（仅保留受控 HTTPS/SSH 并配 ACL）',
+            lineNumber: bl.num,
+            section: hdr,
+            evidence: lt,
+          );
+        }
+      }
+    }
+
+    // Extract firewall security-policy rule sub-blocks (Huawei USG, H3C SecPath, Hillstone, Sangfor)
+    final fwRules = <({String name, int line, List<_CfgLine> lines})>[];
+    for (final block in blocks) {
+      final hdr = block.headerLine.trimmed;
+      final hdrLow = hdr.toLowerCase();
+      if (RegExp(r'^(?:rule\s+id\s+\S+|security-rule\s+\S+)\b').hasMatch(hdrLow)) {
+        fwRules.add((name: hdr, line: block.headerLine.num, lines: block.body));
+      } else if (hdrLow.startsWith('security-policy')) {
+        String? curRule;
+        int curLine = block.headerLine.num;
+        var curLines = <_CfgLine>[];
+        void flushRule() {
+          if (curRule != null) {
+            fwRules.add((name: curRule, line: curLine, lines: curLines));
+          }
+        }
+        for (final bl in block.body) {
+          final lt = bl.trimmed;
+          if (RegExp(r'^rule\s+(?:name\s+\S+|\d+(?:\s+name\s+\S+)?)', caseSensitive: false).hasMatch(lt)) {
+            flushRule();
+            curRule = lt;
+            curLine = bl.num;
+            curLines = [];
+          } else if (curRule != null) {
+            curLines.add(bl);
+          }
+        }
+        flushRule();
+      }
+    }
+
+    final unloggedPermitRules = <String>[];
+    int? firstUnloggedLine;
+    for (final rule in fwRules) {
+      final nonNeg = rule.lines.where((l) => !_negateRe.hasMatch(l.trimmed)).toList();
+      final isDisabled = nonNeg.any((l) => RegExp(r'^(?:disable|status\s+disable|enable\s+false)\b', caseSensitive: false).hasMatch(l.trimmed));
+      if (isDisabled) continue;
+
+      final isPermit = nonNeg.any((l) => RegExp(r'^(?:action\s+(?:permit|pass|allow)|permit\b)', caseSensitive: false).hasMatch(l.trimmed));
+      if (!isPermit) continue;
+
+      bool hasNonAny(RegExp keyRe) {
+        final matched = nonNeg.where((l) => keyRe.hasMatch(l.trimmed)).toList();
+        if (matched.isEmpty) return false;
+        return matched.any((l) => !RegExp(r'\bany\b|\ball\b|0\.0\.0\.0/0', caseSensitive: false).hasMatch(l.trimmed));
+      }
+
+      final hasSrcAddr = hasNonAny(RegExp(r'^(?:source-address|source-ip|src-addr|src-ip)\b', caseSensitive: false));
+      final hasDstAddr = hasNonAny(RegExp(r'^(?:destination-address|destination-ip|dst-addr|dst-ip)\b', caseSensitive: false));
+      final hasService = hasNonAny(RegExp(r'^(?:service|application)\b', caseSensitive: false));
+      final hasZoneRestrict = hasNonAny(RegExp(r'^(?:source-zone|destination-zone|src-zone|dst-zone)\b', caseSensitive: false));
+      final mentionsAnyZone = nonNeg.any((l) => RegExp(r'^(?:source-zone|destination-zone|src-zone|dst-zone)\s+any\b', caseSensitive: false).hasMatch(l.trimmed));
+
+      if (!hasSrcAddr && !hasDstAddr && !hasService && (!hasZoneRestrict || mentionsAnyZone || nonNeg.any((l) => RegExp(r'\bany\b', caseSensitive: false).hasMatch(l.trimmed)))) {
+        add(
+          ruleId: 'FW-001',
+          title: '防火墙存在全放行安全策略 (${rule.name})',
+          severity: LintSeverity.critical,
+          category: '防火墙策略',
+          description: '安全策略「${rule.name}」动作设为放行且未限制源/目的地址与服务（any → any），违背最小权限原则，使防火墙形同虚设。',
+          remediation: '按业务矩阵收敛 source-address / destination-address / service，禁止全放行策略长期驻留。',
+          lineNumber: rule.line,
+          section: rule.name,
+          evidence: '${rule.name} (${nonNeg.map((e) => e.trimmed).take(4).join("; ")})',
+        );
+      }
+
+      final hasLog = nonNeg.any((l) => RegExp(r'\b(?:logging|log\s+session|session\s+logging|log\s+enable)\b', caseSensitive: false).hasMatch(l.trimmed));
+      if (!hasLog && isFw) {
+        unloggedPermitRules.add(rule.name);
+        firstUnloggedLine ??= rule.line;
+      }
+    }
+
+    if (unloggedPermitRules.isNotEmpty) {
+      final preview = unloggedPermitRules.take(4).join('、');
+      final more = unloggedPermitRules.length > 4 ? ' 等 ${unloggedPermitRules.length} 条' : '';
+      add(
+        ruleId: 'FW-003',
+        title: '防火墙放行策略未开启会话日志（$preview$more）',
+        severity: LintSeverity.medium,
+        category: '防火墙审计',
+        description: '检测到 ${unloggedPermitRules.length} 条生效的放行策略未启用会话日志记录，发生入侵或异常外联时难以溯源。',
+        remediation: effectiveVendor == 'hillstone'
+            ? '在关键放行策略下启用：log session-start 与 log session-end'
+            : (effectiveVendor == 'h3c_secpath'
+                ? '在关键放行策略下启用：logging enable'
+                : '在关键放行策略下启用：session logging enable（或 logging enable）'),
+        lineNumber: firstUnloggedLine,
+        evidence: '$preview$more',
+      );
     }
 
     // Sort: critical -> high -> medium -> low, then lineNumber

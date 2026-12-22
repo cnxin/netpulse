@@ -321,7 +321,9 @@ class _SettingsPageState extends State<SettingsPage> {
 
     setState(() => _installing = true);
     final res = await UpdateService.installVerifiedUpdate(pkg, openFolderOnly: openFolderOnly);
-    final stillExists = res.ok ? true : await UpdateService.packageFileExists(pkg.filePath);
+    final stillExists = res.ok || res.status == 'permission_required'
+        ? true
+        : await UpdateService.packageFileExists(pkg.filePath);
     if (!mounted) return;
     setState(() {
       _installing = false;
@@ -523,7 +525,7 @@ class _SettingsPageState extends State<SettingsPage> {
           SwitchListTile(
             contentPadding: EdgeInsets.zero,
             title: Text('启动时自动检查更新', style: TextStyle(fontSize: 13, color: t.ink)),
-            subtitle: Text('开启「纯离线模式」时自动禁用；自动读取系统代理（Windows/macOS）', style: TextStyle(fontSize: 12, color: t.muted)),
+            subtitle: Text('开启「纯离线模式」时自动禁用；自动读取系统代理（Windows/macOS/Android）', style: TextStyle(fontSize: 12, color: t.muted)),
             value: ctrl.autoCheckUpdates,
             onChanged: ctrl.setAutoCheckUpdates,
           ),
@@ -645,7 +647,7 @@ class _SettingsPageState extends State<SettingsPage> {
                   Text('自定义下载加速镜像前缀（HTTPS，可选）', style: TextStyle(fontSize: 12, fontWeight: FontWeight.w600, color: t.ink2)),
                   const SizedBox(height: 4),
                   Text(
-                    '留空则始终直连官方 GitHub；如无代理且直连较慢，可填自建 Worker 或可信镜像前缀（仅加速安装包拉取，SHA-256 清单与 SLSA 构建溯源仍强制走官方源校验）。',
+                    '留空则直连官方 GitHub；若国内移动/宽带网络无法解析 release-assets.githubusercontent.com，可填自建 Worker 或可信 HTTPS 镜像前缀（仅加速安装包拉取，SHA-256 摘要与 SLSA 溯源仍强制走官方 api.github.com 核验）。',
                     style: TextStyle(fontSize: 11.5, color: t.muted, height: 1.4),
                   ),
                   const SizedBox(height: 6),
@@ -855,7 +857,18 @@ class _SettingsPageState extends State<SettingsPage> {
                     if (_dlError != null)
                       Padding(
                         padding: const EdgeInsets.only(bottom: 10),
-                        child: NpBanner(tone: NpTone.err, message: _dlError!),
+                        child: NpBanner(
+                          tone: NpTone.err,
+                          message: _dlError!,
+                          action: !_showUpdateNetOptions
+                              ? NpGhostButton(
+                                  key: const Key('update_err_open_net_options_btn'),
+                                  label: '配置代理 / 加速镜像',
+                                  height: 30,
+                                  onPressed: () => setState(() => _showUpdateNetOptions = true),
+                                )
+                              : null,
+                        ),
                       ),
                     Wrap(
                       spacing: 8,

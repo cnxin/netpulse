@@ -2,7 +2,7 @@
   <img src="assets/icon/netpulse_icon.png" width="84" height="84" alt="NetPulse Logo" />
 </p>
 
-<h1 align="center">NetPulse v2.11.1</h1>
+<h1 align="center">NetPulse v2.11.2</h1>
 
 <p align="center">
   跨平台现代网络诊断、开发与网工运维工具箱，基于 <strong>Flutter</strong> 构建（<strong>MIT 开源许可</strong>）。<br />
@@ -21,7 +21,7 @@
 | **macOS (Apple Silicon)** | `NetPulse-v*-macos-arm64.zip` | [下载最新版](https://github.com/cnxin/netpulse/releases/latest) | 已启用 **Hardened Runtime** 并移除 `get-task-allow`；因无付费 Apple Developer ID 证书故为 Ad-hoc 签名（无公证）。安全起见建议先用下方命令校验源码溯源，或直接从源码自行构建 |
 | **iOS (无签名)** | `NetPulse-v*-ios-unsigned.ipa` | [下载最新版](https://github.com/cnxin/netpulse/releases/latest) | 需使用个人 Apple ID 通过 Sideloadly / AltStore / SideStore / Xcode 签名安装 |
 
-> **二进制溯源校验（推荐）**：每个正式版资产均附带 `SHA256SUMS.txt` 与 GitHub 构建溯源证明，可通过 GitHub CLI 验证二进制确由本仓库公开源码在 GitHub Actions 编译：`gh attestation verify NetPulse-v2.11.1-macos-arm64.zip --repo cnxin/netpulse`。
+> **二进制溯源校验（推荐）**：每个正式版资产均附带 `SHA256SUMS.txt` 与 GitHub 构建溯源证明，可通过 GitHub CLI 验证二进制确由本仓库公开源码在 GitHub Actions 编译：`gh attestation verify NetPulse-v2.11.2-macos-arm64.zip --repo cnxin/netpulse`。
 >
 > 完整产品设计、四端平台权限矩阵与分批路线图见 [docs/design-plan.md](docs/design-plan.md)。Linux 服务器无界面打流伴侣脚本见 [tools/netpulse-bench.py](tools/netpulse-bench.py)（Python 3.8+）与 [tools/netpulse-bench.mjs](tools/netpulse-bench.mjs)（Node.js 18+）。
 

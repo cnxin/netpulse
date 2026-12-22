@@ -2,6 +2,19 @@
 
 本文件记录 **NetPulse** 每个正式版本的变更内容；GitHub Actions 在检测到 `pubspec.yaml` 版本号升级（对应 `vX.Y.Z` 标签尚未存在）时，会自动提取此处对应 `## vX.Y.Z` 小节作为 GitHub Release 更新说明，并永久保留该版本的各平台安装包与校验文件。
 
+## v2.11.2 — 2026-12-22
+
+### 修复 Android 移动网络更新解析失败（`release-assets.githubusercontent.com`）、接入 Android 系统代理与 OEM 安装器兼容
+- **接入 GitHub Releases API 官方服务端 SHA-256 摘要，彻底打通国内网络镜像更新链路**：
+  - 根因定位：国内 5G / 运营商 DNS 常屏蔽 GitHub 附件 CDN `release-assets.githubusercontent.com`（`SocketException: Failed host lookup ... errno = 7`），而 `api.github.com` 仍可直连；此前下载校验强依赖 `release-assets.githubusercontent.com` 拉取 `SHA256SUMS.txt`，导致即便用户已配置 HTTPS 加速镜像也在第一步即报错。
+  - 修复方案：`parseReleaseJson` 解析官方 `api.github.com` 资产自带的服务端 `digest: "sha256:..."`；使用加速镜像或 `SHA256SUMS.txt` 不可达时自动回退至该官方 API 摘要（两者均可达时执行交叉一致性校验），并继续走 `api.github.com` 完成 SLSA 构建溯源核验，安全校验零降级。
+- **Android 系统代理自动识别与 OEM APK 安装器增强**：
+  - 在 `MainActivity.kt` 新增 `getSystemProxy` 原生通道（读取 `ConnectivityManager.defaultProxy` 及系统属性），接入 `SystemInfoService.readSystemProxy()`，使 Android 端「跟随系统代理」在应用更新、站点连通性测试、API 调试与 DNS 诊断中真实生效。
+  - 调起 Android 系统 APK 安装器时补充 `ClipData.newRawUri` 与 `AndroidManifest.xml` `<queries>` 安装器声明，提升 HyperOS / HarmonyOS / ColorOS 等国产 ROM 兼容性；首次跳转「允许安装未知应用」权限设置时不再清空已下载的校验包。
+- **可读性更强的网络诊断提示与一键展开配置**：
+  - 将 `release-assets.githubusercontent.com` DNS 解析失败、连接超时、TLS 重置等原始英文异常转为清晰中文引导，并在错误横幅内提供一键 **「配置代理 / 加速镜像」** 按钮；同时修复取消下载时误带 `Bad state:` 前缀的小问题。
+- **测试覆盖**：新增 `test/v2_11_2_android_updater_test.dart`，全量 **259 / 259** 项测试通过、`flutter analyze` 零问题；Android 延续固定 RSA-4096 正式签名（`versionCode` `25 → 26`）。
+
 ## v2.11.1 — 2026-12-22
 
 ### 修复 Windows 应用内「立即替换并重启」更新失败与静默退出问题

@@ -3,6 +3,7 @@ package com.cnxin.netpulse
 import android.Manifest
 import android.annotation.SuppressLint
 import android.content.BroadcastReceiver
+import android.content.ClipData
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -73,6 +74,40 @@ class MainActivity : FlutterActivity() {
                         if (!dir.exists()) dir.mkdirs()
                         result.success(dir.absolutePath)
                     }
+                    "getSystemProxy" -> {
+                        try {
+                            val cm = applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE)
+                                as? ConnectivityManager
+                            val proxy = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                                cm?.defaultProxy
+                            } else {
+                                null
+                            }
+                            val host = proxy?.host?.trim()?.takeIf { it.isNotEmpty() }
+                                ?: System.getProperty("http.proxyHost")?.trim()?.takeIf { it.isNotEmpty() }
+                                ?: System.getProperty("https.proxyHost")?.trim()?.takeIf { it.isNotEmpty() }
+                            val port = when {
+                                proxy != null && proxy.port > 0 -> proxy.port
+                                else -> System.getProperty("http.proxyPort")?.toIntOrNull()
+                                    ?: System.getProperty("https.proxyPort")?.toIntOrNull()
+                                    ?: 0
+                            }
+                            val pacUrl = proxy?.pacFileUrl?.toString()
+                                ?.trim()
+                                ?.takeIf { it.isNotEmpty() && it != "null" }
+                            val out = HashMap<String, Any?>()
+                            if (host != null && port in 1..65535) {
+                                out["host"] = host
+                                out["port"] = port
+                            }
+                            if (pacUrl != null) {
+                                out["pacUrl"] = pacUrl
+                            }
+                            result.success(out)
+                        } catch (_: Throwable) {
+                            result.success(emptyMap<String, Any?>())
+                        }
+                    }
                     "installApk" -> {
                         val rawPath = call.argument<String>("path")?.trim()
                         if (rawPath.isNullOrEmpty()) {
@@ -115,6 +150,7 @@ class MainActivity : FlutterActivity() {
                             )
                             val installIntent = Intent(Intent.ACTION_VIEW).apply {
                                 setDataAndType(contentUri, "application/vnd.android.package-archive")
+                                clipData = ClipData.newRawUri("apk", contentUri)
                                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                             }

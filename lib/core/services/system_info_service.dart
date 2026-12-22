@@ -1,5 +1,7 @@
 import 'dart:io';
 
+import 'package:flutter/services.dart';
+
 import '../data/oui_database.dart';
 import '../models/batch2_models.dart';
 import '../models/batch3_models.dart';
@@ -9,6 +11,8 @@ import '../utils/text_encoding.dart';
 import 'wifi_service.dart';
 
 class SystemInfoService {
+  static const MethodChannel _androidUpdaterChannel = MethodChannel('com.cnxin.netpulse/updater');
+
   static String get hostsFilePath =>
       PlatformInfo.isWindows ? r'C:\Windows\System32\drivers\etc\hosts' : '/etc/hosts';
 
@@ -41,7 +45,34 @@ class SystemInfoService {
       return const SystemProxyInfo(note: 'iOS 沙盒暂不支持直接枚举系统代理配置，请在「系统设置 → 无线局域网」中查看。');
     }
     if (PlatformInfo.isAndroid) {
-      return const SystemProxyInfo(note: 'Android 端请前往「系统设置 → WLAN → 代理」查看，或直接使用工具箱「代理连通测试」。');
+      try {
+        final raw = await _androidUpdaterChannel
+            .invokeMapMethod<String, dynamic>('getSystemProxy')
+            .timeout(const Duration(seconds: 2));
+        final host = raw?['host']?.toString().trim() ?? '';
+        final port = (raw?['port'] as num?)?.toInt() ?? 0;
+        final pacUrl = raw?['pacUrl']?.toString().trim() ?? '';
+        if (host.isNotEmpty && port > 0 && port <= 65535) {
+          final endpoint = '$host:$port';
+          return SystemProxyInfo(
+            httpEnabled: true,
+            httpProxy: endpoint,
+            httpsEnabled: true,
+            httpsProxy: endpoint,
+            pacEnabled: pacUrl.isNotEmpty,
+            pacUrl: pacUrl.isNotEmpty ? pacUrl : null,
+            raw: 'Android ConnectivityManager defaultProxy=$endpoint',
+          );
+        }
+        if (pacUrl.isNotEmpty) {
+          return SystemProxyInfo(
+            pacEnabled: true,
+            pacUrl: pacUrl,
+            raw: 'Android ConnectivityManager pacUrl=$pacUrl',
+          );
+        }
+      } catch (_) {}
+      return const SystemProxyInfo(note: '当前未检测到 Android 系统 HTTP 代理（如需配置，请前往「系统设置 → WLAN → 代理」或使用工具箱代理设置）。');
     }
     try {
       if (PlatformInfo.isMacOS) {

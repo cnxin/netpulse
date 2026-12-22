@@ -29,11 +29,15 @@ class UpdateAssetInfo {
     required this.name,
     required this.downloadUrl,
     required this.sizeBytes,
+    this.sha256Digest,
   });
 
   final String name;
   final String downloadUrl;
   final int sizeBytes;
+
+  /// Official server-computed SHA-256 hex digest from GitHub Releases API (`digest: "sha256:..."`).
+  final String? sha256Digest;
 }
 
 @immutable
@@ -307,6 +311,56 @@ class UpdateService {
     return (parts.take(3).toList(), pre);
   }
 
+  /// Parses a GitHub Releases API asset `digest` field (`"sha256:<64-hex>"`) into lowercase hex.
+  @visibleForTesting
+  static String? parseApiDigestSha256(Object? raw) {
+    final s = raw?.toString().trim() ?? '';
+    final m = RegExp(r'^sha256:([0-9a-fA-F]{64})$').firstMatch(s);
+    return m?.group(1)?.toLowerCase();
+  }
+
+  /// Formats network/DNS/TLS errors during update checks or downloads into actionable Chinese guidance.
+  @visibleForTesting
+  static String formatDownloadError(
+    Object error, {
+    bool usingMirror = false,
+    String routeLabel = '',
+  }) {
+    final raw = '$error'.replaceFirst(RegExp(r'^(Bad state|StateError|HttpException):\s*'), '').trim();
+    if (raw == '已取消下载') return '已取消下载';
+
+    final lower = raw.toLowerCase();
+    final isDnsFail = lower.contains('failed host lookup') ||
+        lower.contains('no address associated with hostname') ||
+        lower.contains('errno = 7') ||
+        lower.contains('errno = 8') ||
+        lower.contains('errno = 11001');
+    final isGithubCdn = lower.contains('githubusercontent.com') || lower.contains('github.com');
+
+    if (isDnsFail && isGithubCdn) {
+      final hostMatch = RegExp(r"'([^']+)'").firstMatch(raw);
+      final host = hostMatch?.group(1) ?? 'release-assets.githubusercontent.com';
+      if (usingMirror) {
+        return '无法解析 GitHub 节点（$host）：当前网络 DNS 拦截了该域名，请检查代理或加速镜像配置后重试。';
+      }
+      return '无法解析 GitHub 下载节点（$host）：当前移动/运营商网络 DNS 可能拦截了该域名。请开启代理/VPN、展开「下载代理与加速镜像设置」填写 HTTPS 镜像前缀，或点击「在浏览器打开 Release」下载。';
+    }
+    if (isDnsFail) {
+      return '域名 DNS 解析失败（$raw），请检查网络连接、代理主机或加速镜像地址是否正确。';
+    }
+    if (error is TimeoutException || lower.contains('timeoutexception') || lower.contains('timed out')) {
+      return usingMirror
+          ? '连接加速镜像超时（${routeLabel.isEmpty ? '当前线路' : routeLabel}），请稍后重试或更换镜像/代理。'
+          : '连接 GitHub 下载节点超时：建议开启代理、在「下载代理与加速镜像设置」中配置 HTTPS 加速镜像，或点击「在浏览器打开 Release」。';
+    }
+    if (error is HandshakeException || lower.contains('handshakeexception') || lower.contains('connection reset')) {
+      return usingMirror
+          ? 'TLS 握手失败或连接被重置（$raw），请确认加速镜像支持有效 HTTPS 证书且代理正常。'
+          : '连接 GitHub 下载节点被重置（$raw）：建议开启代理、配置 HTTPS 加速镜像或在浏览器中下载。';
+    }
+    return '下载或校验失败：$raw';
+  }
+
   /// Parses `SHA256SUMS.txt` (`<64-hex>  <filename>`) into lowercase filename -> sha256 map.
   static Map<String, String> parseSha256Sums(String raw) {
     final out = <String, String>{};
@@ -385,7 +439,12 @@ class UpdateService {
         final url = item['browser_download_url']?.toString().trim() ?? '';
         final size = (item['size'] as num?)?.toInt() ?? 0;
         if (name.isEmpty || !isAllowedOfficialUrl(url)) continue;
-        final info = UpdateAssetInfo(name: name, downloadUrl: url, sizeBytes: size);
+        final info = UpdateAssetInfo(
+          name: name,
+          downloadUrl: url,
+          sizeBytes: size,
+          sha256Digest: parseApiDigestSha256(item['digest']),
+        );
         if (name.toUpperCase() == 'SHA256SUMS.TXT') {
           checksums = info;
         } else {
@@ -936,7 +995,9 @@ class UpdateService {
     if (!_safeAssetNameRe.hasMatch(asset.name)) {
       return (package: null, error: '安装包文件名不符合安全格式规范：${asset.name}');
     }
-    if (checksumsAsset == null) {
+    final apiSha = asset.sha256Digest?.trim().toLowerCase();
+    final hasApiSha = apiSha != null && RegExp(r'^[0-9a-f]{64}$').hasMatch(apiSha);
+    if (checksumsAsset == null && !hasApiSha) {
       return (package: null, error: '该 Release 缺少 SHA256SUMS.txt 校验文件，为保障安全已拒绝自动下载');
     }
     if (asset.sizeBytes > _maxAssetBytes) {
@@ -972,37 +1033,65 @@ class UpdateService {
     final routeLabel = usingMirror ? '加速镜像 · ${metaBuilt.routeLabel}' : metaBuilt.routeLabel;
     File? targetFile;
     try {
-      // 1. Download official SHA256SUMS.txt directly from official GitHub (NEVER mirrored).
+      // 1. Resolve official expected SHA-256 (NEVER mirrored).
+      // Prefer GitHub Releases API server-computed `digest` when using a mirror (so users on
+      // networks where `release-assets.githubusercontent.com` is DNS-blocked can still download
+      // via mirror with full official SHA-256 + SLSA verification), and cross-check against
+      // `SHA256SUMS.txt` whenever directly reachable.
       onProgress?.call(UpdateDownloadProgress(
         receivedBytes: 0,
         totalBytes: 0,
         stage: 'checksums',
         routeLabel: metaBuilt.routeLabel,
       ));
-      final sumRes = await _getAllowlisted(metaClient, checksumsAsset.downloadUrl)
-          .timeout(const Duration(seconds: 20));
-      if (sumRes.statusCode != 200) {
-        return (package: null, error: '下载 SHA256SUMS.txt 失败（HTTP ${sumRes.statusCode}）');
-      }
-      final sumBuilder = BytesBuilder(copy: false);
-      await for (final chunk in sumRes) {
-        if (cancelToken?.isCancelled ?? false) {
-          return (package: null, error: '已取消下载');
+      String? expectedSha;
+      if (checksumsAsset != null && (!usingMirror || !hasApiSha)) {
+        try {
+          final sumRes = await _getAllowlisted(metaClient, checksumsAsset.downloadUrl)
+              .timeout(Duration(seconds: hasApiSha ? 8 : 20));
+          if (sumRes.statusCode == 200) {
+            final sumBuilder = BytesBuilder(copy: false);
+            await for (final chunk in sumRes) {
+              if (cancelToken?.isCancelled ?? false) {
+                return (package: null, error: '已取消下载');
+              }
+              if (sumBuilder.length + chunk.length > _maxChecksumsBytes) {
+                return (package: null, error: 'SHA256SUMS.txt 体积异常，已中止');
+              }
+              sumBuilder.add(chunk);
+            }
+            final sumText = decodeHttpTextBytes(
+              sumBuilder.toBytes(),
+              contentEncoding: sumRes.headers.value(HttpHeaders.contentEncodingHeader),
+              maxOutputBytes: _maxChecksumsBytes,
+            );
+            final sums = parseSha256Sums(sumText);
+            final sumSha = sums[asset.name.toLowerCase()];
+            if (sumSha != null) {
+              if (hasApiSha && sumSha != apiSha) {
+                return (
+                  package: null,
+                  error: '官方 GitHub API 摘要与 SHA256SUMS.txt 不一致，已拒绝下载！',
+                );
+              }
+              expectedSha = sumSha;
+            } else if (!hasApiSha) {
+              return (package: null, error: 'SHA256SUMS.txt 中未包含 ${asset.name} 的校验值，已拒绝下载');
+            }
+          } else if (!hasApiSha) {
+            return (package: null, error: '下载 SHA256SUMS.txt 失败（HTTP ${sumRes.statusCode}）');
+          }
+        } catch (_) {
+          if (cancelToken?.isCancelled ?? false) {
+            return (package: null, error: '已取消下载');
+          }
+          if (!hasApiSha) rethrow;
+          // Official api.github.com SHA-256 digest is already verified; fall back cleanly.
         }
-        if (sumBuilder.length + chunk.length > _maxChecksumsBytes) {
-          return (package: null, error: 'SHA256SUMS.txt 体积异常，已中止');
-        }
-        sumBuilder.add(chunk);
       }
-      final sumText = decodeHttpTextBytes(
-        sumBuilder.toBytes(),
-        contentEncoding: sumRes.headers.value(HttpHeaders.contentEncodingHeader),
-        maxOutputBytes: _maxChecksumsBytes,
-      );
-      final sums = parseSha256Sums(sumText);
-      final expectedSha = sums[asset.name.toLowerCase()];
+      expectedSha ??= hasApiSha ? apiSha : null;
       if (expectedSha == null) {
-        return (package: null, error: 'SHA256SUMS.txt 中未包含 ${asset.name} 的校验值，已拒绝下载');
+        return (package: null, error: '未能获取官方 SHA-256 校验值，已拒绝下载');
       }
 
       // 2. Download asset using up to 6 parallel HTTP Range streams (auto-fallback to single stream).
@@ -1087,8 +1176,10 @@ class UpdateService {
           await targetFile.delete();
         } catch (_) {}
       }
-      final msg = '$e'.replaceFirst(RegExp(r'^(StateError|HttpException):\s*'), '');
-      return (package: null, error: msg == '已取消下载' ? '已取消下载' : '下载或校验失败：$msg');
+      return (
+        package: null,
+        error: formatDownloadError(e, usingMirror: usingMirror, routeLabel: routeLabel),
+      );
     } finally {
       metaClient.close(force: true);
       binaryClient.close(force: true);

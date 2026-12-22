@@ -174,10 +174,21 @@ jobs:
             # 1. Success E2E: real compiled netpulse.exe updates target on Chinese/bracket path, verifies new process stays alive, cleans zip & backup.
             [System.IO.Directory]::CreateDirectory((Join-Path $target 'data')) | Out-Null
             [System.IO.Directory]::CreateDirectory((Join-Path $payload 'data')) | Out-Null
-            [System.IO.File]::Copy("$env:SystemRoot\System32\where.exe", (Join-Path $target 'netpulse.exe'), $true)
+            # Compile two tiny real Win32 test stubs via built-in .NET csc.exe (alive 15s vs instant exit 1).
+            $csc = "$env:SystemRoot\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+            $aliveCs = Join-Path $root 'alive.cs'
+            $failCs = Join-Path $root 'fail.cs'
+            $aliveExe = Join-Path $root 'alive.exe'
+            $failExe = Join-Path $root 'fail.exe'
+            [System.IO.File]::WriteAllText($aliveCs, 'class P { static void Main() { System.Threading.Thread.Sleep(15000); } }')
+            [System.IO.File]::WriteAllText($failCs, 'class P { static int Main() { return 42; } }')
+            & $csc /nologo /target:winexe /out:$aliveExe $aliveCs
+            & $csc /nologo /target:winexe /out:$failExe $failCs
+
+            [System.IO.File]::Copy($failExe, (Join-Path $target 'netpulse.exe'), $true)
             [System.IO.File]::WriteAllText((Join-Path $target 'data\app.so'), 'OLD_APP_SO', (New-Object System.Text.UTF8Encoding($false)))
             [System.IO.File]::WriteAllText((Join-Path $target 'data\stale_old.txt'), 'STALE', (New-Object System.Text.UTF8Encoding($false)))
-            [System.IO.File]::Copy("$env:SystemRoot\System32\notepad.exe", (Join-Path $payload 'netpulse.exe'), $true)
+            [System.IO.File]::Copy($aliveExe, (Join-Path $payload 'netpulse.exe'), $true)
             [System.IO.File]::WriteAllText((Join-Path $payload 'data\app.so'), 'NEW_APP_SO_2_11_3', (New-Object System.Text.UTF8Encoding($false)))
             [System.IO.File]::WriteAllText($zip, 'FAKE_ZIP', (New-Object System.Text.UTF8Encoding($false)))
 
@@ -216,7 +227,7 @@ jobs:
             $payload2 = Join-Path $stage2 'NetPulse'
             $zip2 = Join-Path $special 'NetPulse-v2.11.4-windows-x64.zip'
             [System.IO.Directory]::CreateDirectory((Join-Path $payload2 'data')) | Out-Null
-            [System.IO.File]::Copy("$env:SystemRoot\System32\where.exe", (Join-Path $payload2 'netpulse.exe'), $true)
+            [System.IO.File]::Copy($failExe, (Join-Path $payload2 'netpulse.exe'), $true)
             [System.IO.File]::WriteAllText((Join-Path $payload2 'data\app.so'), 'BROKEN_APP_SO', (New-Object System.Text.UTF8Encoding($false)))
             [System.IO.File]::WriteAllText($zip2, 'KEEP_ON_FAILURE', (New-Object System.Text.UTF8Encoding($false)))
 

@@ -1,0 +1,284 @@
+import React from 'react';
+import {
+  Activity,
+  ArrowLeft,
+  ArrowLeftRight,
+  BadgeCheck,
+  BookOpen,
+  Braces,
+  Calculator,
+  Check,
+  CheckCircle2,
+  Code2,
+  Columns3,
+  Copy,
+  Cpu,
+  FileDiff,
+  FileSearch,
+  Gauge,
+  Globe,
+  Info,
+  MapPin,
+  Network,
+  Radar,
+  Radio,
+  Regex,
+  Rocket,
+  Shield,
+  ShieldAlert,
+  ShieldCheck,
+  Sparkles,
+  TriangleAlert,
+  XCircle,
+} from 'lucide-react';
+import type { Tone } from '../data/tools';
+import { copyText } from '../utils/format';
+import { useApp } from '../context/AppContext';
+
+export const ToolGlyph: React.FC<{ id: string; size?: number }> = ({ id, size = 18 }) => {
+  const p = { size, strokeWidth: 1.85 };
+  switch (id) {
+    case 'site-check': return <Globe {...p} />;
+    case 'speedtest': return <Gauge {...p} />;
+    case 'dns': return <Network {...p} />;
+    case 'ip-geo': return <MapPin {...p} />;
+    case 'whois': return <BadgeCheck {...p} />;
+    case 'icp': return <ShieldCheck {...p} />;
+    case 'api-debug': return <Rocket {...p} />;
+    case 'har': return <FileSearch {...p} />;
+    case 'regex': return <Regex {...p} />;
+    case 'ws-debug': return <Radio {...p} />;
+    case 'reference': return <BookOpen {...p} />;
+    case 'codec': return <Code2 {...p} />;
+    case 'subnet': return <Calculator {...p} />;
+    case 'converter': return <ArrowLeftRight {...p} />;
+    case 'bandwidth': return <Activity {...p} />;
+    case 'config-diff': return <FileDiff {...p} />;
+    case 'config-lint': return <ShieldAlert {...p} />;
+    case 'vendor-cli': return <Columns3 {...p} />;
+    case 'ops-calc': return <Braces {...p} />;
+    case 'optical': return <Sparkles {...p} />;
+    case 'lan-scan': return <Radar {...p} />;
+    case 'port-scan': return <Shield {...p} />;
+    case 'sys-info': return <Cpu {...p} />;
+    default: return <Globe {...p} />;
+  }
+};
+
+export const PageHeader: React.FC<{
+  title: string;
+  subtitle?: string;
+  badge?: React.ReactNode;
+  back?: boolean;
+  actions?: React.ReactNode;
+}> = ({ title, subtitle, badge, back, actions }) => {
+  const { goBack } = useApp();
+  return (
+    <div className="page-header hide-mobile-title">
+      <div className="page-header-left">
+        {back && (
+          <button type="button" className="back-chip" onClick={goBack} aria-label="返回">
+            <ArrowLeft size={16} />
+          </button>
+        )}
+        <div>
+          <h1 className="page-title">
+            {title}
+            {badge}
+          </h1>
+          {subtitle && <p className="page-subtitle">{subtitle}</p>}
+        </div>
+      </div>
+      {actions && <div className="page-header-actions">{actions}</div>}
+    </div>
+  );
+};
+
+export const Pill: React.FC<{
+  children: React.ReactNode;
+  tone?: Tone | 'neutral';
+  sq?: boolean;
+  mono?: boolean;
+  title?: string;
+}> = ({ children, tone = 'neutral', sq, mono, title }) => (
+  <span
+    title={title}
+    className={`pill${tone === 'neutral' ? '' : ` ${tone}`}${sq ? ' sq' : ''}${mono ? ' mono' : ''}`}
+  >
+    {children}
+  </span>
+);
+
+export const Banner: React.FC<{
+  tone?: 'accent' | 'ok' | 'warn' | 'err';
+  children: React.ReactNode;
+}> = ({ tone = 'accent', children }) => {
+  const Icon = tone === 'ok' ? CheckCircle2 : tone === 'warn' ? TriangleAlert : tone === 'err' ? XCircle : Info;
+  return (
+    <div className={`banner${tone === 'accent' ? '' : ` ${tone}`}`}>
+      <Icon size={16} />
+      <div style={{ minWidth: 0, flex: 1 }}>{children}</div>
+    </div>
+  );
+};
+
+export const Copyable: React.FC<{
+  value: string;
+  display?: string;
+  mono?: boolean;
+  label?: string;
+}> = ({ value, display, mono = true, label = '已复制到剪贴板' }) => {
+  const { toast } = useApp();
+  const [copied, setCopied] = React.useState(false);
+  const onCopy = async () => {
+    const ok = await copyText(value);
+    if (ok) {
+      setCopied(true);
+      toast(label);
+      window.setTimeout(() => setCopied(false), 1200);
+    }
+  };
+  return (
+    <button type="button" className={`copyable${mono ? ' mono' : ''}`} onClick={onCopy} title="点击复制">
+      <span>{display ?? value}</span>
+      {copied ? <Check size={13} className="copy-ico" style={{ color: 'var(--ok)', opacity: 1 }} /> : <Copy size={13} className="copy-ico" />}
+    </button>
+  );
+};
+
+export const CopyButton: React.FC<{ text: string; label?: string; toastMsg?: string; size?: 'sm' | 'md' }> = ({
+  text,
+  label = '复制',
+  toastMsg = '已复制',
+  size = 'sm',
+}) => {
+  const { toast } = useApp();
+  return (
+    <button
+      type="button"
+      className={`btn${size === 'sm' ? ' btn-sm' : ''} btn-sq`}
+      onClick={async () => {
+        if (await copyText(text)) toast(toastMsg);
+      }}
+    >
+      <Copy size={13} />
+      {label}
+    </button>
+  );
+};
+
+export const StatBox: React.FC<{ label: string; value: React.ReactNode; tone?: Tone }> = ({ label, value, tone }) => (
+  <div className="stat-box">
+    <div className="stat-label">{label}</div>
+    <div className="stat-value" style={tone ? { color: `var(--${tone})` } : undefined}>
+      {value}
+    </div>
+  </div>
+);
+
+export const LatencyChart: React.FC<{
+  points: Array<{ seq: number; ok: boolean; rttMs: number | null }>;
+  height?: number;
+}> = ({ points, height = 136 }) => {
+  const [hover, setHover] = React.useState<number | null>(null);
+  const w = 720;
+  const h = height;
+  const padL = 42;
+  const padR = 14;
+  const padT = 14;
+  const padB = 22;
+  const innerW = w - padL - padR;
+  const innerH = h - padT - padB;
+  const recent = points.slice(-40);
+  const validRtts = recent.filter((p) => p.ok && p.rttMs !== null).map((p) => p.rttMs as number);
+  const maxVal = Math.max(20, ...(validRtts.length ? validRtts : [50])) * 1.15;
+  const ticks = [0, 0.5, 1];
+
+  const xOf = (i: number) => (recent.length <= 1 ? padL + innerW / 2 : padL + (i / (recent.length - 1)) * innerW);
+  const yOf = (v: number) => padT + innerH - Math.min(1, Math.max(0, v / maxVal)) * innerH;
+
+  let linePath = '';
+  recent.forEach((p, i) => {
+    if (p.ok && p.rttMs !== null) {
+      const cmd = linePath && recent[i - 1]?.ok ? 'L' : 'M';
+      linePath += `${cmd}${xOf(i).toFixed(1)},${yOf(p.rttMs).toFixed(1)} `;
+    }
+  });
+
+  const hovered = hover !== null ? recent[hover] : null;
+
+  return (
+    <div style={{ position: 'relative', width: '100%' }}>
+      <svg viewBox={`0 0 ${w} ${h}`} style={{ width: '100%', height: 'auto', display: 'block' }}>
+        {ticks.map((t) => {
+          const y = padT + innerH * (1 - t);
+          return (
+            <g key={t}>
+              <line x1={padL} y1={y} x2={w - padR} y2={y} stroke="var(--chart-grid)" strokeWidth="1" />
+              <text x={padL - 8} y={y + 4} textAnchor="end" fontSize="10" fill="var(--muted)" fontFamily="var(--font-mono)">
+                {Math.round(maxVal * t)}
+              </text>
+            </g>
+          );
+        })}
+        {linePath && (
+          <path d={linePath} fill="none" stroke="var(--chart-1)" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
+        )}
+        {recent.map((p, i) => {
+          const cx = xOf(i);
+          if (!p.ok || p.rttMs === null) {
+            return (
+              <g key={p.seq} onMouseEnter={() => setHover(i)} onMouseLeave={() => setHover(null)}>
+                <line x1={cx} y1={padT} x2={cx} y2={padT + innerH} stroke="var(--err)" strokeDasharray="3 3" strokeOpacity="0.45" />
+                <circle cx={cx} cy={padT + innerH} r="3.5" fill="var(--err)" />
+              </g>
+            );
+          }
+          const cy = yOf(p.rttMs);
+          const color = p.rttMs > 200 ? 'var(--err)' : p.rttMs > 100 ? 'var(--warn)' : 'var(--chart-1)';
+          return (
+            <circle
+              key={p.seq}
+              cx={cx}
+              cy={cy}
+              r={hover === i ? 5 : 3.2}
+              fill={color}
+              stroke="var(--surface)"
+              strokeWidth="1.5"
+              onMouseEnter={() => setHover(i)}
+              onMouseLeave={() => setHover(null)}
+            />
+          );
+        })}
+        {recent.length > 0 && (
+          <>
+            <text x={padL} y={h - 5} fontSize="10" fill="var(--muted)" fontFamily="var(--font-mono)">
+              #{recent[0].seq}
+            </text>
+            <text x={w - padR} y={h - 5} textAnchor="end" fontSize="10" fill="var(--muted)" fontFamily="var(--font-mono)">
+              #{recent[recent.length - 1].seq} (ms)
+            </text>
+          </>
+        )}
+      </svg>
+      {hovered && (
+        <div
+          className="mono"
+          style={{
+            position: 'absolute',
+            top: 6,
+            right: 12,
+            background: 'var(--ink)',
+            color: 'var(--surface)',
+            fontSize: 11,
+            padding: '3px 8px',
+            borderRadius: 7,
+            pointerEvents: 'none',
+          }}
+        >
+          #{hovered.seq} · {hovered.ok && hovered.rttMs !== null ? `${hovered.rttMs.toFixed(1)} ms` : '失败 / 超时'}
+        </div>
+      )}
+    </div>
+  );
+};

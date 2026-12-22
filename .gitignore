@@ -1,60 +1,16 @@
-# Miscellaneous
-*.class
-*.log
-*.pyc
-*.swp
+# Node / Frontend
+node_modules/
+dist/
+*.tsbuildinfo
+
+# Rust / Tauri
+src-tauri/target/
+src-tauri/gen/schemas/
+Cargo.lock.bak
+
+# OS / IDE
 .DS_Store
-.atom/
-.build/
-.buildlog/
-.history
-.svn/
-.swiftpm/
-migrate_working_dir/
-
-# IntelliJ / Android Studio / VS Code
-*.iml
-*.ipr
-*.iws
-.idea/
+Thumbs.db
 .vscode/
-
-# Flutter/Dart/Pub related
-**/doc/api/
-**/ios/Flutter/.last_build_id
-.dart_tool/
-.flutter-plugins
-.flutter-plugins-dependencies
-.pub-cache/
-.pub/
-/build/
-
-# Symbolication / Obfuscation
-app.*.symbols
-app.*.map.json
-
-# Android Studio / Gradle
-/android/app/debug
-/android/app/profile
-/android/app/release
-/android/.gradle/
-/android/captures/
-/android/local.properties
-*.jks
-*.keystore
-
-# macOS / iOS
-**/ios/Pods/
-**/ios/.symlinks/
-**/macos/Pods/
-**/macos/Flutter/ephemeral/
-**/windows/flutter/ephemeral/
-**/linux/flutter/ephemeral/
-
-# Generated files
-*.g.dart
-*.freezed.dart
-
-# Secrets / local env
-.env
-.env.*
+.idea/
+*.log

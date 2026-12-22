@@ -1,0 +1,87 @@
+import React, { Suspense, lazy } from 'react';
+import { AppProvider, useApp } from './context/AppContext';
+import { Layout } from './components/Layout';
+import { OverviewPage } from './pages/OverviewPage';
+import { ProbePage } from './pages/ProbePage';
+import { ToolboxPage } from './pages/ToolboxPage';
+import { DesktopPage } from './pages/DesktopPage';
+import { SettingsPage } from './pages/SettingsPage';
+
+const DnsPage = lazy(() => import('./pages/tools/DnsPage').then((m) => ({ default: m.DnsPage })));
+const SiteCheckPage = lazy(() => import('./pages/tools/SiteCheckPage').then((m) => ({ default: m.SiteCheckPage })));
+const SpeedtestPage = lazy(() => import('./pages/tools/SpeedtestPage').then((m) => ({ default: m.SpeedtestPage })));
+const IpGeoPage = lazy(() => import('./pages/tools/IpGeoPage').then((m) => ({ default: m.IpGeoPage })));
+const WhoisPage = lazy(() => import('./pages/tools/WhoisPage').then((m) => ({ default: m.WhoisPage })));
+const IcpPage = lazy(() => import('./pages/tools/IcpPage').then((m) => ({ default: m.IcpPage })));
+const ApiDebugPage = lazy(() => import('./pages/tools/ApiDebugPage').then((m) => ({ default: m.ApiDebugPage })));
+const HarPage = lazy(() => import('./pages/tools/HarPage').then((m) => ({ default: m.HarPage })));
+const RegexPage = lazy(() => import('./pages/tools/RegexPage').then((m) => ({ default: m.RegexPage })));
+const WsDebugPage = lazy(() => import('./pages/tools/WsDebugPage').then((m) => ({ default: m.WsDebugPage })));
+const ReferencePage = lazy(() => import('./pages/tools/ReferencePage').then((m) => ({ default: m.ReferencePage })));
+const CodecPage = lazy(() => import('./pages/tools/CodecPage').then((m) => ({ default: m.CodecPage })));
+const SubnetPage = lazy(() => import('./pages/tools/SubnetPage').then((m) => ({ default: m.SubnetPage })));
+const ConverterPage = lazy(() => import('./pages/tools/ConverterPage').then((m) => ({ default: m.ConverterPage })));
+const BandwidthPage = lazy(() => import('./pages/tools/BandwidthPage').then((m) => ({ default: m.BandwidthPage })));
+const ConfigDiffPage = lazy(() => import('./pages/tools/ConfigDiffPage').then((m) => ({ default: m.ConfigDiffPage })));
+const ConfigLintPage = lazy(() => import('./pages/tools/ConfigLintPage').then((m) => ({ default: m.ConfigLintPage })));
+const VendorCliPage = lazy(() => import('./pages/tools/VendorCliPage').then((m) => ({ default: m.VendorCliPage })));
+const OpsCalcPage = lazy(() => import('./pages/tools/OpsCalcPage').then((m) => ({ default: m.OpsCalcPage })));
+const OpticalPage = lazy(() => import('./pages/tools/OpticalPage').then((m) => ({ default: m.OpticalPage })));
+const LanScanPage = lazy(() => import('./pages/tools/LanScanPage').then((m) => ({ default: m.LanScanPage })));
+const PortScanPage = lazy(() => import('./pages/tools/PortScanPage').then((m) => ({ default: m.PortScanPage })));
+const SysInfoPage = lazy(() => import('./pages/tools/SysInfoPage').then((m) => ({ default: m.SysInfoPage })));
+
+const RouterView: React.FC = () => {
+  const { route } = useApp();
+  const p = route.path;
+
+  if (p === '/probe') return <ProbePage />;
+  if (p === '/toolbox') return <ToolboxPage />;
+  if (p === '/settings') return <SettingsPage />;
+  if (p === '/desktop') return <DesktopPage />;
+  if (p.startsWith('/tools/')) {
+    const id = p.split('/')[2];
+    const renderTool = () => {
+      switch (id) {
+        case 'dns': return <DnsPage />;
+        case 'site-check': return <SiteCheckPage />;
+        case 'speedtest': return <SpeedtestPage />;
+        case 'ip-geo': return <IpGeoPage />;
+        case 'whois': return <WhoisPage />;
+        case 'icp': return <IcpPage />;
+        case 'api-debug': return <ApiDebugPage />;
+        case 'har': return <HarPage />;
+        case 'regex': return <RegexPage />;
+        case 'ws-debug': return <WsDebugPage />;
+        case 'reference': return <ReferencePage />;
+        case 'codec': return <CodecPage />;
+        case 'subnet': return <SubnetPage />;
+        case 'converter': return <ConverterPage />;
+        case 'bandwidth': return <BandwidthPage />;
+        case 'config-diff': return <ConfigDiffPage />;
+        case 'config-lint': return <ConfigLintPage />;
+        case 'vendor-cli': return <VendorCliPage />;
+        case 'ops-calc': return <OpsCalcPage />;
+        case 'optical': return <OpticalPage />;
+        case 'lan-scan': return <LanScanPage />;
+        case 'port-scan': return <PortScanPage />;
+        case 'sys-info': return <SysInfoPage />;
+        default: return <ToolboxPage />;
+      }
+    };
+    return (
+      <Suspense fallback={<div className="card"><div className="empty-state">加载工具模块中...</div></div>}>
+        {renderTool()}
+      </Suspense>
+    );
+  }
+  return <OverviewPage />;
+};
+
+export const App: React.FC = () => (
+  <AppProvider>
+    <Layout>
+      <RouterView />
+    </Layout>
+  </AppProvider>
+);

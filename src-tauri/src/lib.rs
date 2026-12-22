@@ -1,0 +1,56 @@
+pub mod net;
+pub mod updater;
+
+use serde::Serialize;
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeInfo {
+    pub app_version: String,
+    pub os: String,
+    pub arch: String,
+    pub is_native: bool,
+    pub updater_cache_dir: String,
+}
+
+#[tauri::command]
+fn get_runtime_info() -> RuntimeInfo {
+    RuntimeInfo {
+        app_version: env!("CARGO_PKG_VERSION").to_string(),
+        os: std::env::consts::OS.to_string(),
+        arch: std::env::consts::ARCH.to_string(),
+        is_native: true,
+        updater_cache_dir: updater::resolve_updates_dir()
+            .map(|p| p.display().to_string())
+            .unwrap_or_default(),
+    }
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    // Handle `--after-update <old_pid>` wait + stale `.old` binary & cache cleanup before UI boots.
+    let args: Vec<String> = std::env::args().collect();
+    updater::handle_startup_args(&args);
+    std::thread::spawn(|| {
+        let _ = updater::cleanup_stale_artifacts(None, env!("CARGO_PKG_VERSION"));
+    });
+
+    tauri::Builder::default()
+        .invoke_handler(tauri::generate_handler![
+            get_runtime_info,
+            net::ping::native_ping,
+            net::ping::native_tcping,
+            net::ping::native_traceroute,
+            net::scanner::native_port_scan,
+            net::scanner::native_lan_scan,
+            net::sysinfo::native_system_info,
+            net::http_proxy::native_http_request,
+            updater::updater_check,
+            updater::updater_download_and_verify,
+            updater::updater_apply_and_restart,
+            updater::updater_open_cache_dir,
+            updater::updater_cleanup_cache,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running NetPulse v3.0 Tauri application");
+}

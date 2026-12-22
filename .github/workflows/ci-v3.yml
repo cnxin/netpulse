@@ -1,0 +1,193 @@
+name: NetPulse v3 CI
+
+on:
+  push:
+    branches:
+      - v3
+  pull_request:
+    branches:
+      - v3
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: netpulse-v3-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test_web_and_rust:
+    name: Web & Rust Unit Tests (Linux)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Install Linux Tauri dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            libxdo-dev \
+            libssl-dev \
+            pkg-config \
+            patchelf
+
+      - name: Install npm dependencies & run frontend tests + build
+        run: |
+          npm ci
+          npm test
+          npm run build
+
+      - name: Run Rust tests & clippy
+        run: |
+          rustc --version
+          cargo --version
+          cargo test --manifest-path src-tauri/Cargo.toml -- --nocapture
+          cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets
+
+  build_windows:
+    name: Build Windows x64 (Single EXE + NSIS)
+    needs: test_web_and_rust
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Install npm dependencies & build frontend
+        run: |
+          npm ci
+          npm run build
+
+      - name: Run Rust unit tests on Windows
+        run: cargo test --manifest-path src-tauri/Cargo.toml -- --nocapture
+
+      - name: Build Tauri Windows release
+        run: npx tauri build --bundles nsis
+
+      - name: Package portable single-exe ZIP & SHA-256
+        shell: pwsh
+        run: |
+          $out = "dist-artifacts"
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          $exe = "src-tauri/target/release/netpulse.exe"
+          if (-not (Test-Path $exe)) { throw "Missing $exe" }
+          Copy-Item $exe "$out/netpulse.exe"
+          Compress-Archive -Path $exe -DestinationPath "$out/NetPulse-v3-windows-x64.zip" -Force
+          Get-ChildItem "src-tauri/target/release/bundle/nsis" -Filter "*.exe" -ErrorAction SilentlyContinue | ForEach-Object {
+            Copy-Item $_.FullName "$out/$($_.Name)"
+          }
+          $hashes = Get-ChildItem $out -File | Sort-Object Name | ForEach-Object {
+            $h = (Get-FileHash -Algorithm SHA256 $_.FullName).Hash.ToLowerInvariant()
+            "$h  $($_.Name)"
+          }
+          $hashes | Set-Content -Encoding utf8 "$out/SHA256SUMS.txt"
+          Get-ChildItem $out | Format-Table Name, Length
+          Get-Content "$out/SHA256SUMS.txt"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: netpulse-v3-windows-x64
+          path: dist-artifacts/
+          retention-days: 14
+
+  build_macos:
+    name: Build macOS Apple Silicon (.app)
+    needs: test_web_and_rust
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Install npm dependencies & build frontend
+        run: |
+          npm ci
+          npm run build
+
+      - name: Run Rust unit tests on macOS
+        run: cargo test --manifest-path src-tauri/Cargo.toml -- --nocapture
+
+      - name: Build Tauri macOS .app bundle
+        run: npx tauri build --bundles app
+
+      - name: Package macOS .app ZIP & SHA-256
+        run: |
+          mkdir -p dist-artifacts
+          ditto -c -k --sequesterRsrc --keepParent \
+            "src-tauri/target/release/bundle/macos/NetPulse.app" \
+            "dist-artifacts/NetPulse-v3-macos-arm64.zip"
+          (cd dist-artifacts && shasum -a 256 NetPulse-v3-macos-arm64.zip > SHA256SUMS.txt)
+          ls -lh dist-artifacts/
+          cat dist-artifacts/SHA256SUMS.txt
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: netpulse-v3-macos-arm64
+          path: dist-artifacts/
+          retention-days: 14
+
+  build_linux:
+    name: Build Linux x86_64 (.deb + binary)
+    needs: test_web_and_rust
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+          cache: npm
+
+      - name: Install Linux Tauri dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            libxdo-dev \
+            libssl-dev \
+            pkg-config \
+            patchelf
+
+      - name: Install npm dependencies & build frontend
+        run: |
+          npm ci
+          npm run build
+
+      - name: Build Tauri Linux .deb bundle
+        run: npx tauri build --bundles deb
+
+      - name: Package Linux binary tar.gz, .deb & SHA-256
+        run: |
+          mkdir -p dist-artifacts
+          tar -czf dist-artifacts/NetPulse-v3-linux-x64.tar.gz -C src-tauri/target/release netpulse
+          cp src-tauri/target/release/bundle/deb/*.deb dist-artifacts/
+          (cd dist-artifacts && sha256sum * > SHA256SUMS.txt)
+          ls -lh dist-artifacts/
+          cat dist-artifacts/SHA256SUMS.txt
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: netpulse-v3-linux-x64
+          path: dist-artifacts/
+          retention-days: 14

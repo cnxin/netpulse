@@ -9,6 +9,7 @@
 #include <winreg.h>
 
 #include "flutter_window.h"
+#include "win_updater.h"
 
 #include <flutter/standard_method_codec.h>
 
@@ -888,6 +889,7 @@ bool FlutterWindow::OnCreate() {
   RegisterIcmpChannel();
   RegisterWifiChannel();
   RegisterSerialChannel();
+  RegisterUpdaterChannel();
   SetChildContent(flutter_controller_->view()->GetNativeWindow());
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
@@ -1368,6 +1370,64 @@ void FlutterWindow::RegisterSerialChannel() {
       });
 }
 
+void FlutterWindow::RegisterUpdaterChannel() {
+  updater_channel_ =
+      std::make_unique<flutter::MethodChannel<flutter::EncodableValue>>(
+          flutter_controller_->engine()->messenger(),
+          "com.cnxin.netpulse/updater",
+          &flutter::StandardMethodCodec::GetInstance());
+
+  updater_channel_->SetMethodCallHandler(
+      [](const flutter::MethodCall<flutter::EncodableValue>& call,
+         std::unique_ptr<flutter::MethodResult<flutter::EncodableValue>>
+             result) {
+        if (call.method_name() != "launchWindowsUpdater") {
+          result->NotImplemented();
+          return;
+        }
+        flutter::EncodableMap out;
+        const auto* args =
+            std::get_if<flutter::EncodableMap>(call.arguments());
+        if (!args) {
+          out[flutter::EncodableValue("ok")] = flutter::EncodableValue(false);
+          out[flutter::EncodableValue("message")] =
+              flutter::EncodableValue("invalid arguments");
+          result->Success(flutter::EncodableValue(std::move(out)));
+          return;
+        }
+        auto get_str = [&](const char* k) -> std::string {
+          auto it = args->find(flutter::EncodableValue(k));
+          if (it != args->end()) {
+            if (const auto* s = std::get_if<std::string>(&it->second)) {
+              return *s;
+            }
+          }
+          return std::string();
+        };
+        const std::string exe_utf8 = get_str("stagedExePath");
+        const std::string job_utf8 = get_str("jobFilePath");
+        if (exe_utf8.empty() || job_utf8.empty()) {
+          out[flutter::EncodableValue("ok")] = flutter::EncodableValue(false);
+          out[flutter::EncodableValue("message")] =
+              flutter::EncodableValue("missing stagedExePath or jobFilePath");
+          result->Success(flutter::EncodableValue(std::move(out)));
+          return;
+        }
+        DWORD child_pid = 0;
+        std::string err;
+        const bool launched = LaunchNativeWindowsUpdater(
+            Utf8ToWide(exe_utf8), Utf8ToWide(job_utf8), &child_pid, &err);
+        out[flutter::EncodableValue("ok")] = flutter::EncodableValue(launched);
+        out[flutter::EncodableValue("pid")] =
+            flutter::EncodableValue(static_cast<int64_t>(child_pid));
+        if (!launched) {
+          out[flutter::EncodableValue("message")] =
+              flutter::EncodableValue(err);
+        }
+        result->Success(flutter::EncodableValue(std::move(out)));
+      });
+}
+
 void FlutterWindow::CloseSerialPort(int id) {
   std::shared_ptr<SerialPortEntry> entry;
   {
@@ -1421,6 +1481,7 @@ void FlutterWindow::OnDestroy() {
   icmp_channel_ = nullptr;
   wifi_channel_ = nullptr;
   serial_channel_ = nullptr;
+  updater_channel_ = nullptr;
   HWND hwnd = GetHandle();
   if (hwnd) {
     MSG msg;

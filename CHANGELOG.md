@@ -2,6 +2,21 @@
 
 本文件记录 **NetPulse** 每个正式版本的变更内容；GitHub Actions 在检测到 `pubspec.yaml` 版本号升级（对应 `vX.Y.Z` 标签尚未存在）时，会自动提取此处对应 `## vX.Y.Z` 小节作为 GitHub Release 更新说明，并永久保留该版本的各平台安装包与校验文件。
 
+## v2.11.3 — 2026-12-22
+
+### 重构 Windows 原生 C++ 自更新引擎（彻底告别 PowerShell）、纯 Dart 解压与全平台缓存自动清理
+- **彻底重构 Windows 自动更新：原生 Win32 C++ 更新引擎 + 纯 Dart ZIP 解压（零 PowerShell / 零脚本）**：
+  - 根因定位：此前通过 `powershell.exe -WindowStyle Hidden -ExecutionPolicy Bypass` 脱离运行更新脚本，易被 Windows Defender / 火绒 / 360 等安全软件按高危脚本特征拦截，且受 Dart `ProcessStartMode.detached` 脱离限制，导致脚本在主程序退出后无法执行。
+  - 修复方案（借鉴 `Koimsurai/Arke` 并针对 Flutter 多文件包优化）：
+    - 新增纯 Dart ZIP 解压器（支持 STORE / DEFLATE、严格 Zip-Slip 与 512 MB 防炸弹校验），解压过程**零 PowerShell、零浏览器 `Zone.Identifier` 标记**。
+    - 将 Windows 更新缓存目录迁至 `%LOCALAPPDATA%\NetPulse\updates`（避开 `%TEMP%` 高敏拦截区）。
+    - 在 `windows/runner/win_updater.cpp` 中实现纯 Win32 UTF-16 原生更新模式（`netpulse.exe --np-apply-update <job>`），通过原生 `CreateProcessW`（带 `CREATE_BREAKAWAY_FROM_JOB`）脱离拉起，全程原生 `OpenProcess`、`CreateFileW` 锁释放轮询与 `CopyFileW` 重试覆盖；主程序**先在 3 秒内握手确认原生更新器已启动才退出**，彻底杜绝静默消失。
+    - 应用内更新完成后文件不带浏览器 `Zone.Identifier`（Mark of the Web），后续版本通过应用内更新不会反复触发 Windows SmartScreen 蓝屏认证。
+- **全平台更新缓存与安装包自动清理策略**：
+  - **更新成功**：Windows 原生更新器立即删除 `.zip` 与 `backup`，新启动进程后台清理 `stage_*`；macOS 同步清空暂存与 `.zip`；Android / 桌面端每次冷启动运行 `UpdateService.cleanupStaleUpdateArtifacts()`，自动删除版本 `<= 当前版本` 的旧安装包（含升级后不再需要的 74 MB Android APK）。
+  - **更新失败**：若为校验/安全失败立即删除损坏包；若校验通过但安装失败，立即清理 38 MB 临时解压目录并**保留已校验安装包 7 天**供手动覆盖免重下，超期或升级成功后自动清理。
+- **端到端实机验证**：新增 `test/v2_11_3_native_windows_updater_test.dart` 与 GitHub Actions `windows-latest` 已编译 `netpulse.exe` 真实端到端测试（中文/中括号路径、成功自动清理与异常退出自动回滚）；全量 **263 / 263** 项测试通过、`flutter analyze` 零问题；Android 延续固定 RSA-4096 正式签名（`versionCode` `26 → 27`）。
+
 ## v2.11.2 — 2026-12-22
 
 ### 修复 Android 移动网络更新解析失败（`release-assets.githubusercontent.com`）、接入 Android 系统代理与 OEM 安装器兼容

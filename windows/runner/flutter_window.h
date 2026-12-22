@@ -47,6 +47,7 @@ class FlutterWindow : public Win32Window {
   void RegisterIcmpChannel();
   void RegisterWifiChannel();
   void RegisterSerialChannel();
+  void RegisterUpdaterChannel();
   void CloseSerialPort(int id);
   void CloseAllSerialPorts();
 
@@ -64,6 +65,8 @@ class FlutterWindow : public Win32Window {
 
   // Native Win32 overlapped serial port channel for Console / UART.
   std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> serial_channel_;
+  // Native Win32 self-updater launcher channel (zero PowerShell/script dependency).
+  std::unique_ptr<flutter::MethodChannel<flutter::EncodableValue>> updater_channel_;
   std::mutex serial_mutex_;
   int next_serial_id_ = 1;
   std::unordered_map<int, std::shared_ptr<SerialPortEntry>> serial_ports_;

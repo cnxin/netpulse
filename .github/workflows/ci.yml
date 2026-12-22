@@ -155,8 +155,96 @@ jobs:
           channel: stable
           cache: true
       - run: flutter pub get
-      - run: flutter test test/v2_11_1_windows_updater_test.dart
+      - run: flutter test test/v2_11_1_windows_updater_test.dart test/v2_11_3_native_windows_updater_test.dart
       - run: flutter build windows --release
+      - name: E2E verify compiled Windows native updater (Chinese/bracket path, swap, cleanup & rollback)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $builtExe = (Resolve-Path 'build/windows/x64/runner/Release/netpulse.exe').Path
+          $root = Join-Path ([System.IO.Path]::GetTempPath()) ("np_native_upd_e2e_" + [Guid]::NewGuid().ToString('N'))
+          $special = Join-Path $root '工具 测试 [v2.11.3]'
+          $target = Join-Path $special '目标 目录 [正式]'
+          $stage = Join-Path $special 'stage_success'
+          $payload = Join-Path $stage 'NetPulse'
+          $zip = Join-Path $special 'NetPulse-v2.11.3-windows-x64.zip'
+          $log = Join-Path $special 'last_update.log'
+
+          try {
+            # 1. Success E2E: real compiled netpulse.exe updates target on Chinese/bracket path, verifies new process stays alive, cleans zip & backup.
+            [System.IO.Directory]::CreateDirectory((Join-Path $target 'data')) | Out-Null
+            [System.IO.Directory]::CreateDirectory((Join-Path $payload 'data')) | Out-Null
+            [System.IO.File]::Copy("$env:SystemRoot\System32\where.exe", (Join-Path $target 'netpulse.exe'), $true)
+            [System.IO.File]::WriteAllText((Join-Path $target 'data\app.so'), 'OLD_APP_SO', (New-Object System.Text.UTF8Encoding($false)))
+            [System.IO.File]::WriteAllText((Join-Path $target 'data\stale_old.txt'), 'STALE', (New-Object System.Text.UTF8Encoding($false)))
+            [System.IO.File]::Copy("$env:SystemRoot\System32\notepad.exe", (Join-Path $payload 'netpulse.exe'), $true)
+            [System.IO.File]::WriteAllText((Join-Path $payload 'data\app.so'), 'NEW_APP_SO_2_11_3', (New-Object System.Text.UTF8Encoding($false)))
+            [System.IO.File]::WriteAllText($zip, 'FAKE_ZIP', (New-Object System.Text.UTF8Encoding($false)))
+
+            $job = Join-Path $stage 'update_job.txt'
+            $jobLines = @(
+              "pid=0"
+              "payload=$payload"
+              "target=$target"
+              "backup=$(Join-Path $stage 'backup')"
+              "stage_root=$stage"
+              "zip_file=$zip"
+              "log_file=$log"
+              "target_version=2.11.3"
+            ) -join "`r`n"
+            [System.IO.File]::WriteAllText($job, $jobLines, (New-Object System.Text.UTF8Encoding($false)))
+
+            $p = Start-Process -FilePath $builtExe -ArgumentList @('--np-apply-update', "`"$job`"") -Wait -PassThru
+            $logText = [System.IO.File]::ReadAllText($log, [System.Text.Encoding]::UTF8)
+            Write-Host "=== SUCCESS LOG ===`n$logText"
+            if ($p.ExitCode -ne 0) { throw "Native updater failed with exit code $($p.ExitCode)" }
+            if (-not $logText.Contains('Native Win32 updater started.')) { throw 'Missing startup handshake in log' }
+            if (-not $logText.Contains('STATUS=SUCCESS NewPID=')) { throw 'Missing STATUS=SUCCESS in log' }
+            if ([System.IO.File]::ReadAllText((Join-Path $target 'data\app.so')).Trim() -ne 'NEW_APP_SO_2_11_3') { throw 'Target app.so not updated' }
+            if ([System.IO.File]::Exists((Join-Path $target 'data\stale_old.txt'))) { throw 'Stale data file was not cleaned' }
+            if ([System.IO.File]::Exists($zip)) { throw 'Verified zip was not auto-deleted on success' }
+            if ([System.IO.Directory]::Exists((Join-Path $stage 'backup'))) { throw 'Backup dir was not deleted on success' }
+
+            $m = [Regex]::Match($logText, 'NewPID=(\d+)')
+            if ($m.Success) {
+              Stop-Process -Id ([int]$m.Groups[1].Value) -Force -ErrorAction SilentlyContinue
+              Start-Sleep -Milliseconds 400
+            }
+
+            # 2. Rollback E2E: new binary exits immediately -> must restore old app.so and keep zip.
+            $stage2 = Join-Path $special 'stage_rollback'
+            $payload2 = Join-Path $stage2 'NetPulse'
+            $zip2 = Join-Path $special 'NetPulse-v2.11.4-windows-x64.zip'
+            [System.IO.Directory]::CreateDirectory((Join-Path $payload2 'data')) | Out-Null
+            [System.IO.File]::Copy("$env:SystemRoot\System32\where.exe", (Join-Path $payload2 'netpulse.exe'), $true)
+            [System.IO.File]::WriteAllText((Join-Path $payload2 'data\app.so'), 'BROKEN_APP_SO', (New-Object System.Text.UTF8Encoding($false)))
+            [System.IO.File]::WriteAllText($zip2, 'KEEP_ON_FAILURE', (New-Object System.Text.UTF8Encoding($false)))
+
+            $job2 = Join-Path $stage2 'update_job.txt'
+            $job2Lines = @(
+              "pid=0"
+              "payload=$payload2"
+              "target=$target"
+              "backup=$(Join-Path $stage2 'backup')"
+              "stage_root=$stage2"
+              "zip_file=$zip2"
+              "log_file=$log"
+              "target_version=2.11.4"
+            ) -join "`r`n"
+            [System.IO.File]::WriteAllText($job2, $job2Lines, (New-Object System.Text.UTF8Encoding($false)))
+
+            $p2 = Start-Process -FilePath $builtExe -ArgumentList @('--np-apply-update', "`"$job2`"") -Wait -PassThru
+            $logText2 = [System.IO.File]::ReadAllText($log, [System.Text.Encoding]::UTF8)
+            Write-Host "=== ROLLBACK LOG ===`n$logText2"
+            if ($p2.ExitCode -ne 1) { throw "Expected rollback exit code 1, got $($p2.ExitCode)" }
+            if (-not $logText2.Contains('STATUS=FAILED:')) { throw 'Missing STATUS=FAILED in rollback log' }
+            if ([System.IO.File]::ReadAllText((Join-Path $target 'data\app.so')).Trim() -ne 'NEW_APP_SO_2_11_3') { throw 'Rollback did not restore previous app.so' }
+            if (-not [System.IO.File]::Exists($zip2)) { throw 'Verified zip should be preserved on rollback' }
+            Get-Process -Name 'netpulse' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+          } finally {
+            Start-Sleep -Milliseconds 300
+            Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
+          }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: netpulse-windows

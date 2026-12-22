@@ -167,10 +167,11 @@ class UpdateService {
     '.github/workflows/publish-run.yml',
   };
   static const String releasesPageUrl = 'https://github.com/cnxin/netpulse/releases/latest';
-  static const MethodChannel _androidChannel = MethodChannel('com.cnxin.netpulse/updater');
+  static const MethodChannel _updaterChannel = MethodChannel('com.cnxin.netpulse/updater');
   static const int _maxChecksumsBytes = 128 * 1024;
   static const int _maxAttestationBytes = 512 * 1024;
   static const int _maxAssetBytes = 250 * 1024 * 1024; // 250 MB safety cap
+  static const int _maxExtractedBytes = 512 * 1024 * 1024; // 512 MB zip-bomb cap
   static const int defaultParallelThreads = 6;
   static const int defaultMinParallelBytes = 2 * 1024 * 1024; // 2 MB threshold for Range parallelism
   static const int _minChunkBytes = 512 * 1024; // avoid tiny chunks on medium files
@@ -960,10 +961,12 @@ class UpdateService {
   }
 
   /// Resolves the platform-safe staging directory for downloaded updates.
+  /// On Windows, uses `%LOCALAPPDATA%\NetPulse\updates` (matching modern Windows updaters
+  /// like VS Code / Arke to avoid AV false positives when executing binaries from `%TEMP%`).
   static Future<Directory> resolveUpdateCacheDir() async {
     if (PlatformInfo.isAndroid) {
       try {
-        final nativeDir = await _androidChannel.invokeMethod<String>('getUpdateCacheDir');
+        final nativeDir = await _updaterChannel.invokeMethod<String>('getUpdateCacheDir');
         if (nativeDir != null && nativeDir.trim().isNotEmpty) {
           final d = Directory(nativeDir.trim());
           await d.create(recursive: true);
@@ -971,9 +974,103 @@ class UpdateService {
         }
       } catch (_) {}
     }
+    if (PlatformInfo.isWindows) {
+      final localAppData = (Platform.environment['LOCALAPPDATA'] ?? '').trim();
+      if (localAppData.isNotEmpty) {
+        final clean = localAppData.replaceAll(RegExp(r'[\\/]+$'), '');
+        final d = Directory('$clean\\NetPulse\\updates');
+        try {
+          await d.create(recursive: true);
+          return d;
+        } catch (_) {}
+      }
+    }
     final d = Directory('${Directory.systemTemp.path}${Platform.pathSeparator}netpulse_updates');
     await d.create(recursive: true);
     return d;
+  }
+
+  /// Extracts version from a standard NetPulse release asset filename (e.g. `NetPulse-v2.11.3-android.apk`).
+  @visibleForTesting
+  static String? extractAssetVersion(String fileName) {
+    final m = RegExp(
+      r'^NetPulse-v([0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z._-]+)?)-(?:android\.apk|windows-x64\.zip|macos-arm64\.zip|ios-unsigned\.ipa)$',
+      caseSensitive: false,
+    ).firstMatch(fileName.trim());
+    return m?.group(1);
+  }
+
+  /// Automatically cleans up stale update staging folders, abandoned `.part*` chunks,
+  /// already-installed version packages (`<= currentVersion`, e.g. Android APKs after upgrade),
+  /// and expired installers older than 7 days.
+  ///
+  /// Preserves a recently downloaded newer-version package (< 7 days old) after a failed
+  /// install so the user can retry or manually apply it without re-downloading.
+  static Future<int> cleanupStaleUpdateArtifacts({
+    Directory? cacheDirOverride,
+    String? currentVersionOverride,
+    DateTime? nowOverride,
+  }) async {
+    if (kIsWeb) return 0;
+    if (cacheDirOverride == null && Platform.environment.containsKey('FLUTTER_TEST')) {
+      return 0;
+    }
+    final curVer = currentVersionOverride ?? kAppVersion;
+    final now = nowOverride ?? DateTime.now();
+    var removed = 0;
+
+    Future<void> sweepDir(Directory dir, {required bool removeAllLegacy}) async {
+      if (!await dir.exists()) return;
+      await for (final entity in dir.list(followLinks: false)) {
+        try {
+          final name = entity.uri.pathSegments.where((s) => s.isNotEmpty).lastOrNull ?? '';
+          if (name.isEmpty) continue;
+          final stat = await entity.stat();
+          final age = now.difference(stat.modified);
+
+          if (entity is Directory && name.startsWith('stage_')) {
+            if (removeAllLegacy || age > const Duration(minutes: 10)) {
+              await entity.delete(recursive: true);
+              removed++;
+            }
+            continue;
+          }
+
+          if (entity is File) {
+            if (name.contains('.part')) {
+              if (removeAllLegacy || age > const Duration(minutes: 10)) {
+                await entity.delete();
+                removed++;
+              }
+              continue;
+            }
+            final assetVer = extractAssetVersion(name);
+            if (assetVer != null) {
+              final alreadyInstalledOrOlder = compareSemVer(assetVer, curVer) <= 0;
+              final expired = age > const Duration(days: 7);
+              if (alreadyInstalledOrOlder || expired) {
+                await entity.delete();
+                removed++;
+              }
+            }
+          }
+        } catch (_) {}
+      }
+    }
+
+    try {
+      final primary = cacheDirOverride ?? await resolveUpdateCacheDir();
+      await sweepDir(primary, removeAllLegacy: false);
+
+      // Also clean up legacy Windows `%TEMP%\netpulse_updates` directory from <= v2.11.2.
+      if (cacheDirOverride == null && PlatformInfo.isWindows) {
+        final legacy = Directory('${Directory.systemTemp.path}\\netpulse_updates');
+        if (legacy.path.toLowerCase() != primary.path.toLowerCase() && await legacy.exists()) {
+          await sweepDir(legacy, removeAllLegacy: true);
+        }
+      }
+    } catch (_) {}
+    return removed;
   }
 
   /// Downloads [release]'s platform asset and verifies its SHA-256 against `SHA256SUMS.txt`.
@@ -1247,6 +1344,124 @@ class UpdateService {
     return null;
   }
 
+  /// Extracts a verified ZIP archive directly in pure Dart (`dart:io` raw DEFLATE + STORE)
+  /// with zero external shell/PowerShell invocation, strict Zip-Slip validation, and a
+  /// decompression size cap ([_maxExtractedBytes]). Returns `null` on success or an error message.
+  @visibleForTesting
+  static Future<String?> extractZipArchiveToDir(File zipFile, Directory destDir) async {
+    try {
+      final bytes = await zipFile.readAsBytes();
+      return await extractZipBytesToDir(bytes, destDir);
+    } catch (e) {
+      return '读取或解压更新包失败：$e';
+    }
+  }
+
+  /// Pure-Dart ZIP extractor operating on raw [bytes]. Supports STORE (0) and DEFLATE (8).
+  @visibleForTesting
+  static Future<String?> extractZipBytesToDir(Uint8List bytes, Directory destDir) async {
+    final safetyErr = validateZipBytesSafety(bytes);
+    if (safetyErr != null) return safetyErr;
+
+    final minStart = (bytes.length - 65557).clamp(0, bytes.length - 22);
+    var eocdOffset = -1;
+    for (var i = bytes.length - 22; i >= minStart; i--) {
+      if (bytes[i] == 0x50 &&
+          bytes[i + 1] == 0x4B &&
+          bytes[i + 2] == 0x05 &&
+          bytes[i + 3] == 0x06) {
+        eocdOffset = i;
+        break;
+      }
+    }
+    if (eocdOffset < 0) return '无效的 ZIP 压缩包（未找到中央目录）';
+
+    final bd = ByteData.sublistView(bytes);
+    final totalEntries = bd.getUint16(eocdOffset + 10, Endian.little);
+    final cdOffset = bd.getUint32(eocdOffset + 16, Endian.little);
+    if (totalEntries == 0xFFFF || cdOffset == 0xFFFFFFFF) {
+      return '暂不支持 ZIP64 格式更新包';
+    }
+
+    await destDir.create(recursive: true);
+    final basePath = destDir.path.replaceAll(RegExp(r'[\\/]+$'), '');
+    final rawDeflate = ZLibDecoder(raw: true);
+    var totalExtracted = 0;
+
+    var cursor = cdOffset;
+    for (var i = 0; i < totalEntries; i++) {
+      if (cursor + 46 > bytes.length) return '压缩包中央目录截断';
+      final method = bd.getUint16(cursor + 10, Endian.little);
+      final compSize = bd.getUint32(cursor + 20, Endian.little);
+      final uncompSize = bd.getUint32(cursor + 24, Endian.little);
+      final nameLen = bd.getUint16(cursor + 28, Endian.little);
+      final extraLen = bd.getUint16(cursor + 30, Endian.little);
+      final commentLen = bd.getUint16(cursor + 32, Endian.little);
+      final localHeaderOffset = bd.getUint32(cursor + 42, Endian.little);
+
+      if (compSize == 0xFFFFFFFF || uncompSize == 0xFFFFFFFF || localHeaderOffset == 0xFFFFFFFF) {
+        return '暂不支持 ZIP64 条目';
+      }
+
+      final nameStart = cursor + 46;
+      final nameEnd = nameStart + nameLen;
+      final entryName = utf8.decode(bytes.sublist(nameStart, nameEnd), allowMalformed: false);
+      cursor = nameEnd + extraLen + commentLen;
+
+      final isDir = entryName.endsWith('/') || entryName.endsWith('\\');
+      final parts = entryName.split(RegExp(r'[/\\]')).where((s) => s.isNotEmpty).toList();
+      if (parts.isEmpty) continue;
+      if (parts.any((s) => s == '.' || s == '..')) {
+        return '检测到不安全的压缩包路径条目：$entryName';
+      }
+      final outPath = '$basePath${Platform.pathSeparator}${parts.join(Platform.pathSeparator)}';
+
+      if (isDir) {
+        await Directory(outPath).create(recursive: true);
+        continue;
+      }
+
+      if (localHeaderOffset + 30 > bytes.length) return '压缩包本地文件头越界：$entryName';
+      if (bytes[localHeaderOffset] != 0x50 ||
+          bytes[localHeaderOffset + 1] != 0x4B ||
+          bytes[localHeaderOffset + 2] != 0x03 ||
+          bytes[localHeaderOffset + 3] != 0x04) {
+        return '压缩包本地文件头签名异常：$entryName';
+      }
+      final localNameLen = bd.getUint16(localHeaderOffset + 26, Endian.little);
+      final localExtraLen = bd.getUint16(localHeaderOffset + 28, Endian.little);
+      final dataStart = localHeaderOffset + 30 + localNameLen + localExtraLen;
+      final dataEnd = dataStart + compSize;
+      if (dataEnd > bytes.length) return '压缩包文件数据越界：$entryName';
+
+      if (totalExtracted + uncompSize > _maxExtractedBytes) {
+        return '解压总体积超过安全上限（512 MB），已中止';
+      }
+
+      final compressedSlice = Uint8List.sublistView(bytes, dataStart, dataEnd);
+      late final List<int> plainBytes;
+      if (uncompSize == 0 && compSize == 0) {
+        plainBytes = const <int>[];
+      } else if (method == 0) {
+        plainBytes = compressedSlice;
+      } else if (method == 8) {
+        plainBytes = rawDeflate.convert(compressedSlice);
+      } else {
+        return '不支持的 ZIP 压缩算法（method=$method）：$entryName';
+      }
+
+      if (plainBytes.length != uncompSize) {
+        return '解压文件长度校验不一致：$entryName（期望 $uncompSize，实际 ${plainBytes.length}）';
+      }
+      totalExtracted += plainBytes.length;
+
+      final outFile = File(outPath);
+      await outFile.parent.create(recursive: true);
+      await outFile.writeAsBytes(plainBytes, flush: false);
+    }
+    return null;
+  }
+
   /// Pure-Dart verifier for GitHub's `/repos/cnxin/netpulse/attestations/sha256:<digest>`
   /// Sigstore bundle response (SLSA Provenance v1).
   static UpdateAttestationResult verifyAttestationPayload(
@@ -1506,7 +1721,7 @@ class UpdateService {
 
     if (PlatformInfo.isAndroid) {
       try {
-        final raw = await _androidChannel.invokeMapMethod<String, dynamic>(
+        final raw = await _updaterChannel.invokeMapMethod<String, dynamic>(
           'installApk',
           {'path': pkg.filePath},
         );
@@ -2084,6 +2299,29 @@ Remove-Item -LiteralPath \$zipFile -Force -ErrorAction SilentlyContinue
 ''';
   }
 
+  /// Formats the UTF-8 key=value job file consumed by Windows native C++ updater (`--np-apply-update`).
+  @visibleForTesting
+  static String buildWindowsUpdateJobFile({
+    required int curPid,
+    required String payloadDirPath,
+    required String targetDirPath,
+    required String stageRootPath,
+    required String zipFilePath,
+    required String logFilePath,
+    required String targetVersion,
+  }) {
+    final cleanStage = stageRootPath.replaceAll(RegExp(r'[\\/]+$'), '');
+    final backupPath = '$cleanStage\\backup';
+    return 'pid=$curPid\r\n'
+        'payload=$payloadDirPath\r\n'
+        'target=$targetDirPath\r\n'
+        'backup=$backupPath\r\n'
+        'stage_root=$stageRootPath\r\n'
+        'zip_file=$zipFilePath\r\n'
+        'log_file=$logFilePath\r\n'
+        'target_version=${targetVersion.trim()}\r\n';
+  }
+
   static Future<UpdateInstallResult> _installWindowsZip(VerifiedUpdatePackage pkg) async {
     final cacheDir = await resolveUpdateCacheDir();
     final stageDir = Directory(
@@ -2091,33 +2329,24 @@ Remove-Item -LiteralPath \$zipFile -Force -ErrorAction SilentlyContinue
     );
     await stageDir.create(recursive: true);
 
-    final psExe = resolveWindowsPowerShellExecutable();
-    final expandCmd = buildWindowsExtractCommand(
-      zipFilePath: pkg.filePath,
-      stageDirPath: stageDir.path,
-    );
-    final expand = await Process.run(
-      psExe,
-      [
-        '-NoProfile',
-        '-NonInteractive',
-        '-ExecutionPolicy',
-        'Bypass',
-        '-EncodedCommand',
-        encodePowerShellEncodedCommand(expandCmd),
-      ],
-      stdoutEncoding: systemEncoding,
-      stderrEncoding: systemEncoding,
-    );
-    if (expand.exitCode != 0) {
-      return UpdateInstallResult(status: 'error', message: '解压 Windows 更新包失败：${expand.stderr}');
+    // 1. Extract verified ZIP in pure Dart (zero PowerShell, zero Zone.Identifier MotW).
+    final extractErr = await extractZipArchiveToDir(File(pkg.filePath), stageDir);
+    if (extractErr != null) {
+      try {
+        await stageDir.delete(recursive: true);
+      } catch (_) {}
+      return UpdateInstallResult(status: 'error', message: '解压 Windows 更新包失败：$extractErr');
     }
 
     var payloadDir = Directory('${stageDir.path}\\NetPulse');
     if (!await File('${payloadDir.path}\\netpulse.exe').exists()) {
       payloadDir = stageDir;
     }
-    if (!await File('${payloadDir.path}\\netpulse.exe').exists()) {
+    final stagedExe = File('${payloadDir.path}\\netpulse.exe');
+    if (!await stagedExe.exists()) {
+      try {
+        await stageDir.delete(recursive: true);
+      } catch (_) {}
       return const UpdateInstallResult(status: 'error', message: '更新包中未找到 netpulse.exe');
     }
 
@@ -2131,9 +2360,10 @@ Remove-Item -LiteralPath \$zipFile -Force -ErrorAction SilentlyContinue
       );
     }
 
+    // 2. Write UTF-8 job file & pre-launch sentinel log.
     final logFile = File('${cacheDir.path}\\last_update.log');
-    final scriptFile = File('${stageDir.path}\\apply_update.ps1');
-    final script = buildWindowsUpdateScript(
+    final jobFile = File('${stageDir.path}\\update_job.txt');
+    final jobText = buildWindowsUpdateJobFile(
       curPid: pid,
       payloadDirPath: payloadDir.path,
       targetDirPath: currentDir.path,
@@ -2142,9 +2372,8 @@ Remove-Item -LiteralPath \$zipFile -Force -ErrorAction SilentlyContinue
       logFilePath: logFile.path,
       targetVersion: pkg.version,
     );
-    await scriptFile.writeAsBytes(encodeWindowsPs1Bytes(script), flush: true);
+    await jobFile.writeAsString(jobText, encoding: utf8, flush: true);
 
-    // Record pre-launch sentinel so we can detect if AV/policy blocks PowerShell before script line 1.
     try {
       await logFile.writeAsString(
         '[${DateTime.now().toIso8601String()}] STATUS=LAUNCHED TARGET_VERSION=${pkg.version} PID=$pid\r\n',
@@ -2153,32 +2382,84 @@ Remove-Item -LiteralPath \$zipFile -Force -ErrorAction SilentlyContinue
       );
     } catch (_) {}
 
-    final launchCmd = buildWindowsScriptLaunchCommand(scriptFile.path);
+    // 3. Launch staged native Win32 C++ updater (`netpulse.exe --np-apply-update <job>`) via
+    //    native MethodChannel `CreateProcessW` (zero PowerShell/cmd/script interpreters!).
+    String? launchError;
     try {
-      await Process.start(
-        psExe,
-        [
-          '-NoProfile',
-          '-NonInteractive',
-          '-ExecutionPolicy',
-          'Bypass',
-          '-WindowStyle',
-          'Hidden',
-          '-EncodedCommand',
-          encodePowerShellEncodedCommand(launchCmd),
-        ],
-        mode: ProcessStartMode.detached,
+      final res = await _updaterChannel.invokeMapMethod<String, dynamic>(
+        'launchWindowsUpdater',
+        {
+          'stagedExePath': stagedExe.path,
+          'jobFilePath': jobFile.path,
+        },
       );
+      if (res == null || res['ok'] != true) {
+        launchError = res?['message']?.toString() ?? '原生更新通道未返回成功状态';
+      }
     } catch (e) {
+      // Fallback: spawn the staged native binary directly if channel is unavailable.
+      try {
+        await Process.start(
+          stagedExe.path,
+          ['--np-apply-update', jobFile.path],
+          workingDirectory: payloadDir.path,
+          mode: ProcessStartMode.detached,
+        );
+      } catch (e2) {
+        launchError = '$e / $e2';
+      }
+    }
+
+    if (launchError != null) {
+      try {
+        await stageDir.delete(recursive: true);
+      } catch (_) {}
       return UpdateInstallResult(
         status: 'error',
-        message: '启动 Windows 更新进程失败（$e），可点击「仅打开更新包目录」手动覆盖。',
+        message: '无法启动 Windows 原生更新器（$launchError）。已保留校验通过的安装包，可点击「仅打开更新包目录」手动覆盖。',
       );
     }
-    Timer(const Duration(milliseconds: 450), () => exit(0));
+
+    // 4. Handshake: confirm native C++ updater actually started and is waiting for our PID
+    //    BEFORE calling exit(0), so the app never silently vanishes if blocked by AV.
+    var updaterStarted = false;
+    for (var i = 0; i < 30; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      try {
+        if (await logFile.exists()) {
+          final content = await logFile.readAsString(encoding: const Utf8Codec(allowMalformed: true));
+          if (content.contains('Native Win32 updater started.')) {
+            updaterStarted = true;
+            break;
+          }
+          if (content.contains('STATUS=FAILED:')) {
+            break;
+          }
+        }
+      } catch (_) {}
+    }
+
+    if (!updaterStarted) {
+      try {
+        await logFile.writeAsString(
+          '[${DateTime.now().toIso8601String()}] STATUS=FAILED: 原生更新进程未能启动（可能被安全软件拦截），已保留安装包未退出\r\n',
+          encoding: utf8,
+          flush: true,
+        );
+      } catch (_) {}
+      try {
+        await stageDir.delete(recursive: true);
+      } catch (_) {}
+      return const UpdateInstallResult(
+        status: 'error',
+        message: '原生更新进程未能启动（可能被安全软件拦截）。已保留下载好的更新包，可点击「仅打开更新包目录」关闭程序后手动覆盖。',
+      );
+    }
+
+    Timer(const Duration(milliseconds: 200), () => exit(0));
     return const UpdateInstallResult(
       status: 'restarting',
-      message: '已复验 SHA-256，正在备份并更新文件、验证新版启动（失败自动回滚）…',
+      message: '已复验 SHA-256，原生更新器已就绪，正在替换文件并重启（失败自动回滚）…',
     );
   }
 }

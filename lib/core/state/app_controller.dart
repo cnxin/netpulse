@@ -664,6 +664,7 @@ class AppController extends ChangeNotifier {
 
     _hydrateSecretsFromVault();
     unawaited(CredentialVault.instance.loadAutoLockSetting());
+    unawaited(UpdateService.cleanupStaleUpdateArtifacts());
     await monitor.load();
     if (_activeVaultOwner != null && !identical(_activeVaultOwner, this)) {
       _activeVaultOwner!._detachVaultListener();

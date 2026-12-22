@@ -34,7 +34,14 @@ void main() {
       final mac = AddressConverter.convertMac('a483.e74b.19c2')!;
       expect(mac.colonUpper, 'A4:83:E7:4B:19:C2');
       expect(mac.hyphenUpper, 'A4-83-E7-4B-19-C2');
+      expect(mac.huaweiLower, 'a483-e74b-19c2');
+      expect(mac.ciscoLower, 'a483.e74b.19c2');
       expect(mac.vendor, 'Apple');
+      final hwMac = AddressConverter.convertMac('0835-712e-4913')!;
+      expect(hwMac.colonUpper, '08:35:71:2E:49:13');
+      expect(hwMac.huaweiLower, '0835-712e-4913');
+      expect(hwMac.ciscoLower, '0835.712e.4913');
+      expect(AddressConverter.classifyIntent('0835-712e-4913'), InputIntent.mac);
       expect(lookupOuiVendor('F2:11:22:33:44:55'), contains('随机'));
     });
 

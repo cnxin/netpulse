@@ -15,6 +15,8 @@
 - **全平台更新缓存与安装包自动清理策略**：
   - **更新成功**：Windows 原生更新器立即删除 `.zip` 与 `backup`，新启动进程后台清理 `stage_*`；macOS 同步清空暂存与 `.zip`；Android / 桌面端每次冷启动运行 `UpdateService.cleanupStaleUpdateArtifacts()`，自动删除版本 `<= 当前版本` 的旧安装包（含升级后不再需要的 74 MB Android APK）。
   - **更新失败**：若为校验/安全失败立即删除损坏包；若校验通过但安装失败，立即清理 38 MB 临时解压目录并**保留已校验安装包 7 天**供手动覆盖免重下，超期或升级成功后自动清理。
+- **IP / MAC 换算新增华为 / 华三 4-4-4 短横线格式（同步至 Web 端）**：
+  - 支持直接输出并一键复制 `0835-712e-4913`（`xxxx-xxxx-xxxx` 华为 VRP / 华三 Comware 常用短横线格式），命令面板与输入框同样无缝解析。
 - **端到端实机验证**：新增 `test/v2_11_3_native_windows_updater_test.dart` 与 GitHub Actions `windows-latest` 已编译 `netpulse.exe` 真实端到端测试（中文/中括号路径、成功自动清理与异常退出自动回滚）；全量 **263 / 263** 项测试通过、`flutter analyze` 零问题；Android 延续固定 RSA-4096 正式签名（`versionCode` `26 → 27`）。
 
 ## v2.11.2 — 2026-12-22

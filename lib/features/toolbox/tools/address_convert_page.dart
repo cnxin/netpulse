@@ -102,13 +102,13 @@ class _AddressConvertPageState extends State<AddressConvertPage> {
                 children: [
                   Text('MAC 地址换算与离线 OUI 查询', style: TextStyle(fontSize: 15, fontWeight: FontWeight.w700, color: t.ink)),
                   const SizedBox(height: 4),
-                  Text('自动兼容冒号、连字符、思科/华为点分或 12 位纯十六进制', style: TextStyle(fontSize: 12, color: t.muted)),
+                  Text('自动兼容冒号、连字符、华为/华三 4-4-4 短横线、思科点分或 12 位纯十六进制', style: TextStyle(fontSize: 12, color: t.muted)),
                   const SizedBox(height: 10),
                   TextField(
                     controller: _macCtrl,
                     style: monoText(context, size: 13),
                     onChanged: (_) => setState(() {}),
-                    decoration: const InputDecoration(hintText: 'A4:83:E7:4B:19:C2 / a483.e74b.19c2'),
+                    decoration: const InputDecoration(hintText: 'A4:83:E7:4B:19:C2 / 0835-712e-4913 / a483.e74b.19c2'),
                   ),
                   const SizedBox(height: 10),
                   if (macRes == null)
@@ -117,7 +117,8 @@ class _AddressConvertPageState extends State<AddressConvertPage> {
                     NpKeyValueRow(label: '冒号大写 (Linux / macOS)', value: macRes.colonUpper, copyValue: macRes.colonUpper),
                     NpKeyValueRow(label: '冒号小写', value: macRes.colonLower, copyValue: macRes.colonLower),
                     NpKeyValueRow(label: '连字符大写 (Windows)', value: macRes.hyphenUpper, copyValue: macRes.hyphenUpper),
-                    NpKeyValueRow(label: '思科 / 华为 (点分)', value: macRes.ciscoLower, copyValue: macRes.ciscoLower),
+                    NpKeyValueRow(label: '华为 / 华三 (4-4-4 短横线)', value: macRes.huaweiLower, copyValue: macRes.huaweiLower),
+                    NpKeyValueRow(label: '思科 / 锐捷 (点分)', value: macRes.ciscoLower, copyValue: macRes.ciscoLower),
                     NpKeyValueRow(label: '无分隔符', value: macRes.bareUpper, copyValue: macRes.bareUpper),
                     NpKeyValueRow(
                       label: '属性标志',

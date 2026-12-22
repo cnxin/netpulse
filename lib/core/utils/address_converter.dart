@@ -35,6 +35,7 @@ class MacConversionResult {
     required this.colonUpper,
     required this.colonLower,
     required this.hyphenUpper,
+    required this.huaweiLower,
     required this.ciscoLower,
     required this.bareUpper,
     required this.isLocalAdmin,
@@ -45,6 +46,7 @@ class MacConversionResult {
   final String colonUpper;
   final String colonLower;
   final String hyphenUpper;
+  final String huaweiLower;
   final String ciscoLower;
   final String bareUpper;
   final bool isLocalAdmin;
@@ -146,6 +148,7 @@ class AddressConverter {
       colonUpper: colonUpper,
       colonLower: pairsLo.join(':'),
       hyphenUpper: pairsUp.join('-'),
+      huaweiLower: '${lo.substring(0, 4)}-${lo.substring(4, 8)}-${lo.substring(8, 12)}',
       ciscoLower: '${lo.substring(0, 4)}.${lo.substring(4, 8)}.${lo.substring(8, 12)}',
       bareUpper: up,
       isLocalAdmin: (firstByte & 0x02) != 0,

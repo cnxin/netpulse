@@ -17,10 +17,10 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  test_web_and_rust:
-    name: Web & Rust Unit Tests (Linux)
-    runs-on: ubuntu-latest
-    timeout-minutes: 25
+  test_frontend:
+    name: Frontend Tests & Typecheck
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -29,34 +29,15 @@ jobs:
           node-version: "22"
           cache: npm
 
-      - name: Install Linux Tauri dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends \
-            libwebkit2gtk-4.1-dev \
-            libayatana-appindicator3-dev \
-            librsvg2-dev \
-            libxdo-dev \
-            libssl-dev \
-            pkg-config \
-            patchelf
-
-      - name: Install npm dependencies & run frontend tests + build
+      - name: Install npm dependencies, test & build
         run: |
           npm ci
           npm test
           npm run build
 
-      - name: Run Rust tests & clippy
-        run: |
-          rustc --version
-          cargo --version
-          cargo test --manifest-path src-tauri/Cargo.toml -- --nocapture
-          cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets
-
   build_windows:
-    name: Build Windows x64 (Single EXE + NSIS)
-    needs: test_web_and_rust
+    name: Windows x64 (Test + Single EXE + NSIS)
+    needs: test_frontend
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -72,8 +53,11 @@ jobs:
           npm ci
           npm run build
 
-      - name: Run Rust unit tests on Windows
-        run: cargo test --manifest-path src-tauri/Cargo.toml -- --nocapture
+      - name: Run Rust unit tests & clippy on Windows
+        run: |
+          rustc --version
+          cargo test --manifest-path src-tauri/Cargo.toml -- --nocapture
+          cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets
 
       - name: Build Tauri Windows release
         run: npx tauri build --bundles nsis
@@ -105,8 +89,8 @@ jobs:
           retention-days: 14
 
   build_macos:
-    name: Build macOS Apple Silicon (.app)
-    needs: test_web_and_rust
+    name: macOS Apple Silicon (Test + .app)
+    needs: test_frontend
     runs-on: macos-latest
     timeout-minutes: 30
     steps:
@@ -122,8 +106,11 @@ jobs:
           npm ci
           npm run build
 
-      - name: Run Rust unit tests on macOS
-        run: cargo test --manifest-path src-tauri/Cargo.toml -- --nocapture
+      - name: Run Rust unit tests & clippy on macOS
+        run: |
+          rustc --version
+          cargo test --manifest-path src-tauri/Cargo.toml -- --nocapture
+          cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets
 
       - name: Build Tauri macOS .app bundle
         run: npx tauri build --bundles app
@@ -145,9 +132,9 @@ jobs:
           retention-days: 14
 
   build_linux:
-    name: Build Linux x86_64 (.deb + binary)
-    needs: test_web_and_rust
-    runs-on: ubuntu-latest
+    name: Linux x86_64 (Test + .deb + binary)
+    needs: test_frontend
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -158,9 +145,13 @@ jobs:
           cache: npm
 
       - name: Install Linux Tauri dependencies
+        env:
+          DEBIAN_FRONTEND: noninteractive
         run: |
-          sudo apt-get update
+          sudo apt-get update -o Acquire::Retries=3 -o Acquire::http::Timeout=30
           sudo apt-get install -y --no-install-recommends \
+            -o Acquire::Retries=3 -o Acquire::http::Timeout=30 \
+            -o Dpkg::Options::="--force-confdef" -o Dpkg::Options::="--force-confold" \
             libwebkit2gtk-4.1-dev \
             libayatana-appindicator3-dev \
             librsvg2-dev \
@@ -173,6 +164,12 @@ jobs:
         run: |
           npm ci
           npm run build
+
+      - name: Run Rust unit tests & clippy on Linux
+        run: |
+          rustc --version
+          cargo test --manifest-path src-tauri/Cargo.toml -- --nocapture
+          cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets
 
       - name: Build Tauri Linux .deb bundle
         run: npx tauri build --bundles deb

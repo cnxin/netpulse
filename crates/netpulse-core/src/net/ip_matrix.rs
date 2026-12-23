@@ -283,7 +283,7 @@ where
                 online_c.fetch_add(1, Ordering::Relaxed);
             }
             let done_now = completed_c.fetch_add(1, Ordering::Relaxed) as usize + 1;
-            if done_now == total || done_now % 8 == 0 {
+            if done_now == total || done_now.is_multiple_of(8) {
                 event_cb(IpMatrixEvent::Progress {
                     completed: done_now,
                     total,

@@ -11,7 +11,8 @@ use netpulse_core::clock::{
 };
 use netpulse_core::net::{
     bench, capture, discovery, file_server, http_timing, icp, ip_matrix, ping, proxy_check,
-    routes_ports, scanner, snmp, socket_debug, sysinfo, syslog, tls_cert, twamp, wol_pmtud,
+    routes_ports, scanner, snmp, socket_debug, sysinfo, syslog, terminal as net_term, tls_cert,
+    twamp, wifi, wol_pmtud,
 };
 use netpulse_core::offline;
 use netpulse_core::updater;
@@ -2174,6 +2175,358 @@ pub async fn cmd_capture_conns(p: Printer) -> i32 {
             EXIT_NET_ERR
         }
     }
+}
+
+pub async fn cmd_wifi(p: Printer) -> i32 {
+    p.header("Wi-Fi 无线链路与信道拥挤度分析");
+    match wifi::native_wifi_scan().await {
+        Ok(res) => {
+            if p.mode == OutputMode::Json || p.mode == OutputMode::Jsonl {
+                p.print_json(&res);
+                return EXIT_OK;
+            }
+            let c = &res.current;
+            let mut kv_rows: Vec<(&str, String)> = Vec::new();
+            if c.connected {
+                kv_rows.push((
+                    "当前连接",
+                    format!(
+                        "{} | 接口 {} | {} | 信道 {} ({}) | RSSI {} dBm | 速率 {} Mbps",
+                        c.ssid.as_deref().unwrap_or("<redacted>"),
+                        c.interface.as_deref().unwrap_or("-"),
+                        c.phy_mode.as_deref().unwrap_or("-"),
+                        c.channel.map(|v| v.to_string()).unwrap_or_else(|| "-".into()),
+                        c.band.as_deref().unwrap_or("-"),
+                        c.rssi_dbm.map(|v| v.to_string()).unwrap_or_else(|| "-".into()),
+                        c.tx_rate_mbps.map(|v| format!("{v:.0}")).unwrap_or_else(|| "-".into()),
+                    ),
+                ));
+            } else {
+                kv_rows.push(("当前连接", "未连接 Wi-Fi 或无无线网卡".to_string()));
+            }
+            if !res.recommended_2g.is_empty() {
+                let r2: Vec<String> = res.recommended_2g.iter().map(|v| format!("CH {v}")).collect();
+                kv_rows.push(("2.4 GHz 推荐信道", r2.join(", ")));
+            }
+            if !res.recommended_5g.is_empty() {
+                let r5: Vec<String> = res.recommended_5g.iter().map(|v| format!("CH {v}")).collect();
+                kv_rows.push(("5 GHz 推荐信道", r5.join(", ")));
+            }
+            if let Some(note) = &res.note {
+                kv_rows.push(("提示", note.clone()));
+            }
+            p.print_kv(&kv_rows);
+            if !res.networks.is_empty() {
+                let rows: Vec<Vec<String>> = res
+                    .networks
+                    .iter()
+                    .map(|n| {
+                        vec![
+                            if n.is_current {
+                                format!("* {}", n.ssid)
+                            } else {
+                                n.ssid.clone()
+                            },
+                            n.band.clone(),
+                            n.width_mhz
+                                .map(|w| format!("CH {} ({w}MHz)", n.channel))
+                                .unwrap_or_else(|| format!("CH {}", n.channel)),
+                            format!("{} dBm ({}%)", n.rssi_dbm, n.signal_pct),
+                            n.security.clone(),
+                            n.bssid.clone().unwrap_or_else(|| "-".into()),
+                        ]
+                    })
+                    .collect();
+                p.print_table(&["SSID", "频段", "信道", "信号强度", "加密", "BSSID"], &rows);
+            }
+            EXIT_OK
+        }
+        Err(e) => {
+            eprintln!("错误：{e}");
+            EXIT_NET_ERR
+        }
+    }
+}
+
+fn prompt_secret(prompt: &str) -> Result<String, String> {
+    eprint!("{prompt}");
+    let _ = io::stderr().flush();
+    terminal::enable_raw_mode().map_err(|e| format!("无法切换终端静默输入模式：{e}"))?;
+    let mut buf = String::new();
+    let res = loop {
+        match event::read() {
+            Ok(Event::Key(k)) => match k.code {
+                KeyCode::Enter => {
+                    eprintln!();
+                    break Ok(buf);
+                }
+                KeyCode::Char('c') if k.modifiers.contains(KeyModifiers::CONTROL) => {
+                    eprintln!();
+                    break Err("已取消输入".to_string());
+                }
+                KeyCode::Backspace => {
+                    buf.pop();
+                }
+                KeyCode::Char(c) => {
+                    buf.push(c);
+                }
+                _ => {}
+            },
+            Ok(_) => {}
+            Err(e) => break Err(format!("读取输入失败：{e}")),
+        }
+    };
+    let _ = terminal::disable_raw_mode();
+    res
+}
+
+fn key_event_to_bytes(k: crossterm::event::KeyEvent) -> Option<String> {
+    if k.modifiers.contains(KeyModifiers::CONTROL) {
+        if let KeyCode::Char(c) = k.code {
+            let low = c.to_ascii_lowercase() as u8;
+            if low.is_ascii_lowercase() {
+                return Some(((low - b'a' + 1) as char).to_string());
+            }
+        }
+    }
+    match k.code {
+        KeyCode::Enter => Some("\r".to_string()),
+        KeyCode::Backspace => Some("\x7f".to_string()),
+        KeyCode::Tab => Some("\t".to_string()),
+        KeyCode::Esc => Some("\x1b".to_string()),
+        KeyCode::Up => Some("\x1b[A".to_string()),
+        KeyCode::Down => Some("\x1b[B".to_string()),
+        KeyCode::Right => Some("\x1b[C".to_string()),
+        KeyCode::Left => Some("\x1b[D".to_string()),
+        KeyCode::Home => Some("\x1b[H".to_string()),
+        KeyCode::End => Some("\x1b[F".to_string()),
+        KeyCode::Delete => Some("\x1b[3~".to_string()),
+        KeyCode::Char(c) => Some(c.to_string()),
+        _ => None,
+    }
+}
+
+async fn run_interactive_term(mut req: net_term::TermOpenRequest) -> i32 {
+    let (cols, rows) = terminal::size().unwrap_or((100, 30));
+    req.cols = Some(cols);
+    req.rows = Some(rows);
+
+    let closed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let closed_reason = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    let c_flag = std::sync::Arc::clone(&closed);
+    let c_reason = std::sync::Arc::clone(&closed_reason);
+
+    let info = match net_term::native_term_open(req, move |ev| match ev {
+        net_term::TermStreamEvent::Data { text, .. } => {
+            let mut out = io::stdout().lock();
+            let _ = out.write_all(text.as_bytes());
+            let _ = out.flush();
+        }
+        net_term::TermStreamEvent::Closed { reason, .. } => {
+            if let Ok(mut g) = c_reason.lock() {
+                *g = reason;
+            }
+            c_flag.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    })
+    .await
+    {
+        Ok(i) => i,
+        Err(e) => {
+            eprintln!("连接失败：{e}");
+            return EXIT_NET_ERR;
+        }
+    };
+
+    eprintln!(
+        "已连接 {}（按 Ctrl+] 可随时强制断开）{}",
+        info.title,
+        info.host_fingerprint
+            .as_deref()
+            .map(|fp| format!(" · 指纹 {fp}"))
+            .unwrap_or_default()
+    );
+
+    if let Err(e) = terminal::enable_raw_mode() {
+        eprintln!("无法进入终端 Raw 模式：{e}");
+        let _ = net_term::native_term_close(info.session_id);
+        return EXIT_NET_ERR;
+    }
+
+    while !closed.load(std::sync::atomic::Ordering::Relaxed) {
+        match event::poll(Duration::from_millis(30)) {
+            Ok(true) => match event::read() {
+                Ok(Event::Key(k)) => {
+                    if k.modifiers.contains(KeyModifiers::CONTROL)
+                        && matches!(k.code, KeyCode::Char(']'))
+                    {
+                        let _ = net_term::native_term_close(info.session_id.clone());
+                        break;
+                    }
+                    if let Some(s) = key_event_to_bytes(k) {
+                        if net_term::native_term_write(info.session_id.clone(), s).is_err() {
+                            break;
+                        }
+                    }
+                }
+                Ok(Event::Resize(c, r)) => {
+                    let _ = net_term::native_term_resize(info.session_id.clone(), c, r);
+                }
+                Ok(_) => {}
+                Err(_) => break,
+            },
+            Ok(false) => {}
+            Err(_) => break,
+        }
+    }
+
+    let _ = terminal::disable_raw_mode();
+    let _ = net_term::native_term_close(info.session_id);
+    if let Ok(r) = closed_reason.lock() {
+        if !r.is_empty() {
+            eprintln!("\n[{r}]");
+        } else {
+            eprintln!("\n[连接已断开]");
+        }
+    }
+    EXIT_OK
+}
+
+pub async fn cmd_ssh(
+    _p: Printer,
+    target: String,
+    port: u16,
+    user_opt: Option<String>,
+    identity: Option<String>,
+    timeout_ms: u64,
+) -> i32 {
+    let (username, host) = if let Some((u, h)) = target.split_once('@') {
+        (u.trim().to_string(), h.trim().to_string())
+    } else {
+        let u = user_opt.unwrap_or_else(|| {
+            std::env::var("USER")
+                .or_else(|_| std::env::var("USERNAME"))
+                .unwrap_or_else(|_| "root".to_string())
+        });
+        (u, target.trim().to_string())
+    };
+    if host.is_empty() || username.is_empty() {
+        eprintln!("错误：请指定有效的 SSH 目标（如 netpulse ssh admin@192.168.1.1）");
+        return EXIT_BAD_ARGS;
+    }
+
+    let (private_key_pem, key_passphrase, password) = if let Some(path) = identity {
+        match std::fs::read_to_string(&path) {
+            Ok(pem) => {
+                let needs_pass = pem.contains("ENCRYPTED")
+                    || pem.contains("Encryption: aes")
+                    || pem.contains("bcrypt");
+                let pass = if needs_pass {
+                    match prompt_secret("私钥保护口令: ") {
+                        Ok(s) if !s.is_empty() => Some(s),
+                        Ok(_) => None,
+                        Err(e) => {
+                            eprintln!("{e}");
+                            return EXIT_BAD_ARGS;
+                        }
+                    }
+                } else {
+                    None
+                };
+                (Some(pem), pass, None)
+            }
+            Err(e) => {
+                eprintln!("读取私钥文件 {path} 失败：{e}");
+                return EXIT_BAD_ARGS;
+            }
+        }
+    } else {
+        match prompt_secret(&format!("{username}@{host} 密码: ")) {
+            Ok(pw) => (None, None, Some(pw)),
+            Err(e) => {
+                eprintln!("{e}");
+                return EXIT_BAD_ARGS;
+            }
+        }
+    };
+
+    run_interactive_term(net_term::TermOpenRequest {
+        protocol: "ssh".to_string(),
+        host: Some(host),
+        port: Some(port),
+        username: Some(username),
+        password,
+        private_key_pem,
+        key_passphrase,
+        serial_port: None,
+        baud_rate: None,
+        shell: None,
+        cols: None,
+        rows: None,
+        timeout_ms: Some(timeout_ms),
+    })
+    .await
+}
+
+pub async fn cmd_telnet(host: String, port: u16, timeout_ms: u64) -> i32 {
+    run_interactive_term(net_term::TermOpenRequest {
+        protocol: "telnet".to_string(),
+        host: Some(host),
+        port: Some(port),
+        username: None,
+        password: None,
+        private_key_pem: None,
+        key_passphrase: None,
+        serial_port: None,
+        baud_rate: None,
+        shell: None,
+        cols: None,
+        rows: None,
+        timeout_ms: Some(timeout_ms),
+    })
+    .await
+}
+
+pub async fn cmd_serial(p: Printer, device: Option<String>, baud: u32, list_only: bool) -> i32 {
+    if list_only || device.is_none() {
+        p.header("本机串口设备列表");
+        match net_term::native_term_list_serial_ports() {
+            Ok(ports) => {
+                if p.mode == OutputMode::Json || p.mode == OutputMode::Jsonl {
+                    p.print_json(&ports);
+                } else if ports.is_empty() {
+                    println!("未检测到可用串口设备（请插入 USB-to-Serial 线缆后重试）");
+                } else {
+                    let rows: Vec<Vec<String>> = ports
+                        .iter()
+                        .map(|sp| vec![sp.name.clone(), sp.port_type.clone(), sp.description.clone()])
+                        .collect();
+                    p.print_table(&["设备名", "类型", "描述"], &rows);
+                }
+                return EXIT_OK;
+            }
+            Err(e) => {
+                eprintln!("错误：{e}");
+                return EXIT_NET_ERR;
+            }
+        }
+    }
+    run_interactive_term(net_term::TermOpenRequest {
+        protocol: "serial".to_string(),
+        host: None,
+        port: None,
+        username: None,
+        password: None,
+        private_key_pem: None,
+        key_passphrase: None,
+        serial_port: device,
+        baud_rate: Some(baud),
+        shell: None,
+        cols: None,
+        rows: None,
+        timeout_ms: None,
+    })
+    .await
 }
 
 #[cfg(test)]

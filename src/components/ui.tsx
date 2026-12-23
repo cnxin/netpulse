@@ -39,9 +39,11 @@ import {
   ShieldAlert,
   ShieldCheck,
   Sparkles,
+  Terminal,
   Timer,
   TriangleAlert,
   Waypoints,
+  Wifi,
   XCircle,
 } from 'lucide-react';
 import type { Tone } from '../data/tools';
@@ -91,6 +93,8 @@ export const ToolGlyph: React.FC<{ id: string; size?: number }> = ({ id, size = 
     case 'bench': return <Gauge {...p} />;
     case 'capture': return <FileSearch {...p} />;
     case 'assets': return <Server {...p} />;
+    case 'wifi-info': return <Wifi {...p} />;
+    case 'terminal': return <Terminal {...p} />;
     default: return <Globe {...p} />;
   }
 };
@@ -197,12 +201,18 @@ export const CopyButton: React.FC<{ text: string; label?: string; toastMsg?: str
   );
 };
 
-export const StatBox: React.FC<{ label: string; value: React.ReactNode; tone?: Tone }> = ({ label, value, tone }) => (
+export const StatBox: React.FC<{
+  label: string;
+  value: React.ReactNode;
+  sub?: React.ReactNode;
+  tone?: Tone;
+}> = ({ label, value, sub, tone }) => (
   <div className="stat-box">
     <div className="stat-label">{label}</div>
     <div className="stat-value" style={tone ? { color: `var(--${tone})` } : undefined}>
       {value}
     </div>
+    {sub && <div className="stat-sub">{sub}</div>}
   </div>
 );
 

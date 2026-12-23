@@ -431,6 +431,51 @@ enum Commands {
         #[arg(long)]
         har_out: Option<String>,
     },
+
+    /// Wi-Fi 当前无线链路与 2.4G / 5G 周边 AP 信道拥挤度分析
+    Wifi,
+
+    /// 纯 Rust SSH 交互式终端（支持老旧交换机算法与 OpenSSH / PuTTY PPK 私钥）
+    Ssh {
+        /// 目标（user@host 或 host）
+        target: String,
+        /// SSH 端口（默认 22）
+        #[arg(short, long, default_value_t = 22)]
+        port: u16,
+        /// 用户名（若 target 未含 user@ 则使用此项）
+        #[arg(short = 'l', long)]
+        user: Option<String>,
+        /// 私钥文件路径（支持 PEM / OpenSSH / PuTTY .ppk）
+        #[arg(short = 'i', long)]
+        identity: Option<String>,
+        /// 连接超时（毫秒）
+        #[arg(short, long, default_value_t = 12000)]
+        timeout: u64,
+    },
+
+    /// RFC 854 Telnet 交互式终端（交换机 / OLT / 带外 Console）
+    Telnet {
+        /// 设备 IP 或主机名
+        host: String,
+        /// Telnet 端口（默认 23）
+        #[arg(default_value_t = 23)]
+        port: u16,
+        /// 连接超时（毫秒）
+        #[arg(short, long, default_value_t = 10000)]
+        timeout: u64,
+    },
+
+    /// 串口 Console 交互终端（省略设备名或传入 --list 枚举本机串口）
+    Serial {
+        /// 串口设备路径（如 COM3 或 /dev/cu.usbserial-*）
+        device: Option<String>,
+        /// 波特率（交换机 Console 默认 9600）
+        #[arg(short, long, default_value_t = 9600)]
+        baud: u32,
+        /// 仅列出本机可用串口设备
+        #[arg(short, long)]
+        list: bool,
+    },
 }
 
 #[derive(Subcommand)]
@@ -851,6 +896,22 @@ async fn main() {
             Some(CaptureAction::Conns) => commands::cmd_capture_conns(printer).await,
             None => commands::cmd_capture_proxy(printer, port, lan, har_out).await,
         },
+        Some(Commands::Wifi) => commands::cmd_wifi(printer).await,
+        Some(Commands::Ssh {
+            target,
+            port,
+            user,
+            identity,
+            timeout,
+        }) => commands::cmd_ssh(printer, target, port, user, identity, timeout).await,
+        Some(Commands::Telnet {
+            host,
+            port,
+            timeout,
+        }) => commands::cmd_telnet(host, port, timeout).await,
+        Some(Commands::Serial { device, baud, list }) => {
+            commands::cmd_serial(printer, device, baud, list).await
+        }
     };
 
     std::process::exit(code);

@@ -1,7 +1,7 @@
 {
   "name": "netpulse",
   "private": true,
-  "version": "3.0.0-alpha.8",
+  "version": "3.0.0-alpha.9",
   "type": "module",
   "description": "NetPulse v3.0 — 跨平台现代网络诊断与网工运维工具箱（Tauri v2 + Rust + 统一 React/TS 界面）",
   "scripts": {
@@ -15,6 +15,8 @@
   },
   "dependencies": {
     "@tauri-apps/api": "^2.5.0",
+    "@xterm/addon-fit": "^0.11.0",
+    "@xterm/xterm": "^6.0.0",
     "lucide-react": "^0.469.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1"

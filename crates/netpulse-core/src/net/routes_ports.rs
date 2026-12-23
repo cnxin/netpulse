@@ -4,7 +4,7 @@ use std::time::Duration;
 use serde::Serialize;
 use tokio::process::Command;
 
-use super::configure_hidden_command;
+use super::{configure_hidden_command, decode_os_bytes};
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -44,7 +44,7 @@ async fn run_cmd(program: &str, args: &[&str]) -> Option<String> {
         .await
         .ok()?
         .ok()?;
-    Some(String::from_utf8_lossy(&out.stdout).to_string())
+    Some(decode_os_bytes(&out.stdout))
 }
 
 /// Parses `netstat -rn -f inet` (macOS) routing table output.
@@ -86,10 +86,19 @@ pub fn parse_windows_routes(raw: &str) -> Vec<RouteRow> {
             && cols[0].parse::<std::net::Ipv4Addr>().is_ok()
             && cols[1].parse::<std::net::Ipv4Addr>().is_ok()
         {
+            let raw_gw = cols[2];
+            let gateway = if raw_gw == "在链路上"
+                || raw_gw.eq_ignore_ascii_case("On-link")
+                || raw_gw.contains('\u{FFFD}')
+            {
+                "在链路上 (直连)".to_string()
+            } else {
+                raw_gw.to_string()
+            };
             rows.push(RouteRow {
                 destination: cols[0].to_string(),
                 netmask: cols[1].to_string(),
-                gateway: cols[2].to_string(),
+                gateway,
                 interface: cols[3].to_string(),
                 flags_or_metric: cols[4].to_string(),
             });
@@ -358,10 +367,20 @@ mod tests {
         assert_eq!(mr.len(), 2);
         assert_eq!(mr[0].gateway, "192.168.1.1");
 
-        let win_r = "          0.0.0.0          0.0.0.0      192.168.1.1     192.168.1.22     25\n";
+        let win_r = "          0.0.0.0          0.0.0.0      192.168.1.1     192.168.1.22     25\n        127.0.0.0        255.0.0.0            On-link         127.0.0.1    331\n";
         let wr = parse_windows_routes(win_r);
-        assert_eq!(wr.len(), 1);
+        assert_eq!(wr.len(), 2);
         assert_eq!(wr[0].gateway, "192.168.1.1");
+        assert_eq!(wr[1].gateway, "在链路上 (直连)");
+
+        let mut gbk_route = Vec::new();
+        gbk_route.extend_from_slice(b"        172.31.44.0    255.255.252.0        ");
+        gbk_route.extend_from_slice(b"\xd4\xda\xc1\xb4\xc2\xb7\xc9\xcf");
+        gbk_route.extend_from_slice(b"     172.31.44.209    301\r\n");
+        let decoded_gbk = decode_os_bytes(&gbk_route);
+        let wr_cn = parse_windows_routes(&decoded_gbk);
+        assert_eq!(wr_cn.len(), 1);
+        assert_eq!(wr_cn[0].gateway, "在链路上 (直连)");
 
         let tl = "\"netpulse.exe\",\"4120\",\"Console\",\"1\",\"28,000 K\"\n";
         let pmap = parse_windows_tasklist(tl);

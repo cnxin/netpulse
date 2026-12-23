@@ -222,6 +222,107 @@ export interface ActiveConnectionRow {
   process: string;
 }
 
+export interface WifiCurrentLink {
+  interface: string | null;
+  macAddress: string | null;
+  countryCode: string | null;
+  ssid: string | null;
+  bssid: string | null;
+  phyMode: string | null;
+  security: string | null;
+  channel: number | null;
+  band: string | null;
+  widthMhz: number | null;
+  rssiDbm: number | null;
+  noiseDbm: number | null;
+  snrDb: number | null;
+  signalPct: number | null;
+  txRateMbps: number | null;
+  mcsIndex: number | null;
+  connected: boolean;
+}
+
+export interface WifiNetworkEntry {
+  ssid: string;
+  bssid: string | null;
+  vendor: string | null;
+  channel: number;
+  band: string;
+  widthMhz: number | null;
+  rssiDbm: number;
+  noiseDbm: number | null;
+  signalPct: number;
+  security: string;
+  phyMode: string;
+  isCurrent: boolean;
+}
+
+export interface ChannelCongestionRow {
+  channel: number;
+  band: string;
+  apCount: number;
+  overlapCount: number;
+  interferenceScore: number;
+  rating: string;
+  recommended: boolean;
+}
+
+export interface WifiAnalysisResult {
+  os: string;
+  supported: boolean;
+  current: WifiCurrentLink;
+  networks: WifiNetworkEntry[];
+  channels2g: ChannelCongestionRow[];
+  channels5g: ChannelCongestionRow[];
+  recommended2g: number[];
+  recommended5g: number[];
+  elapsedMs: number;
+  note: string | null;
+}
+
+export interface SerialPortRow {
+  name: string;
+  portType: string;
+  description: string;
+}
+
+export interface TermOpenRequest {
+  protocol: 'ssh' | 'telnet' | 'serial' | 'local';
+  host?: string;
+  port?: number;
+  username?: string;
+  password?: string;
+  privateKeyPem?: string;
+  keyPassphrase?: string;
+  serialPort?: string;
+  baudRate?: number;
+  shell?: string;
+  cols?: number;
+  rows?: number;
+  timeoutMs?: number;
+}
+
+export interface TermSessionInfo {
+  sessionId: string;
+  protocol: string;
+  title: string;
+  sftpSupported: boolean;
+  hostFingerprint: string | null;
+}
+
+export type TermStreamEvent =
+  | { event: 'data'; data: { sessionId: string; text: string } }
+  | { event: 'closed'; data: { sessionId: string; reason: string } };
+
+export interface SftpFileEntry {
+  name: string;
+  path: string;
+  isDir: boolean;
+  size: number;
+  modifiedMs: number | null;
+  permissions: string;
+}
+
 export interface NativePingResult {
   ok: boolean;
   status: 'ok' | 'timeout' | 'unreachable' | 'error';
@@ -864,4 +965,26 @@ export const nativeBridge = {
   capturePoll: (sinceId?: number) => invoke<CapturePollResult>('native_capture_poll', { sinceId }),
   captureExportHar: () => invoke<string>('native_capture_export_har'),
   activeConnections: () => invoke<ActiveConnectionRow[]>('native_active_connections'),
+  wifiScan: () => invoke<WifiAnalysisResult>('native_wifi_scan'),
+  termListSerialPorts: () => invoke<SerialPortRow[]>('native_term_list_serial_ports'),
+  termOpen: (req: TermOpenRequest, onEvent: (ev: TermStreamEvent) => void) => {
+    const channel = new Channel<TermStreamEvent>();
+    channel.onmessage = onEvent;
+    return invoke<TermSessionInfo>('native_term_open', { req, onEvent: channel });
+  },
+  termWrite: (sessionId: string, data: string) =>
+    invoke<void>('native_term_write', { sessionId, data }),
+  termResize: (sessionId: string, cols: number, rows: number) =>
+    invoke<void>('native_term_resize', { sessionId, cols, rows }),
+  termClose: (sessionId: string) => invoke<void>('native_term_close', { sessionId }),
+  termSftpList: (sessionId: string, path?: string) =>
+    invoke<SftpFileEntry[]>('native_term_sftp_list', { sessionId, path }),
+  termSftpReadText: (sessionId: string, path: string) =>
+    invoke<string>('native_term_sftp_read_text', { sessionId, path }),
+  termSftpWriteText: (sessionId: string, path: string, content: string) =>
+    invoke<number>('native_term_sftp_write_text', { sessionId, path, content }),
+  termSftpMkdir: (sessionId: string, path: string) =>
+    invoke<void>('native_term_sftp_mkdir', { sessionId, path }),
+  termSftpRemove: (sessionId: string, path: string, isDir: boolean) =>
+    invoke<void>('native_term_sftp_remove', { sessionId, path, isDir }),
 };

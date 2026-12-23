@@ -17,8 +17,10 @@ use netpulse_core::net::{
     socket_debug::{self, SocketExchangeRequest, SocketExchangeResult},
     sysinfo::{self, SystemNetInfo},
     syslog::{self, SyslogPollResult, SyslogStatus},
+    terminal::{self, SerialPortRow, SftpFileEntry, TermOpenRequest, TermSessionInfo, TermStreamEvent},
     tls_cert::{self, TlsInspectResult},
     twamp::{self, TwampProbeSummary, TwampReflectorStatus, TwampStreamEvent},
+    wifi::{self, WifiAnalysisResult},
     wol_pmtud::{self, PmtudResult, WolResult},
 };
 use netpulse_core::updater::{self, ApplyResult, UpdateAsset, UpdateCheckInfo, VerifiedDownload};
@@ -158,6 +160,78 @@ fn native_capture_export_har() -> Result<String, String> {
 #[tauri::command]
 async fn native_active_connections() -> Result<Vec<ActiveConnectionRow>, String> {
     capture::native_active_connections().await
+}
+
+#[tauri::command]
+async fn native_wifi_scan() -> Result<WifiAnalysisResult, String> {
+    wifi::native_wifi_scan().await
+}
+
+#[tauri::command]
+fn native_term_list_serial_ports() -> Result<Vec<SerialPortRow>, String> {
+    terminal::native_term_list_serial_ports()
+}
+
+#[tauri::command]
+async fn native_term_open(
+    req: TermOpenRequest,
+    on_event: Channel<TermStreamEvent>,
+) -> Result<TermSessionInfo, String> {
+    terminal::native_term_open(req, move |ev| {
+        let _ = on_event.send(ev);
+    })
+    .await
+}
+
+#[tauri::command]
+fn native_term_write(session_id: String, data: String) -> Result<(), String> {
+    terminal::native_term_write(session_id, data)
+}
+
+#[tauri::command]
+fn native_term_resize(session_id: String, cols: u16, rows: u16) -> Result<(), String> {
+    terminal::native_term_resize(session_id, cols, rows)
+}
+
+#[tauri::command]
+fn native_term_close(session_id: String) -> Result<(), String> {
+    terminal::native_term_close(session_id)
+}
+
+#[tauri::command]
+async fn native_term_sftp_list(
+    session_id: String,
+    path: Option<String>,
+) -> Result<Vec<SftpFileEntry>, String> {
+    terminal::native_term_sftp_list(session_id, path).await
+}
+
+#[tauri::command]
+async fn native_term_sftp_read_text(session_id: String, path: String) -> Result<String, String> {
+    terminal::native_term_sftp_read_text(session_id, path).await
+}
+
+#[tauri::command]
+async fn native_term_sftp_write_text(
+    session_id: String,
+    path: String,
+    content: String,
+) -> Result<usize, String> {
+    terminal::native_term_sftp_write_text(session_id, path, content).await
+}
+
+#[tauri::command]
+async fn native_term_sftp_mkdir(session_id: String, path: String) -> Result<(), String> {
+    terminal::native_term_sftp_mkdir(session_id, path).await
+}
+
+#[tauri::command]
+async fn native_term_sftp_remove(
+    session_id: String,
+    path: String,
+    is_dir: bool,
+) -> Result<(), String> {
+    terminal::native_term_sftp_remove(session_id, path, is_dir).await
 }
 
 #[tauri::command]
@@ -519,6 +593,17 @@ pub fn run() {
             native_capture_poll,
             native_capture_export_har,
             native_active_connections,
+            native_wifi_scan,
+            native_term_list_serial_ports,
+            native_term_open,
+            native_term_write,
+            native_term_resize,
+            native_term_close,
+            native_term_sftp_list,
+            native_term_sftp_read_text,
+            native_term_sftp_write_text,
+            native_term_sftp_mkdir,
+            native_term_sftp_remove,
             native_ping,
             native_tcping,
             native_traceroute,

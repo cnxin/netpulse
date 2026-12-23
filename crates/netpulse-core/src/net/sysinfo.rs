@@ -5,7 +5,7 @@ use std::time::Duration;
 use serde::Serialize;
 use tokio::process::Command;
 
-use super::configure_hidden_command;
+use super::{configure_hidden_command, decode_os_bytes};
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -88,7 +88,7 @@ async fn run_quick_cmd(program: &str, args: &[&str]) -> Option<String> {
         .await
         .ok()?
         .ok()?;
-    Some(String::from_utf8_lossy(&out.stdout).to_string())
+    Some(decode_os_bytes(&out.stdout))
 }
 
 fn normalize_mac_str(raw: &str) -> Option<String> {

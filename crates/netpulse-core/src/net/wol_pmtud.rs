@@ -5,7 +5,7 @@ use serde::Serialize;
 use tokio::net::UdpSocket;
 use tokio::process::Command;
 
-use super::{configure_hidden_command, validate_host};
+use super::{configure_hidden_command, decode_os_bytes, validate_host};
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -147,8 +147,8 @@ async fn probe_df_payload(host: &str, payload: u16, timeout_ms: u64) -> (bool, O
         Ok(Err(e)) => return (false, None, format!("执行系统 ping 失败：{e}")),
         Err(_) => return (false, None, "探测超时".to_string()),
     };
-    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
-    let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+    let stdout = decode_os_bytes(&out.stdout);
+    let stderr = decode_os_bytes(&out.stderr);
     let combined = format!("{stdout}\n{stderr}").to_ascii_lowercase();
     let rtt = (started.elapsed().as_secs_f64() * 1000.0 * 100.0).round() / 100.0;
 

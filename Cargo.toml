@@ -7,11 +7,11 @@ members = [
 exclude = ["src-tauri"]
 
 [workspace.package]
-version = "3.0.0-alpha.8"
+version = "3.0.0-alpha.9"
 authors = ["cnxin"]
 license = "MIT"
 edition = "2021"
-rust-version = "1.77"
+rust-version = "1.89"
 
 [profile.release]
 panic = "abort"

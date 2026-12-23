@@ -7,7 +7,7 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::net::{lookup_host, TcpStream};
 use tokio::process::Command;
 
-use super::{configure_hidden_command, validate_host};
+use super::{configure_hidden_command, decode_os_bytes, validate_host};
 
 static TRACE_SESSION_SEQ: AtomicU64 = AtomicU64::new(0);
 static TRACE_CANCEL_FLAG: AtomicBool = AtomicBool::new(false);
@@ -189,8 +189,8 @@ pub async fn native_ping(host: String, timeout_ms: Option<u64>) -> Result<PingRe
         .map_err(|_| "ICMP Ping 执行超时".to_string())?
         .map_err(|e| format!("无法调用系统 ping：{e}"))?;
 
-    let stdout = String::from_utf8_lossy(&output.stdout).to_string();
-    let stderr = String::from_utf8_lossy(&output.stderr).to_string();
+    let stdout = decode_os_bytes(&output.stdout);
+    let stderr = decode_os_bytes(&output.stderr);
     let ok_exit = output.status.success();
     let (ip, rtt_ms, ttl) = parse_ping_output(&stdout, ok_exit);
 
@@ -727,7 +727,7 @@ where
                 match res {
                     Ok(0) => break,
                     Ok(_) => {
-                        let line = String::from_utf8_lossy(&buf);
+                        let line = decode_os_bytes(&buf);
                         if let Some(hop) = parse_traceroute_line(&line, target_ip.as_deref()) {
                             let hop_num = hop.hop;
                             if hop.reached {
@@ -753,7 +753,7 @@ where
             use tokio::io::AsyncReadExt;
             let mut sb = Vec::new();
             if se.read_to_end(&mut sb).await.is_ok() {
-                let txt = String::from_utf8_lossy(&sb).trim().to_string();
+                let txt = decode_os_bytes(&sb).trim().to_string();
                 if !txt.is_empty() {
                     stderr_note = Some(txt);
                 }
@@ -824,13 +824,13 @@ pub async fn native_traceroute(
         .map_err(|_| "路由追踪总耗时超过 45 秒上限".to_string())?
         .map_err(|e| format!("无法调用系统 traceroute/tracert：{e}"))?;
 
-    let stdout = String::from_utf8_lossy(&output.stdout).to_string();
+    let stdout = decode_os_bytes(&output.stdout);
     let hops: Vec<TraceHop> = stdout
         .lines()
         .filter_map(|l| parse_traceroute_line(l, target_ip.as_deref()))
         .collect();
     let raw_note = if hops.is_empty() {
-        Some(String::from_utf8_lossy(&output.stderr).trim().to_string())
+        Some(decode_os_bytes(&output.stderr).trim().to_string())
             .filter(|s| !s.is_empty())
     } else {
         None

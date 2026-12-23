@@ -52,7 +52,7 @@ pub fn decode_payload_bytes(
         if clean.is_empty() {
             return Ok(Vec::new());
         }
-        if clean.len() % 2 != 0 {
+        if !clean.len().is_multiple_of(2) {
             return Err("十六进制报文长度必须为偶数".to_string());
         }
         hex::decode(&clean).map_err(|_| "十六进制报文包含非法字符（仅允许 0-9 A-F）".to_string())

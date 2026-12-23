@@ -85,6 +85,14 @@ export const SysInfoPage: React.FC = () => {
     );
   }, [info, kw]);
 
+  const primaryIface = useMemo(() => {
+    if (!info?.primaryIpv4) return null;
+    return info.interfaces.find((iface) => iface.ipv4 === info.primaryIpv4) ?? null;
+  }, [info]);
+
+  const isOnLinkGateway = (gw: string) =>
+    gw.includes('链路上') || gw.includes('直连') || gw.toLowerCase().includes('on-link') || gw.startsWith('link#');
+
   return (
     <div className="stack">
       <PageHeader
@@ -112,24 +120,42 @@ export const SysInfoPage: React.FC = () => {
       {info && (
         <>
           <div className="grid-4">
-            <StatBox label="主机 / 系统" value={`${info.hostname} (${info.os}/${info.arch})`} />
+            <StatBox
+              label="主机 / 系统"
+              value={
+                <span style={{ display: 'block', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={info.hostname}>
+                  {info.hostname}
+                </span>
+              }
+              sub={`${info.os} / ${info.arch}`}
+            />
             <StatBox
               label="主内网 IPv4"
-              value={
-                info.primaryIpv4 ? (
-                  <Copyable value={info.primaryCidr ? `${info.primaryIpv4} (${info.primaryCidr})` : info.primaryIpv4} />
-                ) : '—'
+              value={info.primaryIpv4 ? <Copyable value={info.primaryIpv4} label="已复制主内网 IPv4" /> : '—'}
+              sub={
+                info.primaryCidr ? (
+                  <>
+                    <span style={{ fontFamily: 'var(--font-sans)' }}>网段</span>
+                    <Copyable value={info.primaryCidr} label="已复制内网 CIDR" />
+                  </>
+                ) : undefined
               }
               tone="ok"
             />
-            <StatBox label="默认网关" value={info.defaultGateway ? <Copyable value={info.defaultGateway} /> : '—'} tone="accent" />
+            <StatBox
+              label="默认网关"
+              value={info.defaultGateway ? <Copyable value={info.defaultGateway} label="已复制默认网关" /> : '—'}
+              sub={primaryIface ? `出接口 ${primaryIface.name}` : undefined}
+              tone="accent"
+            />
             <StatBox
               label="系统代理"
               value={
-                info.proxy.httpsEnabled || info.proxy.httpEnabled
-                  ? info.proxy.httpsProxy || info.proxy.httpProxy
-                  : '直连（未开启）'
+                (info.proxy.httpsEnabled || info.proxy.httpEnabled) && (info.proxy.httpsProxy || info.proxy.httpProxy)
+                  ? <Copyable value={info.proxy.httpsProxy || info.proxy.httpProxy || ''} label="已复制系统代理" />
+                  : '直连'
               }
+              sub={info.proxy.httpsEnabled || info.proxy.httpEnabled ? 'HTTP / HTTPS 系统代理已启用' : '未启用系统代理'}
               tone={info.proxy.httpsEnabled || info.proxy.httpEnabled ? 'warn' : undefined}
             />
           </div>
@@ -243,7 +269,13 @@ export const SysInfoPage: React.FC = () => {
                         <tr key={`${r.destination}-${r.gateway}-${i}`}>
                           <td className="mono" style={{ fontWeight: 600 }}>{r.destination}</td>
                           <td className="mono" style={{ color: 'var(--muted)' }}>{r.netmask}</td>
-                          <td className="mono">{r.gateway}</td>
+                          <td className="mono">
+                            {isOnLinkGateway(r.gateway) ? (
+                              <Pill tone="neutral" sq>{r.gateway}</Pill>
+                            ) : (
+                              <Copyable value={r.gateway} label="已复制下一跳网关" />
+                            )}
+                          </td>
                           <td className="mono">{r.interface}</td>
                           <td className="mono" style={{ color: 'var(--muted)' }}>{r.flagsOrMetric}</td>
                         </tr>

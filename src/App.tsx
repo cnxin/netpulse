@@ -48,6 +48,8 @@ const SnmpPage = lazy(() => import('./pages/tools/SnmpPage').then((m) => ({ defa
 const BenchPage = lazy(() => import('./pages/tools/BenchPage').then((m) => ({ default: m.BenchPage })));
 const CapturePage = lazy(() => import('./pages/tools/CapturePage').then((m) => ({ default: m.CapturePage })));
 const AssetsPage = lazy(() => import('./pages/tools/AssetsPage').then((m) => ({ default: m.AssetsPage })));
+const WifiInfoPage = lazy(() => import('./pages/tools/WifiInfoPage').then((m) => ({ default: m.WifiInfoPage })));
+const TerminalPage = lazy(() => import('./pages/tools/TerminalPage').then((m) => ({ default: m.TerminalPage })));
 
 const RouterView: React.FC = () => {
   const { route } = useApp();
@@ -101,6 +103,8 @@ const RouterView: React.FC = () => {
         case 'bench': return <BenchPage />;
         case 'capture': return <CapturePage />;
         case 'assets': return <AssetsPage />;
+        case 'wifi-info': return <WifiInfoPage />;
+        case 'terminal': return <TerminalPage />;
         default: return <ToolboxPage />;
       }
     };

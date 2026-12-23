@@ -1,7 +1,7 @@
 export const RELEASES_URL = 'https://github.com/cnxin/netpulse/releases/latest';
 export const REPO_URL = 'https://github.com/cnxin/netpulse';
-export const WEB_VERSION = 'v3.0.0-alpha.8';
-export const CLIENT_VERSION = 'v3.0.0-alpha.8';
+export const WEB_VERSION = 'v3.0.0-alpha.9';
+export const CLIENT_VERSION = 'v3.0.0-alpha.9';
 
 export type Tone = 'accent' | 'ok' | 'warn' | 'err' | 'violet';
 export type ModuleId = 'perf' | 'domain' | 'dev' | 'calc' | 'ops';
@@ -511,6 +511,30 @@ export const WEB_TOOLS: WebToolMeta[] = [
     modeLabel: '本地归档',
     badgeRev: '3.0.0-alpha.8',
     keywords: ['asset', 'inventory', 'cmdb', 'snapshot', 'backup', 'diff', 'lint', '资产', '台账', '快照', '配置备份'],
+  },
+  {
+    id: 'wifi-info',
+    title: 'Wi-Fi 扫描与信道拥挤度',
+    shortTitle: 'Wi-Fi 分析',
+    subtitle: '读取当前无线链路 RSSI / 底噪 / SNR / 速率 / MCS，扫描周边 AP 并计算 2.4G / 5G 信道干扰与推荐信道',
+    module: 'perf',
+    tone: 'accent',
+    mode: 'native',
+    modeLabel: 'Rust 原生',
+    badgeRev: '3.0.0-alpha.9',
+    keywords: ['wifi', 'wlan', 'ssid', 'bssid', 'rssi', 'snr', 'channel', '2.4g', '5g', '无线', '信道', '拥挤度', '干扰'],
+  },
+  {
+    id: 'terminal',
+    title: '全协议运维终端 (SSH/SFTP/Telnet/串口)',
+    shortTitle: '全协议终端',
+    subtitle: '多标签 xterm 终端：SSH（兼容老旧交换机与 PuTTY PPK）+ 同会话 SFTP 文件管理 + Telnet + 串口 Console + 本地 Shell',
+    module: 'ops',
+    tone: 'ok',
+    mode: 'native',
+    modeLabel: 'Rust 原生',
+    badgeRev: '3.0.0-alpha.9',
+    keywords: ['ssh', 'sftp', 'telnet', 'serial', 'console', 'com', 'pty', 'shell', 'terminal', 'putty', 'ppk', '终端', '串口', '交换机'],
   },
 ];
 

@@ -15,8 +15,10 @@ pub mod snmp;
 pub mod socket_debug;
 pub mod sysinfo;
 pub mod syslog;
+pub mod terminal;
 pub mod tls_cert;
 pub mod twamp;
+pub mod wifi;
 pub mod wol_pmtud;
 
 use std::net::Ipv4Addr;
@@ -105,9 +107,39 @@ pub fn configure_hidden_command(cmd: &mut tokio::process::Command) {
     }
 }
 
+/// Decodes raw stdout/stderr bytes from OS CLI tools (`route`, `netsh`, `ping`, `tracert`, `tasklist`).
+/// Tries strict UTF-8 first; if invalid UTF-8 is encountered (such as Simplified Chinese Windows CP936/GBK),
+/// decodes using GB18030 (a full superset of GBK) instead of producing `U+FFFD` replacement mojibake.
+pub fn decode_os_bytes(bytes: &[u8]) -> String {
+    if let Ok(s) = std::str::from_utf8(bytes) {
+        return s.to_string();
+    }
+    let (decoded, _, had_errors) = encoding_rs::GB18030.decode(bytes);
+    if !had_errors {
+        return decoded.into_owned();
+    }
+    #[cfg(target_os = "windows")]
+    {
+        decoded.into_owned()
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        String::from_utf8_lossy(bytes).into_owned()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn decodes_utf8_and_chinese_windows_gbk_bytes() {
+        assert_eq!(decode_os_bytes("在链路上".as_bytes()), "在链路上");
+        // Exact GBK bytes for "在链路上" emitted by Simplified Chinese Windows `route print -4`.
+        // Note 0xC2 0xB7 ("路" in GBK) is U+00B7 ('·') in UTF-8, which caused `·` under lossy UTF-8.
+        let gbk_on_link = b"\xd4\xda\xc1\xb4\xc2\xb7\xc9\xcf";
+        assert_eq!(decode_os_bytes(gbk_on_link), "在链路上");
+    }
 
     #[test]
     fn validates_hosts_strictly() {

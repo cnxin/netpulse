@@ -28,3 +28,10 @@ futures-util = "0.3"
 if-addrs = "0.16"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 jiff = { version = "0.2", features = ["tzdb-bundle-always"] }
+encoding_rs = "0.8"
+russh = { version = "0.67", default-features = false, features = ["ring", "flate2", "cipher-aes-cbc", "cipher-aes-ctr", "cipher-aes-gcm", "kex-dh", "kex-ecdh", "key-ecdsa", "key-rsa", "key-encryption", "hash-sha1"] }
+russh-sftp = "4"
+
+[target.'cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))'.dependencies]
+portable-pty = "0.9"
+serialport = { version = "4", default-features = false }

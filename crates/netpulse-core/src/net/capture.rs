@@ -11,7 +11,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::process::Command;
 use tokio::task::JoinHandle;
 
-use super::configure_hidden_command;
+use super::{configure_hidden_command, decode_os_bytes};
 
 const MAX_CAPTURE_BUFFER: usize = 500;
 const MAX_HEADER_BYTES: usize = 64 * 1024;
@@ -557,7 +557,7 @@ pub async fn native_active_connections() -> Result<Vec<ActiveConnectionRow>, Str
         let mut cmd = Command::new("/usr/sbin/lsof");
         cmd.args(["-i", "-n", "-P"]);
         if let Ok(Ok(out)) = tokio::time::timeout(Duration::from_secs(4), cmd.output()).await {
-            let txt = String::from_utf8_lossy(&out.stdout);
+            let txt = decode_os_bytes(&out.stdout);
             for line in txt.lines().skip(1) {
                 let cols: Vec<&str> = line.split_whitespace().collect();
                 if cols.len() < 9 {
@@ -594,7 +594,7 @@ pub async fn native_active_connections() -> Result<Vec<ActiveConnectionRow>, Str
         cmd.args(["-ano"]);
         configure_hidden_command(&mut cmd);
         if let Ok(Ok(out)) = tokio::time::timeout(Duration::from_secs(4), cmd.output()).await {
-            let txt = String::from_utf8_lossy(&out.stdout);
+            let txt = decode_os_bytes(&out.stdout);
             for line in txt.lines() {
                 let cols: Vec<&str> = line.split_whitespace().collect();
                 if cols.len() >= 5 && cols[0].eq_ignore_ascii_case("TCP") && !cols[3].eq_ignore_ascii_case("LISTENING") {
@@ -620,7 +620,7 @@ pub async fn native_active_connections() -> Result<Vec<ActiveConnectionRow>, Str
         cmd.args(["-tunp", "state", "established"]);
         configure_hidden_command(&mut cmd);
         if let Ok(Ok(out)) = tokio::time::timeout(Duration::from_secs(4), cmd.output()).await {
-            let txt = String::from_utf8_lossy(&out.stdout);
+            let txt = decode_os_bytes(&out.stdout);
             for line in txt.lines().skip(1) {
                 let cols: Vec<&str> = line.split_whitespace().collect();
                 if cols.len() >= 5 {

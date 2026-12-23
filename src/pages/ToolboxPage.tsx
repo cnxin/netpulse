@@ -1,172 +1,266 @@
 import React, { useMemo, useState } from 'react';
-import { ChevronRight, Grid2x2, LayoutGrid, List, Search } from 'lucide-react';
-import { TOOL_MODULES, WEB_TOOLS, type ModuleId, type WebToolMeta } from '../data/tools';
+import {
+  ArrowLeft,
+  Calculator,
+  ChevronRight,
+  Globe,
+  Radar,
+  Search,
+  Terminal,
+  Wrench,
+  X,
+} from 'lucide-react';
+import { TOOL_MODULES, WEB_TOOLS, findTool, type ModuleId, type WebToolMeta } from '../data/tools';
 import { useApp } from '../context/AppContext';
 import { isTauriNative } from '../services/nativeBridge';
+import { readStorage, writeStorage } from '../utils/format';
 import { PageHeader, Pill, ToolGlyph } from '../components/ui';
 
-export const ToolboxPage: React.FC = () => {
-  const { route, navigate, viewMode, setViewMode, hasUnseenToolBadge, markToolBadgeSeen } = useApp();
-  const [kw, setKw] = useState('');
-  const activeMod = (route.moduleFilter as ModuleId | undefined) || 'all';
+const RECENT_TOOLS_KEY = 'np_v3_recent_tools';
+const DEFAULT_RECENT_IDS = ['tls-cert', 'port-scan', 'subnet', 'config-lint'];
 
+const ModuleGlyph: React.FC<{ id: ModuleId; size?: number }> = ({ id, size = 20 }) => {
+  const p = { size, strokeWidth: 1.9 };
+  switch (id) {
+    case 'perf': return <Radar {...p} />;
+    case 'domain': return <Globe {...p} />;
+    case 'dev': return <Terminal {...p} />;
+    case 'calc': return <Calculator {...p} />;
+    case 'ops': return <Wrench {...p} />;
+  }
+};
+
+export const ToolboxPage: React.FC = () => {
+  const { route, navigate, hasUnseenToolBadge, markToolBadgeSeen } = useApp();
+  const [kw, setKw] = useState('');
+  const [recentIds, setRecentIds] = useState<string[]>(() => {
+    const saved = readStorage<string[]>(RECENT_TOOLS_KEY, DEFAULT_RECENT_IDS);
+    return Array.isArray(saved) && saved.length > 0 ? saved : DEFAULT_RECENT_IDS;
+  });
+
+  const activeModId = (route.moduleFilter as ModuleId | undefined) || null;
+  const activeMod = useMemo(
+    () => (activeModId ? TOOL_MODULES.find((m) => m.id === activeModId) ?? null : null),
+    [activeModId],
+  );
   const isNative = isTauriNative();
 
   const hasDot = (t: WebToolMeta) => hasUnseenToolBadge(t);
 
-  const filtered = useMemo(() => {
-    const low = kw.trim().toLowerCase();
-    return WEB_TOOLS.filter((t) => {
-      if (activeMod !== 'all' && t.module !== activeMod) return false;
-      if (!low) return true;
-      return (
-        t.title.toLowerCase().includes(low) ||
-        t.subtitle.toLowerCase().includes(low) ||
-        t.keywords.some((k) => k.toLowerCase().includes(low))
-      );
-    });
-  }, [activeMod, kw]);
-
-  const groups = useMemo(() => {
-    const mods = activeMod === 'all' ? TOOL_MODULES : TOOL_MODULES.filter((m) => m.id === activeMod);
-    return mods
-      .map((m) => ({ module: m, items: filtered.filter((t) => t.module === m.id) }))
-      .filter((g) => g.items.length > 0);
-  }, [activeMod, filtered]);
-
   const openTool = (e: React.MouseEvent, t: WebToolMeta) => {
     e.preventDefault();
     markToolBadgeSeen(t.id);
+    setRecentIds((prev) => {
+      const next = [t.id, ...prev.filter((id) => id !== t.id)].slice(0, 4);
+      writeStorage(RECENT_TOOLS_KEY, next);
+      return next;
+    });
     navigate(`/tools/${t.id}`);
   };
 
+  const recentTools = useMemo(() => {
+    const list: WebToolMeta[] = [];
+    for (const id of [...recentIds, ...DEFAULT_RECENT_IDS]) {
+      const meta = findTool(id);
+      if (meta && !list.some((x) => x.id === meta.id)) {
+        list.push(meta);
+      }
+      if (list.length >= 4) break;
+    }
+    return list;
+  }, [recentIds]);
+
+  const searchHits = useMemo(() => {
+    const low = kw.trim().toLowerCase();
+    if (!low) return [];
+    return WEB_TOOLS.filter(
+      (t) =>
+        t.title.toLowerCase().includes(low) ||
+        t.shortTitle.toLowerCase().includes(low) ||
+        t.subtitle.toLowerCase().includes(low) ||
+        t.keywords.some((k) => k.toLowerCase().includes(low)),
+    );
+  }, [kw]);
+
+  const moduleTools = useMemo(
+    () => (activeMod ? WEB_TOOLS.filter((t) => t.module === activeMod.id) : []),
+    [activeMod],
+  );
+
+  const searchBox = (
+    <div style={{ position: 'relative', width: 230, maxWidth: '100%' }}>
+      <Search size={14} style={{ position: 'absolute', left: 11, top: 10, color: 'var(--muted)', pointerEvents: 'none' }} />
+      <input
+        className="input input-sm"
+        style={{ width: '100%', height: 34, paddingLeft: 32, paddingRight: kw ? 28 : 10, borderRadius: 10 }}
+        value={kw}
+        onChange={(e) => setKw(e.target.value)}
+        placeholder={`搜索全部 ${WEB_TOOLS.length} 个工具...`}
+      />
+      {kw && (
+        <button
+          type="button"
+          onClick={() => setKw('')}
+          aria-label="清空搜索"
+          style={{
+            position: 'absolute',
+            right: 6,
+            top: 6,
+            width: 22,
+            height: 22,
+            border: 0,
+            borderRadius: 6,
+            background: 'transparent',
+            color: 'var(--muted)',
+            display: 'inline-flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+          }}
+        >
+          <X size={13} />
+        </button>
+      )}
+    </div>
+  );
+
+  const renderToolCard = (t: WebToolMeta) => (
+    <a key={t.id} href={`#/tools/${t.id}`} className="tool-sub-card" onClick={(e) => openTool(e, t)}>
+      {hasDot(t) && <span className="tool-update-dot" title="近期已升级（点击进入后消除）" aria-label="近期已升级" />}
+      <div className="row" style={{ justifyContent: 'space-between', gap: 8 }}>
+        <div className="row" style={{ gap: 10, minWidth: 0, flex: 1 }}>
+          <span className={`tool-icon ${t.tone}`}>
+            <ToolGlyph id={t.id} size={17} />
+          </span>
+          <span className="tool-card-title" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+            {t.title}
+          </span>
+        </div>
+        <Pill tone={t.mode === 'native' ? 'accent' : t.mode === 'offline' ? 'ok' : 'neutral'} sq>
+          {t.mode === 'native' ? 'Rust' : t.mode === 'offline' ? '离线' : '在线'}
+        </Pill>
+      </div>
+      <div className="tool-sub-desc">{t.subtitle}</div>
+    </a>
+  );
+
+  // 1. Cross-module instant search results
+  if (kw.trim()) {
+    return (
+      <div className="stack">
+        <PageHeader
+          title="搜索工具"
+          subtitle={`匹配「${kw.trim()}」共 ${searchHits.length} 个工具`}
+          actions={searchBox}
+        />
+        {searchHits.length === 0 ? (
+          <div className="card">
+            <div className="empty-state">没有找到匹配「{kw.trim()}」的工具</div>
+          </div>
+        ) : (
+          <div className="tool-sub-grid">{searchHits.map(renderToolCard)}</div>
+        )}
+      </div>
+    );
+  }
+
+  // 2. Level 2: Focused single-module workspace (spacious & zero clutter)
+  if (activeMod) {
+    return (
+      <div className="stack">
+        <div className="page-header" style={{ marginBottom: 4 }}>
+          <div className="page-header-left" style={{ alignItems: 'center' }}>
+            <button
+              type="button"
+              className="btn btn-sm btn-sq"
+              onClick={() => navigate('/toolbox')}
+            >
+              <ArrowLeft size={14} />
+              全部模块
+            </button>
+            <div style={{ minWidth: 0 }}>
+              <h1 className="page-title" style={{ fontSize: 18 }}>
+                <span
+                  style={{
+                    width: 9,
+                    height: 9,
+                    borderRadius: 999,
+                    background: `var(--${activeMod.tone})`,
+                    flexShrink: 0,
+                  }}
+                />
+                {activeMod.title}
+                <span style={{ fontSize: 12.5, fontWeight: 500, color: 'var(--muted)' }}>
+                  {moduleTools.length} 项
+                </span>
+              </h1>
+              <p className="page-subtitle">{activeMod.subtitle}</p>
+            </div>
+          </div>
+          <div className="page-header-actions">{searchBox}</div>
+        </div>
+
+        <div className="tool-sub-grid">{moduleTools.map(renderToolCard)}</div>
+      </div>
+    );
+  }
+
+  // 3. Level 1: Ultra-clean 5-module directory (ZERO nested pill walls!)
   return (
-    <div className="stack">
+    <div className="stack" style={{ gap: 18 }}>
       <PageHeader
-        title={isNative ? '全部工具箱' : '全部在线工具'}
+        title="工具箱"
         subtitle={
           isNative
-            ? `共 ${WEB_TOOLS.length} 个离线与 Rust 原生网络工具，所有计算与探测均在本地执行`
-            : `共 ${WEB_TOOLS.length} 个网络与开发工具（含桌面端 Rust 原生模块），离线工具数据完全保留在本地浏览器`
+            ? `${TOOL_MODULES.length} 大功能模块 · 共 ${WEB_TOOLS.length} 个离线与 Rust 原生工具，点击模块进入专注视图`
+            : `${TOOL_MODULES.length} 大功能模块 · 共 ${WEB_TOOLS.length} 个网络与开发工具，点击模块进入专注视图`
         }
-        actions={
-          <div className="seg" role="group" aria-label="视图切换">
-            <button type="button" className={`seg-btn${viewMode === 'card' ? ' active' : ''}`} onClick={() => setViewMode('card')} title="卡片视图">
-              <LayoutGrid size={14} /> 卡片
-            </button>
-            <button type="button" className={`seg-btn${viewMode === 'grid' ? ' active' : ''}`} onClick={() => setViewMode('grid')} title="紧凑宫格">
-              <Grid2x2 size={14} /> 宫格
-            </button>
-            <button type="button" className={`seg-btn${viewMode === 'list' ? ' active' : ''}`} onClick={() => setViewMode('list')} title="列表视图">
-              <List size={14} /> 列表
-            </button>
-          </div>
-        }
+        actions={searchBox}
       />
 
-      <div className="row-wrap" style={{ justifyContent: 'space-between' }}>
-        <div className="row-wrap">
-          <button
-            type="button"
-            className={`chip${activeMod === 'all' ? ' active' : ''}`}
-            onClick={() => navigate('/toolbox')}
-          >
-            全部 ({WEB_TOOLS.length})
-          </button>
-          {TOOL_MODULES.map((m) => (
+      <div className="mod-hub-grid">
+        {TOOL_MODULES.map((m) => {
+          const count = WEB_TOOLS.filter((t) => t.module === m.id).length;
+          return (
             <button
               key={m.id}
               type="button"
-              className={`chip${activeMod === m.id ? ' active' : ''}`}
+              className="mod-hub-card"
               onClick={() => navigate('/toolbox', { moduleFilter: m.id })}
             >
-              {m.shortTitle} ({WEB_TOOLS.filter((t) => t.module === m.id).length})
+              <span className={`mod-hub-icon tool-icon ${m.tone}`}>
+                <ModuleGlyph id={m.id} size={21} />
+              </span>
+              <div className="mod-hub-body">
+                <div className="mod-hub-head">
+                  <span className="mod-hub-title">{m.title}</span>
+                  <span className="mod-hub-count">
+                    {count} 个工具
+                    <ChevronRight size={14} />
+                  </span>
+                </div>
+                <div className="mod-hub-desc">{m.subtitle}</div>
+              </div>
             </button>
-          ))}
-        </div>
-        <div style={{ position: 'relative', width: 220, maxWidth: '100%' }}>
-          <Search size={14} style={{ position: 'absolute', left: 10, top: 9, color: 'var(--muted)' }} />
-          <input
-            className="input input-sm"
-            style={{ width: '100%', paddingLeft: 30 }}
-            value={kw}
-            onChange={(e) => setKw(e.target.value)}
-            placeholder="筛选工具名称或关键词..."
-          />
-        </div>
+          );
+        })}
       </div>
 
-      {groups.length === 0 ? (
-        <div className="card">
-          <div className="empty-state">没有找到匹配「{kw}」的工具</div>
+      <section className="recent-section">
+        <div className="recent-label">最近 / 常用直达</div>
+        <div className="recent-grid">
+          {recentTools.map((t) => (
+            <a key={t.id} href={`#/tools/${t.id}`} className="recent-card" onClick={(e) => openTool(e, t)}>
+              <span className={`tool-icon ${t.tone}`} style={{ width: 32, height: 32, borderRadius: 9 }}>
+                <ToolGlyph id={t.id} size={15} />
+              </span>
+              <div style={{ minWidth: 0, flex: 1 }}>
+                <div className="recent-card-title">{t.shortTitle}</div>
+                <div className="recent-card-sub">{t.mode === 'native' ? 'Rust 原生' : t.mode === 'offline' ? '纯离线' : '在线'}</div>
+              </div>
+            </a>
+          ))}
         </div>
-      ) : (
-        groups.map(({ module: m, items }) => (
-          <section key={m.id}>
-            <div className="section-header">
-              <div>
-                <h2 className="section-title">
-                  {m.title} <span style={{ color: 'var(--muted)', fontWeight: 500, fontSize: 13 }}>({items.length})</span>
-                </h2>
-                <div className="section-sub">{m.subtitle}</div>
-              </div>
-            </div>
-
-            {viewMode === 'card' && (
-              <div className="grid-4">
-                {items.map((t) => (
-                  <a key={t.id} href={`#/tools/${t.id}`} className="tool-card" onClick={(e) => openTool(e, t)}>
-                    {hasDot(t) && <span className="tool-update-dot" title="近期已升级（点击进入后消除）" aria-label="近期已升级" />}
-                    <div className="row" style={{ justifyContent: 'space-between' }}>
-                      <span className={`tool-icon ${t.tone}`}>
-                        <ToolGlyph id={t.id} size={18} />
-                      </span>
-                      <Pill tone={t.mode === 'native' ? 'accent' : t.mode === 'offline' ? 'ok' : 'neutral'} sq>{t.modeLabel}</Pill>
-                    </div>
-                    <div className="tool-card-title">{t.title}</div>
-                    <div className="tool-card-sub">{t.subtitle}</div>
-                  </a>
-                ))}
-              </div>
-            )}
-
-            {viewMode === 'grid' && (
-              <div className="tool-grid">
-                {items.map((t) => (
-                  <a key={t.id} href={`#/tools/${t.id}`} className="tool-grid-tile" onClick={(e) => openTool(e, t)}>
-                    {hasDot(t) && <span className="tool-update-dot" title="近期已升级（点击进入后消除）" aria-label="近期已升级" />}
-                    <span className={`tool-icon ${t.tone}`} style={{ width: 40, height: 40, borderRadius: 12 }}>
-                      <ToolGlyph id={t.id} size={20} />
-                    </span>
-                    <span>{t.shortTitle}</span>
-                  </a>
-                ))}
-              </div>
-            )}
-
-            {viewMode === 'list' && (
-              <div className="tool-list">
-                {items.map((t) => (
-                  <a key={t.id} href={`#/tools/${t.id}`} className="tool-list-row" onClick={(e) => openTool(e, t)}>
-                    <span className={`tool-icon ${t.tone}`}>
-                      <ToolGlyph id={t.id} size={18} />
-                    </span>
-                    <div className="flex-1">
-                      <div className="tool-card-title">
-                        <span>{t.title}</span>
-                        {hasDot(t) && <span className="tool-update-dot-inline" title="近期已升级（点击进入后消除）" aria-label="近期已升级" />}
-                      </div>
-                      <div className="tool-card-sub">{t.subtitle}</div>
-                    </div>
-                    <Pill tone={t.mode === 'native' ? 'accent' : t.mode === 'offline' ? 'ok' : 'neutral'} sq>{t.modeLabel}</Pill>
-                    <ChevronRight size={15} style={{ color: 'var(--muted)' }} />
-                  </a>
-                ))}
-              </div>
-            )}
-          </section>
-        ))
-      )}
+      </section>
     </div>
   );
 };

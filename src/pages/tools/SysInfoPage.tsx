@@ -113,7 +113,15 @@ export const SysInfoPage: React.FC = () => {
         <>
           <div className="grid-4">
             <StatBox label="主机 / 系统" value={`${info.hostname} (${info.os}/${info.arch})`} />
-            <StatBox label="主内网 IPv4" value={info.primaryIpv4 ? <Copyable value={info.primaryIpv4} /> : '—'} tone="ok" />
+            <StatBox
+              label="主内网 IPv4"
+              value={
+                info.primaryIpv4 ? (
+                  <Copyable value={info.primaryCidr ? `${info.primaryIpv4} (${info.primaryCidr})` : info.primaryIpv4} />
+                ) : '—'
+              }
+              tone="ok"
+            />
             <StatBox label="默认网关" value={info.defaultGateway ? <Copyable value={info.defaultGateway} /> : '—'} tone="accent" />
             <StatBox
               label="系统代理"
@@ -168,7 +176,7 @@ export const SysInfoPage: React.FC = () => {
                     <thead>
                       <tr>
                         <th>接口名</th>
-                        <th>IPv4</th>
+                        <th>IPv4 / 真实网段</th>
                         <th>IPv6</th>
                         <th>MAC 地址</th>
                       </tr>
@@ -177,7 +185,18 @@ export const SysInfoPage: React.FC = () => {
                       {info.interfaces.map((iface, idx) => (
                         <tr key={`${iface.name}-${idx}`}>
                           <td className="mono"><strong>{iface.name}</strong></td>
-                          <td>{iface.ipv4 ? <Copyable value={iface.ipv4} /> : '—'}</td>
+                          <td>
+                            {iface.ipv4 ? (
+                              <div>
+                                <Copyable value={iface.ipv4} />
+                                {iface.ipv4Cidr && (
+                                  <div className="mono" style={{ fontSize: 11, color: 'var(--muted)' }}>
+                                    {iface.ipv4Cidr}{iface.ipv4Mask ? ` · ${iface.ipv4Mask}` : ''}
+                                  </div>
+                                )}
+                              </div>
+                            ) : '—'}
+                          </td>
                           <td className="mono" style={{ wordBreak: 'break-all' }}>{iface.ipv6 ?? '—'}</td>
                           <td>{iface.mac ? <Copyable value={iface.mac} /> : '—'}</td>
                         </tr>

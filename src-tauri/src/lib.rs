@@ -41,6 +41,8 @@ pub fn run() {
             net::ping::native_ping,
             net::ping::native_tcping,
             net::ping::native_traceroute,
+            net::ping::native_traceroute_stream,
+            net::ping::native_traceroute_cancel,
             net::scanner::native_port_scan,
             net::scanner::native_lan_scan,
             net::sysinfo::native_system_info,

@@ -1,10 +1,17 @@
+use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
+use tauri::ipc::Channel;
+use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::net::{lookup_host, TcpStream};
 use tokio::process::Command;
 
 use super::{configure_hidden_command, validate_host};
+
+static TRACE_SESSION_SEQ: AtomicU64 = AtomicU64::new(0);
+static TRACE_CANCEL_FLAG: AtomicBool = AtomicBool::new(false);
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -38,6 +45,7 @@ pub struct TraceHop {
     pub rtts_ms: Vec<f64>,
     pub avg_ms: Option<f64>,
     pub timed_out: bool,
+    pub reached: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -49,6 +57,37 @@ pub struct TracerouteResult {
     pub raw_note: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(tag = "event", content = "data", rename_all = "camelCase")]
+pub enum TraceStreamEvent {
+    #[serde(rename_all = "camelCase")]
+    Started {
+        host: String,
+        target_ip: Option<String>,
+        max_hops: u8,
+    },
+    #[serde(rename_all = "camelCase")]
+    Probing { hop: u8 },
+    Hop(TraceHop),
+    #[serde(rename_all = "camelCase")]
+    Done {
+        host: String,
+        elapsed_ms: u64,
+        cancelled: bool,
+        reached: bool,
+        raw_note: Option<String>,
+    },
+}
+
+fn is_trace_cancelled(session_id: u64) -> bool {
+    TRACE_CANCEL_FLAG.load(Ordering::SeqCst) || TRACE_SESSION_SEQ.load(Ordering::SeqCst) != session_id
+}
+
+#[tauri::command]
+pub fn native_traceroute_cancel() {
+    TRACE_CANCEL_FLAG.store(true, Ordering::SeqCst);
+}
+
 /// Parses ICMP ping stdout across English/Chinese Windows, macOS, and Linux locales.
 pub fn parse_ping_output(stdout: &str, ok_exit: bool) -> (Option<String>, Option<f64>, Option<u32>) {
     let mut ip: Option<String> = None;
@@ -57,7 +96,6 @@ pub fn parse_ping_output(stdout: &str, ok_exit: bool) -> (Option<String>, Option
 
     for line in stdout.lines() {
         let trimmed = line.trim();
-        // Extract IP inside `(...)` or `[...]` on header/reply lines, or `from <ip>:`
         if ip.is_none() {
             for (open, close) in [('(', ')'), ('[', ']')] {
                 if let Some(s) = trimmed.find(open) {
@@ -80,7 +118,6 @@ pub fn parse_ping_output(stdout: &str, ok_exit: bool) -> (Option<String>, Option
                 }
             }
         }
-        // Extract RTT: `time=12.4 ms`, `time<1ms`, `时间=12ms`, `时间<1ms`
         if rtt_ms.is_none() {
             let lower = trimmed.to_ascii_lowercase();
             for marker in ["time=", "time<", "时间=", "时间<"] {
@@ -99,7 +136,6 @@ pub fn parse_ping_output(stdout: &str, ok_exit: bool) -> (Option<String>, Option
                 }
             }
         }
-        // Extract TTL: `ttl=54` / `TTL=54`
         if ttl.is_none() {
             let lower = trimmed.to_ascii_lowercase();
             if let Some(idx) = lower.find("ttl=") {
@@ -282,74 +318,102 @@ pub async fn native_tcping(
     }
 }
 
-/// Parses traceroute/tracert output lines into structured hops.
-pub fn parse_traceroute_output(stdout: &str) -> Vec<TraceHop> {
-    let mut hops = Vec::new();
-    for raw_line in stdout.lines() {
-        let line = raw_line.trim();
-        if line.is_empty() {
+fn is_ms_unit_token(tok: &str) -> bool {
+    tok.eq_ignore_ascii_case("ms") || tok == "毫秒" || tok.contains('\u{FFFD}')
+}
+
+/// Parses a single traceroute / tracert output line into a `TraceHop` (handles EN/ZH/GBK-lossy).
+pub fn parse_traceroute_line(raw_line: &str, target_ip: Option<&str>) -> Option<TraceHop> {
+    let line = raw_line.trim();
+    if line.is_empty() {
+        return None;
+    }
+    let mut tokens = line.split_whitespace();
+    let first = tokens.next()?;
+    let hop_num = first.parse::<u8>().ok()?;
+    if hop_num == 0 || hop_num > 64 {
+        return None;
+    }
+
+    let rest: Vec<&str> = tokens.collect();
+    if rest.is_empty() {
+        return None;
+    }
+
+    let mut hop_ip: Option<String> = None;
+    let mut rtts: Vec<f64> = Vec::new();
+    let mut saw_star = false;
+
+    let mut i = 0;
+    while i < rest.len() {
+        let tok = rest[i].trim_matches(|c| matches!(c, '(' | ')' | '[' | ']' | ','));
+        if tok == "*" {
+            saw_star = true;
+            i += 1;
             continue;
         }
-        let mut tokens = line.split_whitespace();
-        let Some(first) = tokens.next() else {
-            continue;
-        };
-        let Ok(hop_num) = first.parse::<u8>() else {
-            continue;
-        };
-        if hop_num == 0 || hop_num > 64 {
+        if hop_ip.is_none() && tok.parse::<std::net::IpAddr>().is_ok() {
+            hop_ip = Some(tok.to_string());
+            i += 1;
             continue;
         }
-
-        let rest: Vec<&str> = tokens.collect();
-        let mut hop_ip: Option<String> = None;
-        let mut rtts: Vec<f64> = Vec::new();
-
-        let mut i = 0;
-        while i < rest.len() {
-            let tok = rest[i].trim_matches(|c| matches!(c, '(' | ')' | '[' | ']' | ','));
-            if hop_ip.is_none() && tok.parse::<std::net::IpAddr>().is_ok() {
-                hop_ip = Some(tok.to_string());
-                i += 1;
-                continue;
-            }
-            if tok == "<1" && i + 1 < rest.len() && rest[i + 1].eq_ignore_ascii_case("ms") {
-                rtts.push(0.5);
+        if tok == "<1" && i + 1 < rest.len() && is_ms_unit_token(rest[i + 1]) {
+            rtts.push(0.5);
+            i += 2;
+            continue;
+        }
+        if let Ok(v) = tok.parse::<f64>() {
+            if i + 1 < rest.len() && is_ms_unit_token(rest[i + 1]) {
+                rtts.push((v * 100.0).round() / 100.0);
                 i += 2;
                 continue;
             }
-            if let Ok(v) = tok.parse::<f64>() {
-                if i + 1 < rest.len() && rest[i + 1].eq_ignore_ascii_case("ms") {
-                    rtts.push((v * 100.0).round() / 100.0);
-                    i += 2;
-                    continue;
-                }
-            }
-            if let Some(num_part) = tok.strip_suffix("ms") {
-                let clean = num_part.trim_start_matches('<');
-                if let Ok(v) = clean.parse::<f64>() {
-                    rtts.push(if num_part.starts_with('<') { 0.5 } else { v });
-                }
-            }
-            i += 1;
         }
-
-        let avg_ms = if rtts.is_empty() {
-            None
-        } else {
-            let sum: f64 = rtts.iter().sum();
-            Some(((sum / rtts.len() as f64) * 100.0).round() / 100.0)
-        };
-        let timed_out = hop_ip.is_none() && rtts.is_empty();
-        hops.push(TraceHop {
-            hop: hop_num,
-            ip: hop_ip,
-            rtts_ms: rtts,
-            avg_ms,
-            timed_out,
-        });
+        if let Some(num_part) = tok
+            .strip_suffix("ms")
+            .or_else(|| tok.strip_suffix("MS"))
+            .or_else(|| tok.strip_suffix("毫秒"))
+        {
+            let clean = num_part.trim_start_matches('<');
+            if let Ok(v) = clean.parse::<f64>() {
+                rtts.push(if num_part.starts_with('<') { 0.5 } else { v });
+            }
+        }
+        i += 1;
     }
-    hops
+
+    if hop_ip.is_none() && rtts.is_empty() && !saw_star {
+        return None;
+    }
+
+    let avg_ms = if rtts.is_empty() {
+        None
+    } else {
+        let sum: f64 = rtts.iter().sum();
+        Some(((sum / rtts.len() as f64) * 100.0).round() / 100.0)
+    };
+    let timed_out = hop_ip.is_none() && rtts.is_empty();
+    let reached = match (hop_ip.as_deref(), target_ip) {
+        (Some(h), Some(t)) => h == t,
+        _ => false,
+    };
+
+    Some(TraceHop {
+        hop: hop_num,
+        ip: hop_ip,
+        rtts_ms: rtts,
+        avg_ms,
+        timed_out,
+        reached,
+    })
+}
+
+/// Parses full traceroute/tracert output lines into structured hops.
+pub fn parse_traceroute_output(stdout: &str) -> Vec<TraceHop> {
+    stdout
+        .lines()
+        .filter_map(|l| parse_traceroute_line(l, None))
+        .collect()
 }
 
 /// Parses a single `/system/bin/ping -c 1 -t <ttl>` reply (used for rootless Android traceroute).
@@ -359,8 +423,6 @@ pub fn parse_ttl_ping_reply(stdout: &str, ok_exit: bool) -> (Option<String>, Opt
     if ok_exit || rtt.is_some() {
         return (ip, rtt, true);
     }
-    // Parse intermediate router `From 10.0.0.1 icmp_seq=1 Time to live exceeded`
-    // or `From gw.isp.net (202.97.1.1) icmp_seq=1 Time to live exceeded`
     for line in stdout.lines() {
         let lower = line.to_ascii_lowercase();
         if lower.contains("time to live exceeded")
@@ -378,147 +440,161 @@ pub fn parse_ttl_ping_reply(stdout: &str, ok_exit: bool) -> (Option<String>, Opt
     (None, None, false)
 }
 
+async fn resolve_target_ip_hint(clean_host: &str) -> Option<String> {
+    if clean_host.parse::<std::net::IpAddr>().is_ok() {
+        return Some(clean_host.to_string());
+    }
+    let addr_target = if clean_host.contains(':') && !clean_host.starts_with('[') {
+        format!("[{clean_host}]:80")
+    } else {
+        format!("{clean_host}:80")
+    };
+    let resolved = tokio::time::timeout(Duration::from_secs(3), lookup_host(addr_target))
+        .await
+        .ok()?
+        .ok()?
+        .next()
+        .map(|sa| sa.ip().to_string());
+    resolved
+}
+
 #[allow(dead_code)]
-async fn run_android_ttl_traceroute(
+async fn probe_single_android_hop(
+    clean_host: &str,
+    ttl: u8,
+    per_hop_ms: u64,
+    target_ip: Option<&str>,
+) -> TraceHop {
+    let sec = per_hop_ms.div_ceil(1000).max(1).to_string();
+    // Run 2 probes for the same TTL in parallel so each hop resolves in ~1x timeout instead of 2x.
+    let mut handles = Vec::with_capacity(2);
+    for _ in 0..2 {
+        let host_c = clean_host.to_string();
+        let sec_c = sec.clone();
+        handles.push(tokio::spawn(async move {
+            let t0 = Instant::now();
+            let mut cmd = Command::new("/system/bin/ping");
+            cmd.args(["-c", "1", "-t", &ttl.to_string(), "-W", &sec_c, &host_c]);
+            configure_hidden_command(&mut cmd);
+            let out = tokio::time::timeout(Duration::from_millis(per_hop_ms + 1200), cmd.output())
+                .await
+                .ok()?
+                .ok()?;
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            let combined = format!("{stdout}\n{stderr}");
+            let (ip_opt, rtt_opt, is_dest) = parse_ttl_ping_reply(&combined, out.status.success());
+            ip_opt.map(|ip| {
+                let measured = rtt_opt.unwrap_or_else(|| {
+                    (t0.elapsed().as_secs_f64() * 1000.0 * 100.0).round() / 100.0
+                });
+                (ip, measured, is_dest)
+            })
+        }));
+    }
+
+    let mut hop_ip: Option<String> = None;
+    let mut rtts: Vec<f64> = Vec::new();
+    let mut reached = false;
+
+    for h in handles {
+        if let Ok(Some((ip, measured, is_dest))) = h.await {
+            if is_dest || target_ip == Some(ip.as_str()) {
+                reached = true;
+            }
+            hop_ip = Some(ip);
+            rtts.push(measured);
+        }
+    }
+
+    let avg_ms = if rtts.is_empty() {
+        None
+    } else {
+        let sum: f64 = rtts.iter().sum();
+        Some(((sum / rtts.len() as f64) * 100.0).round() / 100.0)
+    };
+    let timed_out = hop_ip.is_none() && rtts.is_empty();
+    TraceHop {
+        hop: ttl,
+        ip: hop_ip,
+        rtts_ms: rtts,
+        avg_ms,
+        timed_out,
+        reached,
+    }
+}
+
+#[allow(dead_code)]
+async fn run_android_ttl_traceroute_stream(
     clean_host: String,
+    target_ip: Option<String>,
     hops_limit: u8,
     per_hop_ms: u64,
+    session_id: u64,
+    on_event: &Channel<TraceStreamEvent>,
 ) -> Result<TracerouteResult, String> {
     let started = Instant::now();
-    let sec = per_hop_ms.div_ceil(1000).max(1).to_string();
     let mut hops: Vec<TraceHop> = Vec::new();
     let mut consecutive_timeouts: u8 = 0;
+    let mut reached_dest = false;
+    let mut cancelled = false;
 
-    // Probe in concurrent waves of 4 TTLs so a 16-hop Android trace finishes in ~3-5s!
-    let mut ttl_start: u8 = 1;
-    while ttl_start <= hops_limit {
-        let ttl_end = (ttl_start.saturating_add(3)).min(hops_limit);
-        let mut wave_handles = Vec::new();
-        for ttl in ttl_start..=ttl_end {
-            let host_c = clean_host.clone();
-            let sec_c = sec.clone();
-            wave_handles.push(tokio::spawn(async move {
-                let mut hop_ip: Option<String> = None;
-                let mut rtts: Vec<f64> = Vec::new();
-                let mut reached = false;
+    let _ = on_event.send(TraceStreamEvent::Started {
+        host: clean_host.clone(),
+        target_ip: target_ip.clone(),
+        max_hops: hops_limit,
+    });
 
-                // 2 quick probes per hop
-                for _ in 0..2 {
-                    let t0 = Instant::now();
-                    let mut cmd = Command::new("/system/bin/ping");
-                    cmd.args([
-                        "-c",
-                        "1",
-                        "-t",
-                        &ttl.to_string(),
-                        "-W",
-                        &sec_c,
-                        &host_c,
-                    ]);
-                    configure_hidden_command(&mut cmd);
-                    let out = match tokio::time::timeout(
-                        Duration::from_millis(per_hop_ms + 1200),
-                        cmd.output(),
-                    )
-                    .await
-                    {
-                        Ok(Ok(o)) => o,
-                        _ => continue,
-                    };
-                    let stdout = String::from_utf8_lossy(&out.stdout);
-                    let stderr = String::from_utf8_lossy(&out.stderr);
-                    let combined = format!("{stdout}\n{stderr}");
-                    let (ip_opt, rtt_opt, is_dest) =
-                        parse_ttl_ping_reply(&combined, out.status.success());
-                    if let Some(ip) = ip_opt {
-                        let measured = rtt_opt
-                            .unwrap_or_else(|| (t0.elapsed().as_secs_f64() * 1000.0 * 100.0).round() / 100.0);
-                        hop_ip = Some(ip);
-                        rtts.push(measured);
-                        if is_dest {
-                            reached = true;
-                        }
-                    }
-                }
-
-                let avg_ms = if rtts.is_empty() {
-                    None
-                } else {
-                    let sum: f64 = rtts.iter().sum();
-                    Some(((sum / rtts.len() as f64) * 100.0).round() / 100.0)
-                };
-                let timed_out = hop_ip.is_none() && rtts.is_empty();
-                (
-                    TraceHop {
-                        hop: ttl,
-                        ip: hop_ip,
-                        rtts_ms: rtts,
-                        avg_ms,
-                        timed_out,
-                    },
-                    reached,
-                )
-            }));
-        }
-
-        let mut wave_results = Vec::new();
-        for h in wave_handles {
-            if let Ok(item) = h.await {
-                wave_results.push(item);
-            }
-        }
-        wave_results.sort_by_key(|(hop, _)| hop.hop);
-
-        let mut done = false;
-        for (hop, reached) in wave_results {
-            if hop.timed_out {
-                consecutive_timeouts = consecutive_timeouts.saturating_add(1);
-            } else {
-                consecutive_timeouts = 0;
-            }
-            hops.push(hop);
-            if reached {
-                done = true;
-                break;
-            }
-            if hops.len() >= 6 && consecutive_timeouts >= 5 {
-                done = true;
-                break;
-            }
-        }
-        if done {
+    for ttl in 1..=hops_limit {
+        if is_trace_cancelled(session_id) {
+            cancelled = true;
             break;
         }
-        ttl_start = ttl_end.saturating_add(1);
+        let _ = on_event.send(TraceStreamEvent::Probing { hop: ttl });
+
+        let hop = probe_single_android_hop(&clean_host, ttl, per_hop_ms, target_ip.as_deref()).await;
+
+        if is_trace_cancelled(session_id) {
+            cancelled = true;
+            break;
+        }
+
+        if hop.timed_out {
+            consecutive_timeouts = consecutive_timeouts.saturating_add(1);
+        } else {
+            consecutive_timeouts = 0;
+        }
+        let is_reached = hop.reached;
+        let _ = on_event.send(TraceStreamEvent::Hop(hop.clone()));
+        hops.push(hop);
+
+        if is_reached {
+            reached_dest = true;
+            break;
+        }
+        if hops.len() >= 6 && consecutive_timeouts >= 5 {
+            break;
+        }
     }
+
+    let elapsed_ms = started.elapsed().as_millis() as u64;
+    let _ = on_event.send(TraceStreamEvent::Done {
+        host: clean_host.clone(),
+        elapsed_ms,
+        cancelled,
+        reached: reached_dest,
+        raw_note: None,
+    });
 
     Ok(TracerouteResult {
         host: clean_host,
         hops,
-        elapsed_ms: started.elapsed().as_millis() as u64,
+        elapsed_ms,
         raw_note: None,
     })
 }
 
-#[tauri::command]
-pub async fn native_traceroute(
-    host: String,
-    max_hops: Option<u8>,
-    timeout_ms: Option<u64>,
-) -> Result<TracerouteResult, String> {
-    let clean_host = validate_host(&host)?;
-    let hops_limit = max_hops.unwrap_or(20).clamp(1, 30);
-    let per_hop_ms = timeout_ms.unwrap_or(1500).clamp(500, 5000);
-
-    if cfg!(target_os = "ios") {
-        return Err("iOS 系统沙盒限制调用系统 ICMP 探测子进程，请在桌面端或 Android 端使用路由追踪".to_string());
-    }
-    if cfg!(target_os = "android") {
-        return run_android_ttl_traceroute(clean_host, hops_limit, per_hop_ms).await;
-    }
-
-    let started = Instant::now();
-
+fn build_desktop_traceroute_cmd(clean_host: &str, hops_limit: u8, per_hop_ms: u64) -> Command {
     let mut cmd = if cfg!(target_os = "windows") {
         let mut c = Command::new("tracert");
         c.args([
@@ -527,7 +603,7 @@ pub async fn native_traceroute(
             &hops_limit.to_string(),
             "-w",
             &per_hop_ms.to_string(),
-            &clean_host,
+            clean_host,
         ]);
         c
     } else if cfg!(target_os = "macos") {
@@ -541,7 +617,7 @@ pub async fn native_traceroute(
             &hops_limit.to_string(),
             "-w",
             &sec.to_string(),
-            &clean_host,
+            clean_host,
         ]);
         c
     } else {
@@ -555,26 +631,207 @@ pub async fn native_traceroute(
             &hops_limit.to_string(),
             "-w",
             &sec.to_string(),
-            &clean_host,
+            clean_host,
         ]);
         c
     };
     configure_hidden_command(&mut cmd);
+    cmd
+}
 
+/// Streams traceroute hops live via Tauri v2 `Channel` as each hop finishes!
+#[tauri::command]
+pub async fn native_traceroute_stream(
+    host: String,
+    max_hops: Option<u8>,
+    timeout_ms: Option<u64>,
+    on_event: Channel<TraceStreamEvent>,
+) -> Result<TracerouteResult, String> {
+    let clean_host = validate_host(&host)?;
+    let hops_limit = max_hops.unwrap_or(20).clamp(1, 30);
+    let per_hop_ms = timeout_ms.unwrap_or(1500).clamp(500, 5000);
+
+    if cfg!(target_os = "ios") {
+        return Err("iOS 系统沙盒限制调用系统 ICMP 探测子进程，请在桌面端或 Android 端使用路由追踪".to_string());
+    }
+
+    let session_id = TRACE_SESSION_SEQ.fetch_add(1, Ordering::SeqCst) + 1;
+    TRACE_CANCEL_FLAG.store(false, Ordering::SeqCst);
+
+    let target_ip = resolve_target_ip_hint(&clean_host).await;
+
+    if cfg!(target_os = "android") {
+        return run_android_ttl_traceroute_stream(
+            clean_host,
+            target_ip,
+            hops_limit,
+            per_hop_ms,
+            session_id,
+            &on_event,
+        )
+        .await;
+    }
+
+    let started = Instant::now();
+    let mut cmd = build_desktop_traceroute_cmd(&clean_host, hops_limit, per_hop_ms);
+    cmd.stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("无法调用系统 traceroute/tracert：{e}"))?;
+
+    let _ = on_event.send(TraceStreamEvent::Started {
+        host: clean_host.clone(),
+        target_ip: target_ip.clone(),
+        max_hops: hops_limit,
+    });
+    let _ = on_event.send(TraceStreamEvent::Probing { hop: 1 });
+
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| "无法捕获 traceroute 输出流".to_string())?;
+    let mut reader = BufReader::new(stdout);
+    let mut buf = Vec::with_capacity(256);
+    let mut hops: Vec<TraceHop> = Vec::new();
+    let mut reached_dest = false;
+    let mut cancelled = false;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
+
+    loop {
+        buf.clear();
+        let read_fut = reader.read_until(b'\n', &mut buf);
+        let cancel_poll = async {
+            loop {
+                tokio::time::sleep(Duration::from_millis(120)).await;
+                if is_trace_cancelled(session_id) {
+                    return;
+                }
+            }
+        };
+
+        tokio::select! {
+            _ = tokio::time::sleep_until(deadline) => {
+                let _ = child.kill().await;
+                break;
+            }
+            _ = cancel_poll => {
+                cancelled = true;
+                let _ = child.kill().await;
+                break;
+            }
+            res = read_fut => {
+                match res {
+                    Ok(0) => break,
+                    Ok(_) => {
+                        let line = String::from_utf8_lossy(&buf);
+                        if let Some(hop) = parse_traceroute_line(&line, target_ip.as_deref()) {
+                            let hop_num = hop.hop;
+                            if hop.reached {
+                                reached_dest = true;
+                            }
+                            let _ = on_event.send(TraceStreamEvent::Hop(hop.clone()));
+                            hops.push(hop);
+                            if !reached_dest && hop_num < hops_limit {
+                                let _ = on_event.send(TraceStreamEvent::Probing { hop: hop_num + 1 });
+                            }
+                        }
+                    }
+                    Err(_) => break,
+                }
+            }
+        }
+    }
+
+    let _ = child.wait().await;
+    let mut stderr_note = None;
+    if hops.is_empty() && !cancelled {
+        if let Some(mut se) = child.stderr.take() {
+            use tokio::io::AsyncReadExt;
+            let mut sb = Vec::new();
+            if se.read_to_end(&mut sb).await.is_ok() {
+                let txt = String::from_utf8_lossy(&sb).trim().to_string();
+                if !txt.is_empty() {
+                    stderr_note = Some(txt);
+                }
+            }
+        }
+    }
+
+    let elapsed_ms = started.elapsed().as_millis() as u64;
+    let _ = on_event.send(TraceStreamEvent::Done {
+        host: clean_host.clone(),
+        elapsed_ms,
+        cancelled,
+        reached: reached_dest,
+        raw_note: stderr_note.clone(),
+    });
+
+    Ok(TracerouteResult {
+        host: clean_host,
+        hops,
+        elapsed_ms,
+        raw_note: stderr_note,
+    })
+}
+
+/// Legacy one-shot traceroute command kept for compatibility.
+#[tauri::command]
+pub async fn native_traceroute(
+    host: String,
+    max_hops: Option<u8>,
+    timeout_ms: Option<u64>,
+) -> Result<TracerouteResult, String> {
+    let clean_host = validate_host(&host)?;
+    let hops_limit = max_hops.unwrap_or(20).clamp(1, 30);
+    let per_hop_ms = timeout_ms.unwrap_or(1500).clamp(500, 5000);
+
+    if cfg!(target_os = "ios") {
+        return Err("iOS 系统沙盒限制调用系统 ICMP 探测子进程，请在桌面端或 Android 端使用路由追踪".to_string());
+    }
+    let started = Instant::now();
+    let target_ip = resolve_target_ip_hint(&clean_host).await;
+
+    if cfg!(target_os = "android") {
+        let mut hops = Vec::new();
+        let mut consecutive_timeouts = 0u8;
+        for ttl in 1..=hops_limit {
+            let hop = probe_single_android_hop(&clean_host, ttl, per_hop_ms, target_ip.as_deref()).await;
+            if hop.timed_out {
+                consecutive_timeouts = consecutive_timeouts.saturating_add(1);
+            } else {
+                consecutive_timeouts = 0;
+            }
+            let reached = hop.reached;
+            hops.push(hop);
+            if reached || (hops.len() >= 6 && consecutive_timeouts >= 5) {
+                break;
+            }
+        }
+        return Ok(TracerouteResult {
+            host: clean_host,
+            hops,
+            elapsed_ms: started.elapsed().as_millis() as u64,
+            raw_note: None,
+        });
+    }
+
+    let mut cmd = build_desktop_traceroute_cmd(&clean_host, hops_limit, per_hop_ms);
     let output = tokio::time::timeout(Duration::from_secs(45), cmd.output())
         .await
         .map_err(|_| "路由追踪总耗时超过 45 秒上限".to_string())?
         .map_err(|e| format!("无法调用系统 traceroute/tracert：{e}"))?;
 
     let stdout = String::from_utf8_lossy(&output.stdout).to_string();
-    let hops = parse_traceroute_output(&stdout);
+    let hops: Vec<TraceHop> = stdout
+        .lines()
+        .filter_map(|l| parse_traceroute_line(l, target_ip.as_deref()))
+        .collect();
     let raw_note = if hops.is_empty() {
-        Some(
-            String::from_utf8_lossy(&output.stderr)
-                .trim()
-                .to_string(),
-        )
-        .filter(|s| !s.is_empty())
+        Some(String::from_utf8_lossy(&output.stderr).trim().to_string())
+            .filter(|s| !s.is_empty())
     } else {
         None
     };
@@ -612,14 +869,22 @@ mod tests {
  1  192.168.1.1  1.214 ms  1.095 ms
  2  * *
  3  <1 ms  1 ms  2 ms  10.0.0.1
+ 4  <1 毫秒  2 毫秒  223.5.5.5
 ";
-        let hops = parse_traceroute_output(sample);
-        assert_eq!(hops.len(), 3);
+        let hops: Vec<TraceHop> = sample
+            .lines()
+            .filter_map(|l| parse_traceroute_line(l, Some("223.5.5.5")))
+            .collect();
+        assert_eq!(hops.len(), 4);
         assert_eq!(hops[0].ip.as_deref(), Some("192.168.1.1"));
         assert_eq!(hops[0].rtts_ms.len(), 2);
+        assert!(!hops[0].reached);
         assert!(hops[1].timed_out);
         assert_eq!(hops[2].ip.as_deref(), Some("10.0.0.1"));
         assert_eq!(hops[2].rtts_ms, vec![0.5, 1.0, 2.0]);
+        assert_eq!(hops[3].ip.as_deref(), Some("223.5.5.5"));
+        assert_eq!(hops[3].rtts_ms, vec![0.5, 2.0]);
+        assert!(hops[3].reached);
 
         let android_ttl = "PING 223.5.5.5 (223.5.5.5) 56(84) bytes of data.\nFrom 10.20.0.1 icmp_seq=1 Time to live exceeded\n";
         let (hip, _, reached) = parse_ttl_ping_reply(android_ttl, false);

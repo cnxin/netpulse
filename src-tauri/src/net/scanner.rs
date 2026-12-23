@@ -195,7 +195,7 @@ pub async fn native_lan_scan(
     timeout_ms: Option<u64>,
     concurrency: Option<usize>,
 ) -> Result<LanScanResult, String> {
-    let (net, prefix, hosts) = parse_ipv4_cidr(&cidr, 1024)?;
+    let (net, prefix, hosts) = parse_ipv4_cidr(&cidr, 4096)?;
     let timeout = Duration::from_millis(timeout_ms.unwrap_or(350).clamp(120, 2000));
     let conc = concurrency.unwrap_or(96).clamp(1, 256);
     let started = Instant::now();

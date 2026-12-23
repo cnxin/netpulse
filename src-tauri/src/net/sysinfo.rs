@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::net::Ipv4Addr;
 use std::time::Duration;
 
 use serde::Serialize;
@@ -29,8 +30,12 @@ pub struct ArpRow {
 pub struct LocalInterfaceRow {
     pub name: String,
     pub ipv4: Option<String>,
+    pub ipv4_mask: Option<String>,
+    pub ipv4_cidr: Option<String>,
+    pub ipv4_prefix: Option<u8>,
     pub ipv6: Option<String>,
     pub mac: Option<String>,
+    pub is_loopback: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -40,10 +45,38 @@ pub struct SystemNetInfo {
     pub arch: String,
     pub hostname: String,
     pub primary_ipv4: Option<String>,
+    pub primary_mask: Option<String>,
+    pub primary_cidr: Option<String>,
     pub default_gateway: Option<String>,
     pub proxy: SystemProxyInfo,
     pub interfaces: Vec<LocalInterfaceRow>,
     pub arp_entries: Vec<ArpRow>,
+}
+
+/// Converts a dotted IPv4 netmask (e.g. `255.255.252.0`) into its CIDR prefix length (`22`).
+pub fn ipv4_mask_to_prefix(mask: Ipv4Addr) -> Option<u8> {
+    let bits = u32::from(mask);
+    if bits.leading_ones() + bits.trailing_zeros() == 32 {
+        Some(bits.leading_ones() as u8)
+    } else {
+        None
+    }
+}
+
+/// Converts a hex netmask token (e.g. macOS `0xfffffc00`) into its CIDR prefix length (`22`).
+pub fn hex_netmask_to_prefix(raw: &str) -> Option<u8> {
+    let hex = raw.trim().strip_prefix("0x").or_else(|| raw.trim().strip_prefix("0X"))?;
+    let val = u32::from_str_radix(hex, 16).ok()?;
+    ipv4_mask_to_prefix(Ipv4Addr::from(val))
+}
+
+/// Computes the exact network CIDR (e.g. `172.31.44.0/22`) and dotted mask from an IPv4 + prefix.
+pub fn compute_ipv4_network(ip: Ipv4Addr, prefix: u8) -> (String, String) {
+    let p = prefix.min(32);
+    let mask_u32 = if p == 0 { 0u32 } else { !0u32 << (32 - p) };
+    let net = Ipv4Addr::from(u32::from(ip) & mask_u32);
+    let mask = Ipv4Addr::from(mask_u32);
+    (format!("{net}/{p}"), mask.to_string())
 }
 
 #[allow(dead_code)]
@@ -86,7 +119,7 @@ pub fn parse_arp_output(raw: &str) -> HashMap<String, String> {
         let mut found_mac: Option<String> = None;
         for tok in line.split_whitespace() {
             let clean = tok.trim_matches(|c| matches!(c, '(' | ')' | '[' | ']' | ','));
-            if found_ip.is_none() && clean.parse::<std::net::Ipv4Addr>().is_ok() {
+            if found_ip.is_none() && clean.parse::<Ipv4Addr>().is_ok() {
                 found_ip = Some(clean.to_string());
             } else if found_mac.is_none() {
                 if let Some(m) = normalize_mac_str(clean) {
@@ -132,12 +165,10 @@ pub async fn read_system_proxy() -> SystemProxyInfo {
             let http_on = field("HTTPEnable").as_deref() == Some("1");
             let https_on = field("HTTPSEnable").as_deref() == Some("1");
             let pac_on = field("ProxyAutoConfigEnable").as_deref() == Some("1");
-            let http_p = field("HTTPProxy").map(|h| {
-                format!("{h}:{}", field("HTTPPort").unwrap_or_default())
-            });
-            let https_p = field("HTTPSProxy").map(|h| {
-                format!("{h}:{}", field("HTTPSPort").unwrap_or_default())
-            });
+            let http_p = field("HTTPProxy")
+                .map(|h| format!("{h}:{}", field("HTTPPort").unwrap_or_default()));
+            let https_p = field("HTTPSProxy")
+                .map(|h| format!("{h}:{}", field("HTTPSPort").unwrap_or_default()));
             return SystemProxyInfo {
                 http_enabled: http_on,
                 http_proxy: if http_on { http_p } else { None },
@@ -236,7 +267,7 @@ async fn read_default_gateway() -> Option<String> {
             if cols.len() >= 4
                 && cols[0] == "0.0.0.0"
                 && cols[1] == "0.0.0.0"
-                && cols[2].parse::<std::net::Ipv4Addr>().is_ok()
+                && cols[2].parse::<Ipv4Addr>().is_ok()
             {
                 return Some(cols[2].to_string());
             }
@@ -250,114 +281,367 @@ async fn read_default_gateway() -> Option<String> {
             return parts.get(pos + 1).map(|s| s.to_string());
         }
     }
+    #[cfg(target_os = "android")]
+    {
+        let out = run_quick_cmd("/system/bin/ip", &["route", "show"]).await?;
+        for line in out.lines() {
+            let parts: Vec<&str> = line.split_whitespace().collect();
+            if parts.first().copied() == Some("default") {
+                if let Some(pos) = parts.iter().position(|&p| p == "via") {
+                    return parts.get(pos + 1).map(|s| s.to_string());
+                }
+            }
+        }
+    }
     None
 }
 
-async fn read_local_interfaces() -> Vec<LocalInterfaceRow> {
-    #[allow(unused_mut)]
+/// Parses macOS `ifconfig` output (with hex netmasks like `0xfffffc00`) as fallback / test helper.
+#[allow(dead_code)]
+pub fn parse_macos_ifconfig(out: &str) -> Vec<LocalInterfaceRow> {
     let mut rows = Vec::new();
-    #[cfg(any(target_os = "macos", target_os = "linux"))]
-    {
-        let cmd_out = if cfg!(target_os = "macos") {
-            run_quick_cmd("/sbin/ifconfig", &[]).await
-        } else {
-            run_quick_cmd("ip", &["addr"]).await
-        };
-        if let Some(out) = cmd_out {
-            let mut cur: Option<LocalInterfaceRow> = None;
-            for line in out.lines() {
-                if !line.starts_with(' ') && !line.starts_with('\t') {
-                    if let Some(prev) = cur.take() {
-                        if prev.ipv4.is_some() || prev.ipv6.is_some() || prev.mac.is_some() {
-                            rows.push(prev);
-                        }
-                    }
-                    let name = line
-                        .split(':')
-                        .nth(if cfg!(target_os = "linux") { 1 } else { 0 })
-                        .unwrap_or("")
-                        .trim()
-                        .to_string();
-                    if !name.is_empty() {
-                        cur = Some(LocalInterfaceRow {
-                            name,
-                            ipv4: None,
-                            ipv6: None,
-                            mac: None,
-                        });
-                    }
-                } else if let Some(iface) = cur.as_mut() {
-                    let t = line.trim();
-                    if t.starts_with("inet ") {
-                        if let Some(ip) = t.split_whitespace().nth(1) {
-                            let clean = ip.split('/').next().unwrap_or(ip);
-                            if iface.ipv4.is_none() {
-                                iface.ipv4 = Some(clean.to_string());
-                            }
-                        }
-                    } else if t.starts_with("inet6 ") {
-                        if let Some(ip) = t.split_whitespace().nth(1) {
-                            let clean = ip.split('/').next().unwrap_or(ip);
-                            if iface.ipv6.is_none() && !clean.starts_with("fe80") {
-                                iface.ipv6 = Some(clean.to_string());
-                            }
-                        }
-                    } else if t.starts_with("ether ") || t.starts_with("link/ether ") {
-                        if let Some(m) = t.split_whitespace().nth(1).and_then(normalize_mac_str) {
-                            iface.mac = Some(m);
-                        }
-                    }
-                }
-            }
+    let mut cur: Option<LocalInterfaceRow> = None;
+    for line in out.lines() {
+        if !line.starts_with(' ') && !line.starts_with('\t') {
             if let Some(prev) = cur.take() {
                 if prev.ipv4.is_some() || prev.ipv6.is_some() || prev.mac.is_some() {
                     rows.push(prev);
+                }
+            }
+            let name = line.split(':').next().unwrap_or("").trim().to_string();
+            if !name.is_empty() {
+                let is_lo = name.starts_with("lo");
+                cur = Some(LocalInterfaceRow {
+                    name,
+                    ipv4: None,
+                    ipv4_mask: None,
+                    ipv4_cidr: None,
+                    ipv4_prefix: None,
+                    ipv6: None,
+                    mac: None,
+                    is_loopback: is_lo,
+                });
+            }
+        } else if let Some(iface) = cur.as_mut() {
+            let t = line.trim();
+            if t.starts_with("inet ") {
+                let toks: Vec<&str> = t.split_whitespace().collect();
+                if let Some(ip_str) = toks.get(1) {
+                    if let Ok(ip) = ip_str.parse::<Ipv4Addr>() {
+                        if iface.ipv4.is_none() {
+                            iface.ipv4 = Some(ip.to_string());
+                            iface.is_loopback = ip.is_loopback();
+                            if let Some(pos) = toks.iter().position(|&k| k == "netmask") {
+                                if let Some(mask_tok) = toks.get(pos + 1) {
+                                    let prefix = hex_netmask_to_prefix(mask_tok).or_else(|| {
+                                        mask_tok.parse::<Ipv4Addr>().ok().and_then(ipv4_mask_to_prefix)
+                                    });
+                                    if let Some(p) = prefix {
+                                        let (cidr, mask_s) = compute_ipv4_network(ip, p);
+                                        iface.ipv4_prefix = Some(p);
+                                        iface.ipv4_mask = Some(mask_s);
+                                        iface.ipv4_cidr = Some(cidr);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } else if t.starts_with("inet6 ") {
+                if let Some(ip) = t.split_whitespace().nth(1) {
+                    let clean = ip.split('%').next().unwrap_or(ip);
+                    if iface.ipv6.is_none() && !clean.starts_with("fe80") {
+                        iface.ipv6 = Some(clean.to_string());
+                    }
+                }
+            } else if t.starts_with("ether ") {
+                if let Some(m) = t.split_whitespace().nth(1).and_then(normalize_mac_str) {
+                    iface.mac = Some(m);
                 }
             }
         }
     }
-    #[cfg(target_os = "windows")]
-    {
-        if let Some(out) = run_quick_cmd("ipconfig", &["/all"]).await {
-            let mut cur: Option<LocalInterfaceRow> = None;
-            for line in out.lines() {
-                if !line.starts_with(' ') && line.trim_end().ends_with(':') {
-                    if let Some(prev) = cur.take() {
-                        if prev.ipv4.is_some() || prev.ipv6.is_some() || prev.mac.is_some() {
-                            rows.push(prev);
-                        }
-                    }
-                    cur = Some(LocalInterfaceRow {
-                        name: line.trim().trim_end_matches(':').to_string(),
-                        ipv4: None,
-                        ipv6: None,
-                        mac: None,
-                    });
-                } else if let Some(iface) = cur.as_mut() {
-                    if let Some((k, v)) = line.split_once(':') {
-                        let kl = k.to_ascii_lowercase();
-                        let val = v.trim().split('(').next().unwrap_or("").trim();
-                        if kl.contains("ipv4")
-                            && val.parse::<std::net::Ipv4Addr>().is_ok()
-                            && iface.ipv4.is_none()
-                        {
-                            iface.ipv4 = Some(val.to_string());
-                        } else if (kl.contains("physical address") || k.contains("物理地址"))
-                            && iface.mac.is_none()
-                        {
-                            iface.mac = normalize_mac_str(val);
-                        }
-                    }
-                }
-            }
-            if let Some(prev) = cur.take() {
-                if prev.ipv4.is_some() || prev.ipv6.is_some() || prev.mac.is_some() {
-                    rows.push(prev);
-                }
-            }
+    if let Some(prev) = cur.take() {
+        if prev.ipv4.is_some() || prev.ipv6.is_some() || prev.mac.is_some() {
+            rows.push(prev);
         }
     }
     rows
+}
+
+/// Parses Linux / Android `ip addr` output (`inet 172.31.46.15/22`) as fallback / test helper.
+#[allow(dead_code)]
+pub fn parse_linux_ip_addr(out: &str) -> Vec<LocalInterfaceRow> {
+    let mut rows = Vec::new();
+    let mut cur: Option<LocalInterfaceRow> = None;
+    for line in out.lines() {
+        if !line.starts_with(' ') && !line.starts_with('\t') {
+            if let Some(prev) = cur.take() {
+                if prev.ipv4.is_some() || prev.ipv6.is_some() || prev.mac.is_some() {
+                    rows.push(prev);
+                }
+            }
+            let name = line
+                .split(':')
+                .nth(1)
+                .unwrap_or("")
+                .split('@')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            if !name.is_empty() {
+                let is_lo = name == "lo";
+                cur = Some(LocalInterfaceRow {
+                    name,
+                    ipv4: None,
+                    ipv4_mask: None,
+                    ipv4_cidr: None,
+                    ipv4_prefix: None,
+                    ipv6: None,
+                    mac: None,
+                    is_loopback: is_lo,
+                });
+            }
+        } else if let Some(iface) = cur.as_mut() {
+            let t = line.trim();
+            if t.starts_with("inet ") {
+                if let Some(tok) = t.split_whitespace().nth(1) {
+                    let (ip_str, prefix_opt) = match tok.split_once('/') {
+                        Some((a, b)) => (a, b.parse::<u8>().ok()),
+                        None => (tok, None),
+                    };
+                    if let Ok(ip) = ip_str.parse::<Ipv4Addr>() {
+                        if iface.ipv4.is_none() {
+                            iface.ipv4 = Some(ip.to_string());
+                            iface.is_loopback = ip.is_loopback();
+                            if let Some(p) = prefix_opt.filter(|&p| p <= 32) {
+                                let (cidr, mask_s) = compute_ipv4_network(ip, p);
+                                iface.ipv4_prefix = Some(p);
+                                iface.ipv4_mask = Some(mask_s);
+                                iface.ipv4_cidr = Some(cidr);
+                            }
+                        }
+                    }
+                }
+            } else if t.starts_with("inet6 ") {
+                if let Some(ip) = t.split_whitespace().nth(1) {
+                    let clean = ip.split('/').next().unwrap_or(ip);
+                    if iface.ipv6.is_none() && !clean.starts_with("fe80") {
+                        iface.ipv6 = Some(clean.to_string());
+                    }
+                }
+            } else if t.starts_with("link/ether ") {
+                if let Some(m) = t.split_whitespace().nth(1).and_then(normalize_mac_str) {
+                    iface.mac = Some(m);
+                }
+            }
+        }
+    }
+    if let Some(prev) = cur.take() {
+        if prev.ipv4.is_some() || prev.ipv6.is_some() || prev.mac.is_some() {
+            rows.push(prev);
+        }
+    }
+    rows
+}
+
+/// Parses Windows `ipconfig /all` output (English & Chinese) as fallback / test helper.
+#[allow(dead_code)]
+pub fn parse_windows_ipconfig(out: &str) -> Vec<LocalInterfaceRow> {
+    let mut rows = Vec::new();
+    let mut cur: Option<LocalInterfaceRow> = None;
+    for line in out.lines() {
+        if !line.starts_with(' ') && line.trim_end().ends_with(':') {
+            if let Some(prev) = cur.take() {
+                if prev.ipv4.is_some() || prev.ipv6.is_some() || prev.mac.is_some() {
+                    rows.push(prev);
+                }
+            }
+            cur = Some(LocalInterfaceRow {
+                name: line.trim().trim_end_matches(':').to_string(),
+                ipv4: None,
+                ipv4_mask: None,
+                ipv4_cidr: None,
+                ipv4_prefix: None,
+                ipv6: None,
+                mac: None,
+                is_loopback: false,
+            });
+        } else if let Some(iface) = cur.as_mut() {
+            if let Some((k, v)) = line.split_once(':') {
+                let kl = k.to_ascii_lowercase();
+                let val = v.trim().split('(').next().unwrap_or("").trim();
+                if kl.contains("ipv4")
+                    && val.parse::<Ipv4Addr>().is_ok()
+                    && iface.ipv4.is_none()
+                {
+                    iface.ipv4 = Some(val.to_string());
+                } else if (kl.contains("subnet mask") || k.contains("子网掩码"))
+                    && iface.ipv4_mask.is_none()
+                {
+                    if let Ok(mask_ip) = val.parse::<Ipv4Addr>() {
+                        if let Some(p) = ipv4_mask_to_prefix(mask_ip) {
+                            iface.ipv4_prefix = Some(p);
+                            iface.ipv4_mask = Some(mask_ip.to_string());
+                            if let Some(ip) = iface.ipv4.as_deref().and_then(|s| s.parse::<Ipv4Addr>().ok()) {
+                                let (cidr, _) = compute_ipv4_network(ip, p);
+                                iface.ipv4_cidr = Some(cidr);
+                            }
+                        }
+                    }
+                } else if (kl.contains("physical address") || k.contains("物理地址"))
+                    && iface.mac.is_none()
+                {
+                    iface.mac = normalize_mac_str(val);
+                }
+            }
+        }
+    }
+    if let Some(prev) = cur.take() {
+        if prev.ipv4.is_some() || prev.ipv6.is_some() || prev.mac.is_some() {
+            rows.push(prev);
+        }
+    }
+    rows
+}
+
+/// Reads local interfaces natively via OS APIs (`getifaddrs` on macOS/Linux/Android/iOS,
+/// `GetAdaptersAddresses` on Windows) so real subnet masks and CIDRs work on all 5 platforms
+/// without spawning subprocesses or hitting locale/encoding issues.
+fn read_interfaces_via_os_api() -> Vec<LocalInterfaceRow> {
+    let Ok(ifaces) = if_addrs::get_if_addrs() else {
+        return Vec::new();
+    };
+
+    let mut order: Vec<String> = Vec::new();
+    let mut map: HashMap<String, LocalInterfaceRow> = HashMap::new();
+
+    for iface in ifaces {
+        let entry = map.entry(iface.name.clone()).or_insert_with(|| {
+            order.push(iface.name.clone());
+            LocalInterfaceRow {
+                name: iface.name.clone(),
+                ipv4: None,
+                ipv4_mask: None,
+                ipv4_cidr: None,
+                ipv4_prefix: None,
+                ipv6: None,
+                mac: None,
+                is_loopback: iface.is_loopback(),
+            }
+        });
+
+        if entry.mac.is_none() {
+            if let Some(m) = iface.mac_addr() {
+                if !m.is_zero() {
+                    entry.mac = normalize_mac_str(&m.to_string());
+                }
+            }
+        }
+
+        match iface.addr {
+            if_addrs::IfAddr::V4(v4) => {
+                // Prefer non-link-local IPv4 if an interface has multiple IPv4 addresses.
+                let replace = entry.ipv4.is_none()
+                    || (entry
+                        .ipv4
+                        .as_deref()
+                        .and_then(|s| s.parse::<Ipv4Addr>().ok())
+                        .is_some_and(|old| old.is_link_local())
+                        && !v4.ip.is_link_local());
+                if replace {
+                    let prefix = ipv4_mask_to_prefix(v4.netmask).unwrap_or(v4.prefixlen);
+                    let (cidr, mask_s) = compute_ipv4_network(v4.ip, prefix);
+                    entry.ipv4 = Some(v4.ip.to_string());
+                    entry.ipv4_prefix = Some(prefix);
+                    entry.ipv4_mask = Some(mask_s);
+                    entry.ipv4_cidr = Some(cidr);
+                    entry.is_loopback = v4.ip.is_loopback();
+                }
+            }
+            if_addrs::IfAddr::V6(v6) => {
+                let s = v6.ip.to_string();
+                if entry.ipv6.is_none() && !v6.ip.is_loopback() && !s.starts_with("fe80") {
+                    entry.ipv6 = Some(s);
+                }
+            }
+        }
+    }
+
+    let mut rows: Vec<LocalInterfaceRow> = order
+        .into_iter()
+        .filter_map(|name| map.remove(&name))
+        .filter(|r| r.ipv4.is_some() || r.ipv6.is_some() || r.mac.is_some())
+        .collect();
+
+    // Sort active non-loopback IPv4 interfaces first for cleaner display.
+    rows.sort_by_key(|r| {
+        let is_apipa = r
+            .ipv4
+            .as_deref()
+            .is_some_and(|ip| ip.starts_with("169.254."));
+        (
+            r.is_loopback,
+            r.ipv4.is_none(),
+            is_apipa,
+            r.name.clone(),
+        )
+    });
+    rows
+}
+
+async fn read_local_interfaces() -> Vec<LocalInterfaceRow> {
+    let native_rows = tokio::task::spawn_blocking(read_interfaces_via_os_api)
+        .await
+        .unwrap_or_default();
+    if !native_rows.is_empty() {
+        return native_rows;
+    }
+
+    // Fallback to OS commands if native API ever returned empty.
+    #[cfg(target_os = "macos")]
+    if let Some(out) = run_quick_cmd("/sbin/ifconfig", &[]).await {
+        return parse_macos_ifconfig(&out);
+    }
+    #[cfg(target_os = "linux")]
+    if let Some(out) = run_quick_cmd("ip", &["addr"]).await {
+        return parse_linux_ip_addr(&out);
+    }
+    #[cfg(target_os = "android")]
+    if let Some(out) = run_quick_cmd("/system/bin/ip", &["addr"]).await {
+        return parse_linux_ip_addr(&out);
+    }
+    #[cfg(target_os = "windows")]
+    if let Some(out) = run_quick_cmd("ipconfig", &["/all"]).await {
+        return parse_windows_ipconfig(&out);
+    }
+    Vec::new()
+}
+
+/// Resolves the primary IPv4's real CIDR & netmask from detected interfaces.
+pub fn resolve_primary_subnet(
+    primary_ipv4: Option<&str>,
+    interfaces: &[LocalInterfaceRow],
+) -> (Option<String>, Option<String>) {
+    if let Some(pip) = primary_ipv4 {
+        if let Some(matched) = interfaces
+            .iter()
+            .find(|i| i.ipv4.as_deref() == Some(pip) && i.ipv4_cidr.is_some())
+        {
+            return (matched.ipv4_cidr.clone(), matched.ipv4_mask.clone());
+        }
+    }
+    if let Some(first_lan) = interfaces.iter().find(|i| {
+        !i.is_loopback
+            && i.ipv4_cidr.is_some()
+            && i.ipv4
+                .as_deref()
+                .is_some_and(|ip| !ip.starts_with("169.254.") && !ip.starts_with("198.18."))
+    }) {
+        return (first_lan.ipv4_cidr.clone(), first_lan.ipv4_mask.clone());
+    }
+    (None, None)
 }
 
 #[tauri::command]
@@ -381,6 +665,9 @@ pub async fn native_system_info() -> Result<SystemNetInfo, String> {
         read_arp_table_map(),
     );
 
+    let (primary_cidr, primary_mask) =
+        resolve_primary_subnet(primary_ipv4.as_deref(), &interfaces);
+
     let mut arp_entries: Vec<ArpRow> = arp_map
         .into_iter()
         .map(|(ip, mac)| ArpRow { ip, mac })
@@ -392,6 +679,8 @@ pub async fn native_system_info() -> Result<SystemNetInfo, String> {
         arch: std::env::consts::ARCH.to_string(),
         hostname,
         primary_ipv4,
+        primary_mask,
+        primary_cidr,
         default_gateway,
         proxy,
         interfaces,
@@ -404,6 +693,67 @@ mod tests {
     use super::*;
 
     #[test]
+    fn computes_real_subnet_masks_and_cidrs() {
+        assert_eq!(ipv4_mask_to_prefix(Ipv4Addr::new(255, 255, 252, 0)), Some(22));
+        assert_eq!(ipv4_mask_to_prefix(Ipv4Addr::new(255, 255, 255, 128)), Some(25));
+        assert_eq!(ipv4_mask_to_prefix(Ipv4Addr::new(255, 0, 255, 0)), None);
+        assert_eq!(hex_netmask_to_prefix("0xfffffc00"), Some(22));
+        assert_eq!(hex_netmask_to_prefix("0xffffff80"), Some(25));
+
+        let (cidr, mask) = compute_ipv4_network(Ipv4Addr::new(172, 31, 46, 15), 22);
+        assert_eq!(cidr, "172.31.44.0/22");
+        assert_eq!(mask, "255.255.252.0");
+
+        let (cidr2, mask2) = compute_ipv4_network(Ipv4Addr::new(192, 168, 10, 142), 25);
+        assert_eq!(cidr2, "192.168.10.128/25");
+        assert_eq!(mask2, "255.255.255.128");
+    }
+
+    #[test]
+    fn parses_cross_platform_interface_subnets() {
+        let mac_sample = "\
+en0: flags=8863<UP,BROADCAST,SMART,RUNNING,SIMPLEX,MULTICAST> mtu 1500
+\tether 08:35:71:2e:49:13
+\tinet 172.31.46.15 netmask 0xfffffc00 broadcast 172.31.47.255
+";
+        let mac_rows = parse_macos_ifconfig(mac_sample);
+        assert_eq!(mac_rows.len(), 1);
+        assert_eq!(mac_rows[0].ipv4_cidr.as_deref(), Some("172.31.44.0/22"));
+        assert_eq!(mac_rows[0].ipv4_mask.as_deref(), Some("255.255.252.0"));
+
+        let linux_sample = "\
+2: wlan0: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500
+    link/ether a4:83:e7:4b:19:c2 brd ff:ff:ff:ff:ff:ff
+    inet 192.168.10.142/25 brd 192.168.10.255 scope global wlan0
+";
+        let linux_rows = parse_linux_ip_addr(linux_sample);
+        assert_eq!(linux_rows.len(), 1);
+        assert_eq!(linux_rows[0].ipv4_cidr.as_deref(), Some("192.168.10.128/25"));
+        assert_eq!(linux_rows[0].ipv4_mask.as_deref(), Some("255.255.255.128"));
+
+        let win_sample = "\
+无线局域网适配器 WLAN:
+   物理地址. . . . . . . . . . . . . : 08-35-71-2E-49-13
+   IPv4 地址 . . . . . . . . . . . . : 172.31.46.15(首选)
+   子网掩码  . . . . . . . . . . . . : 255.255.252.0
+";
+        let win_rows = parse_windows_ipconfig(win_sample);
+        assert_eq!(win_rows.len(), 1);
+        assert_eq!(win_rows[0].ipv4_cidr.as_deref(), Some("172.31.44.0/22"));
+        assert_eq!(win_rows[0].ipv4_mask.as_deref(), Some("255.255.252.0"));
+
+        let (pcidr, pmask) = resolve_primary_subnet(Some("172.31.46.15"), &win_rows);
+        assert_eq!(pcidr.as_deref(), Some("172.31.44.0/22"));
+        assert_eq!(pmask.as_deref(), Some("255.255.252.0"));
+    }
+
+    #[test]
+    fn reads_real_host_interfaces_with_os_api() {
+        let rows = read_interfaces_via_os_api();
+        assert!(!rows.is_empty(), "OS getifaddrs / GetAdaptersAddresses should find at least loopback");
+    }
+
+    #[test]
     fn parses_cross_platform_arp_output() {
         let sample = "\
 ? (192.168.1.1) at a4:83:e7:4b:19:c2 on en0 ifscope [ethernet]
@@ -411,8 +761,14 @@ mod tests {
 ? (192.168.1.255) at ff:ff:ff:ff:ff:ff on en0
 ";
         let m = parse_arp_output(sample);
-        assert_eq!(m.get("192.168.1.1").map(String::as_str), Some("A4:83:E7:4B:19:C2"));
-        assert_eq!(m.get("192.168.1.25").map(String::as_str), Some("08:35:71:2E:49:13"));
+        assert_eq!(
+            m.get("192.168.1.1").map(String::as_str),
+            Some("A4:83:E7:4B:19:C2")
+        );
+        assert_eq!(
+            m.get("192.168.1.25").map(String::as_str),
+            Some("08:35:71:2E:49:13")
+        );
         assert!(!m.contains_key("192.168.1.255"));
     }
 }

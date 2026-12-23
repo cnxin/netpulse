@@ -1,4 +1,4 @@
-import { invoke } from '@tauri-apps/api/core';
+import { Channel, invoke } from '@tauri-apps/api/core';
 
 export function isTauriNative(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
@@ -38,6 +38,7 @@ export interface NativeTraceHop {
   rttsMs: number[];
   avgMs: number | null;
   timedOut: boolean;
+  reached: boolean;
 }
 
 export interface NativeTracerouteResult {
@@ -46,6 +47,12 @@ export interface NativeTracerouteResult {
   elapsedMs: number;
   rawNote: string | null;
 }
+
+export type TraceStreamEvent =
+  | { event: 'started'; data: { host: string; targetIp: string | null; maxHops: number } }
+  | { event: 'probing'; data: { hop: number } }
+  | { event: 'hop'; data: NativeTraceHop }
+  | { event: 'done'; data: { host: string; elapsedMs: number; cancelled: boolean; reached: boolean; rawNote: string | null } };
 
 export interface OpenPortEntry {
   port: number;
@@ -89,8 +96,12 @@ export interface SystemProxyInfo {
 export interface LocalInterfaceRow {
   name: string;
   ipv4: string | null;
+  ipv4Mask: string | null;
+  ipv4Cidr: string | null;
+  ipv4Prefix: number | null;
   ipv6: string | null;
   mac: string | null;
+  isLoopback: boolean;
 }
 
 export interface ArpRow {
@@ -103,6 +114,8 @@ export interface NativeSystemNetInfo {
   arch: string;
   hostname: string;
   primaryIpv4: string | null;
+  primaryMask: string | null;
+  primaryCidr: string | null;
   defaultGateway: string | null;
   proxy: SystemProxyInfo;
   interfaces: LocalInterfaceRow[];
@@ -353,6 +366,24 @@ export const nativeBridge = {
     invoke<NativeTcpingResult>('native_tcping', { host, port, timeoutMs }),
   traceroute: (host: string, maxHops = 20, timeoutMs = 1500) =>
     invoke<NativeTracerouteResult>('native_traceroute', { host, maxHops, timeoutMs }),
+  tracerouteStream: (
+    host: string,
+    maxHops = 20,
+    timeoutMs = 1500,
+    onEvent?: (ev: TraceStreamEvent) => void,
+  ) => {
+    const channel = new Channel<TraceStreamEvent>();
+    if (onEvent) {
+      channel.onmessage = onEvent;
+    }
+    return invoke<NativeTracerouteResult>('native_traceroute_stream', {
+      host,
+      maxHops,
+      timeoutMs,
+      onEvent: channel,
+    });
+  },
+  tracerouteCancel: () => invoke<void>('native_traceroute_cancel'),
   portScan: (host: string, ports: number[], timeoutMs = 800, concurrency = 96) =>
     invoke<NativePortScanResult>('native_port_scan', { host, ports, timeoutMs, concurrency }),
   lanScan: (cidr: string, timeoutMs = 350, concurrency = 96) =>

@@ -274,7 +274,12 @@ jobs:
           for p in perms:
               if p not in txt:
                   txt = txt.replace("<application", f"    {p}\n    <application", 1)
-          if "usesCleartextTraffic" not in txt:
+          if 'android:usesCleartextTraffic="${usesCleartextTraffic}"' in txt:
+              txt = txt.replace(
+                  'android:usesCleartextTraffic="${usesCleartextTraffic}"',
+                  'android:usesCleartextTraffic="true"',
+              )
+          elif "usesCleartextTraffic" not in txt:
               txt = txt.replace("<application", '<application\n        android:usesCleartextTraffic="true"', 1)
           mf.write_text(txt, encoding="utf-8")
           print(txt)

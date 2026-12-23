@@ -45,6 +45,7 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
     monitorRunning,
     monitorTargets,
     monitorStates,
+    overview,
   } = useApp();
 
   const isTool = route.path.startsWith('/tools/');
@@ -61,6 +62,10 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
 
   const monDown = monitorTargets.filter((t) => monitorStates[t.id]?.lastOk === false).length;
   const monOk = monitorTargets.filter((t) => monitorStates[t.id]?.lastOk === true).length;
+
+  const primaryPrefixTag = overview.sysInfo?.primaryCidr
+    ? `/${overview.sysInfo.primaryCidr.split('/')[1] ?? '24'}`
+    : 'LAN';
 
   const navClick = (e: React.MouseEvent, path: string, moduleFilter?: string) => {
     e.preventDefault();
@@ -92,7 +97,7 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
             <a href="#/tools/lan-scan" className={`nav-item${toolId === 'lan-scan' ? ' active' : ''}`} onClick={(e) => navClick(e, '/tools/lan-scan')}>
               <Radar size={16} />
               <span>局域网扫描</span>
-              <span className="nav-count">ARP</span>
+              <span className="nav-count mono">{primaryPrefixTag}</span>
             </a>
           )}
           <a href="#/probe" className={`nav-item${isProbe ? ' active' : ''}`} onClick={(e) => navClick(e, '/probe')}>
@@ -122,7 +127,7 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
             onClick={(e) => navClick(e, '/toolbox')}
           >
             <LayoutGrid size={16} />
-            <span>全部工具</span>
+            <span>全部模块</span>
             <span className="nav-count">{WEB_TOOLS.length}</span>
           </a>
           {TOOL_MODULES.map((m) => {
@@ -205,7 +210,7 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
               <>
                 <button type="button" onClick={() => navigate('/toolbox')}>工具箱</button>
                 <ChevronRight size={13} />
-                <span className="crumb-current">{activeModule ? activeModule.title : '全部工具'}</span>
+                <span className="crumb-current">{activeModule ? activeModule.title : '全部模块'}</span>
               </>
             )}
             {activeTool && (

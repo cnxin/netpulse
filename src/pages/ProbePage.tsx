@@ -1,20 +1,23 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   CheckCircle2,
-  Cpu,
+  ChevronDown,
+  ChevronUp,
   Download,
-  Globe,
-  Laptop,
   Play,
   RefreshCw,
-  Route,
+  SlidersHorizontal,
   Square,
-  Terminal,
   Trash2,
 } from 'lucide-react';
 import { CLIENT_VERSION, RELEASES_URL } from '../data/tools';
 import { useApp } from '../context/AppContext';
-import { isTauriNative, nativeBridge, type NativeTracerouteResult } from '../services/nativeBridge';
+import {
+  isTauriNative,
+  nativeBridge,
+  type NativeTraceHop,
+  type TraceStreamEvent,
+} from '../services/nativeBridge';
 import {
   checkAgentHealth,
   DEFAULT_AGENT_URL,
@@ -56,12 +59,22 @@ interface SampleRow {
   note: string;
 }
 
+interface TraceMeta {
+  host: string;
+  targetIp: string | null;
+  elapsedMs: number | null;
+  reached: boolean;
+  cancelled: boolean;
+  rawNote: string | null;
+}
+
 const PRESET_PORTS = [443, 80, 8443, 8080, 22, 3306, 6379];
 
 export const ProbePage: React.FC = () => {
   const { route } = useApp();
   const isNative = isTauriNative();
   const [execMode, setExecMode] = useState<ExecMode>(() => (isNative ? 'native' : 'browser'));
+  const [engineMenuOpen, setEngineMenuOpen] = useState(false);
   const [kind, setKind] = useState<ProbeKind>('ping');
   const [target, setTarget] = useState(() => (isNative ? '223.5.5.5' : 'https://www.baidu.com'));
   const [port, setPort] = useState('443');
@@ -71,9 +84,15 @@ export const ProbePage: React.FC = () => {
   const [timeoutMs, setTimeoutMs] = useState<number>(2500);
   const [traceMaxHops, setTraceMaxHops] = useState<number>(20);
   const [bustCache, setBustCache] = useState<boolean>(true);
+  const [showParams, setShowParams] = useState(false);
   const [running, setRunning] = useState(false);
+
   const [samples, setSamples] = useState<SampleRow[]>([]);
-  const [traceResult, setTraceResult] = useState<NativeTracerouteResult | null>(null);
+
+  // Live streaming traceroute state
+  const [traceHops, setTraceHops] = useState<NativeTraceHop[]>([]);
+  const [traceProbingHop, setTraceProbingHop] = useState<number | null>(null);
+  const [traceMeta, setTraceMeta] = useState<TraceMeta | null>(null);
   const [traceError, setTraceError] = useState<string | null>(null);
 
   const [agentCfg, setAgentCfg] = useState<AgentConfig>(() => loadAgentConfig());
@@ -84,6 +103,7 @@ export const ProbePage: React.FC = () => {
 
   const stopRef = useRef(false);
   const timerRef = useRef<number | null>(null);
+  const menuWrapRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (route.query) {
@@ -92,11 +112,24 @@ export const ProbePage: React.FC = () => {
   }, [route.query]);
 
   useEffect(() => {
+    const onDocClick = (e: MouseEvent) => {
+      if (menuWrapRef.current && !menuWrapRef.current.contains(e.target as Node)) {
+        setEngineMenuOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', onDocClick);
+    return () => document.removeEventListener('mousedown', onDocClick);
+  }, []);
+
+  useEffect(() => {
     return () => {
       stopRef.current = true;
       if (timerRef.current) window.clearTimeout(timerRef.current);
+      if (isNative) {
+        void nativeBridge.tracerouteCancel().catch(() => {});
+      }
     };
-  }, []);
+  }, [isNative]);
 
   const parsed = useMemo(() => parseHostPort(target), [target]);
   const effectivePort = useMemo(() => {
@@ -148,6 +181,10 @@ export const ProbePage: React.FC = () => {
       window.clearTimeout(timerRef.current);
       timerRef.current = null;
     }
+    if (execMode === 'native' && kind === 'traceroute') {
+      void nativeBridge.tracerouteCancel().catch(() => {});
+      setTraceProbingHop(null);
+    }
     setRunning(false);
   };
 
@@ -171,19 +208,23 @@ export const ProbePage: React.FC = () => {
 
   const start = async () => {
     if (!parsed.host || !isValidHost(parsed.host)) {
-      setSamples([
-        {
-          seq: 1,
-          time: new Date().toLocaleTimeString(),
-          target: target || '—',
-          resolvedIp: null,
-          ok: false,
-          label: '参数错误',
-          rttMs: null,
-          ttl: null,
-          note: '请输入有效的域名、IP 或 URL（例如 223.5.5.5 或 example.com）',
-        },
-      ]);
+      if (kind === 'traceroute') {
+        setTraceError('请输入有效的域名或 IP（例如 223.5.5.5 或 github.com）');
+      } else {
+        setSamples([
+          {
+            seq: 1,
+            time: new Date().toLocaleTimeString(),
+            target: target || '—',
+            resolvedIp: null,
+            ok: false,
+            label: '参数错误',
+            rttMs: null,
+            ttl: null,
+            note: '请输入有效的域名、IP 或 URL（例如 223.5.5.5 或 example.com）',
+          },
+        ]);
+      }
       return;
     }
     if (badPortWarning) return;
@@ -197,18 +238,77 @@ export const ProbePage: React.FC = () => {
     setRunning(true);
     setTraceError(null);
 
+    // True Hop-by-Hop Streaming Traceroute via Tauri v2 Channel
     if (execMode === 'native' && kind === 'traceroute') {
-      setTraceResult(null);
-      try {
-        const res = await nativeBridge.traceroute(parsed.host, traceMaxHops, Math.min(timeoutMs, 3000));
-        if (!stopRef.current) {
-          setTraceResult(res);
+      setTraceHops([]);
+      setTraceProbingHop(1);
+      setTraceMeta({
+        host: parsed.host,
+        targetIp: null,
+        elapsedMs: null,
+        reached: false,
+        cancelled: false,
+        rawNote: null,
+      });
+
+      const handleEvent = (ev: TraceStreamEvent) => {
+        if (ev.event === 'started') {
+          setTraceMeta((prev) => ({
+            host: ev.data.host,
+            targetIp: ev.data.targetIp,
+            elapsedMs: prev?.elapsedMs ?? null,
+            reached: false,
+            cancelled: false,
+            rawNote: null,
+          }));
+        } else if (ev.event === 'probing') {
+          setTraceProbingHop(ev.data.hop);
+        } else if (ev.event === 'hop') {
+          setTraceHops((prev) => {
+            const idx = prev.findIndex((h) => h.hop === ev.data.hop);
+            if (idx >= 0) {
+              const next = [...prev];
+              next[idx] = ev.data;
+              return next;
+            }
+            return [...prev, ev.data].sort((a, b) => a.hop - b.hop);
+          });
+        } else if (ev.event === 'done') {
+          setTraceProbingHop(null);
+          setTraceMeta((prev) => ({
+            host: ev.data.host,
+            targetIp: prev?.targetIp ?? null,
+            elapsedMs: ev.data.elapsedMs,
+            reached: ev.data.reached,
+            cancelled: ev.data.cancelled,
+            rawNote: ev.data.rawNote,
+          }));
         }
+      };
+
+      try {
+        const finalRes = await nativeBridge.tracerouteStream(
+          parsed.host,
+          traceMaxHops,
+          Math.min(timeoutMs, 3000),
+          handleEvent,
+        );
+        // Ensure final snapshot is reconciled even if last channel frame raced.
+        setTraceHops((prev) => (prev.length >= finalRes.hops.length ? prev : finalRes.hops));
+        setTraceMeta((prev) => ({
+          host: finalRes.host,
+          targetIp: prev?.targetIp ?? null,
+          elapsedMs: finalRes.elapsedMs,
+          reached: prev?.reached || finalRes.hops.some((h) => h.reached),
+          cancelled: prev?.cancelled ?? stopRef.current,
+          rawNote: prev?.rawNote ?? finalRes.rawNote,
+        }));
       } catch (err) {
         if (!stopRef.current) {
           setTraceError(err instanceof Error ? err.message : String(err));
         }
       } finally {
+        setTraceProbingHop(null);
         setRunning(false);
       }
       return;
@@ -269,7 +369,7 @@ export const ProbePage: React.FC = () => {
         const url = buildBrowserUrl();
         const isWs = kind === 'tcping' && (browserProto === 'ws' || browserProto === 'wss');
         const res = isWs ? await browserWsProbe(url, timeoutMs) : await browserHttpPing(url, timeoutMs, bustCache);
-        const coldHint = seq === 1 && res.ok ? ' · 首包含 DNS/TCP/TLS 握手' : '';
+        const coldHint = seq === 1 && res.ok ? ' · 首包含握手' : '';
         row = {
           seq,
           time: timeStr,
@@ -350,14 +450,14 @@ export const ProbePage: React.FC = () => {
   }, [samples]);
 
   const traceTsv = useMemo(() => {
-    if (!traceResult) return '';
+    if (traceHops.length === 0) return '';
     const header = '跳数\t节点IP\tRTT采样(ms)\t平均(ms)\t状态';
-    const rows = traceResult.hops.map(
+    const rows = traceHops.map(
       (h) =>
-        `${h.hop}\t${h.ip ?? '*'}\t${h.rttsMs.map((v) => v.toFixed(1)).join(', ') || '*'}\t${formatMs(h.avgMs)}\t${h.timedOut ? '超时' : '正常'}`,
+        `${h.hop}\t${h.ip ?? '*'}\t${h.rttsMs.map((v) => v.toFixed(1)).join(', ') || '*'}\t${formatMs(h.avgMs)}\t${h.reached ? '抵达终点' : h.timedOut ? '超时' : '正常'}`,
     );
     return [header, ...rows].join('\n');
-  }, [traceResult]);
+  }, [traceHops]);
 
   const cliHost = parsed.host || '223.5.5.5';
   const cliCount = count === 0 ? 4 : count;
@@ -385,6 +485,7 @@ export const ProbePage: React.FC = () => {
   const switchMode = (m: ExecMode) => {
     if (running) stop();
     setExecMode(m);
+    setEngineMenuOpen(false);
     if (m !== 'native' && kind === 'traceroute') {
       setKind('ping');
     }
@@ -395,156 +496,123 @@ export const ProbePage: React.FC = () => {
     }
   };
 
+  const engineLabel =
+    execMode === 'native'
+      ? 'Rust 原生引擎'
+      : execMode === 'browser'
+        ? '浏览器直连'
+        : execMode === 'agent'
+          ? '本机伴侣桥接'
+          : '终端命令生成';
+
+  const paramSummary =
+    kind === 'traceroute'
+      ? `${traceMaxHops} 跳 · ${(timeoutMs / 1000).toFixed(1)}s`
+      : `${count === 0 ? '持续' : `${count}次`} · ${(intervalMs / 1000).toFixed(1)}s`;
+
+  const engineOptions: Array<{ id: ExecMode; title: string; sub: string; tag: string }> = [
+    ...(isNative
+      ? [{ id: 'native' as ExecMode, title: 'Rust 原生引擎', sub: '直发真实 ICMP / 任意端口 TCPing / 逐跳流式路由追踪', tag: '推荐' }]
+      : []),
+    { id: 'browser', title: '浏览器直连', sub: '发起 HTTP(S) / WebSocket 应用层探测', tag: '免配置' },
+    ...(!isNative
+      ? [{ id: 'agent' as ExecMode, title: '本机伴侣桥接', sub: '通过 127.0.0.1 脚本执行真实 ICMP 与任意端口 TCPing', tag: agentHealth ? '已连' : '真ICMP' }]
+      : []),
+    { id: 'cli', title: '终端命令生成', sub: '生成 Windows / macOS / Linux 可复制探测命令', tag: 'CLI' },
+  ];
+
   return (
     <div className="stack">
       <PageHeader
-        title={isNative ? '连通诊断（Ping / TCPing / 路由追踪）' : '连通诊断（Ping / TCPing）'}
+        title="连通诊断"
         subtitle={
-          isNative
-            ? '内置 Rust 原生网络引擎，免配置直发 ICMP Ping、任意端口 TCPing 与逐跳路由追踪'
-            : '所有探测均在访客本机发起（无远程服务器中转）；按需切换浏览器直连或真 ICMP/TCPing 本机伴侣'
+          execMode === 'native'
+            ? 'Rust 原生引擎直发 ICMP Ping、任意端口 TCPing 与逐跳流式路由追踪'
+            : '所有探测均在本机发起，可右上随时切换探测执行引擎'
         }
-        badge={<Pill tone="ok">{isNative ? 'Rust 原生引擎' : '访客本机执行'}</Pill>}
-      />
-
-      <div className="mode-grid" role="tablist" aria-label="探测执行方式">
-        {isNative && (
-          <button
-            type="button"
-            className={`mode-card${execMode === 'native' ? ' active' : ''}`}
-            onClick={() => switchMode('native')}
-          >
-            <div className="mode-card-title">
-              <span className="row" style={{ gap: 6 }}>
-                <Cpu size={15} />
-                Rust 原生引擎
-              </span>
-              <Pill tone="ok" sq>免配置</Pill>
-            </div>
-            <div className="mode-card-desc">
-              直接调用桌面端 Rust 异步后端执行真实 ICMP Ping、22/3306 等任意端口 TCPing 与逐跳 Traceroute。
-            </div>
-          </button>
-        )}
-
-        <button
-          type="button"
-          className={`mode-card${execMode === 'browser' ? ' active' : ''}`}
-          onClick={() => switchMode('browser')}
-        >
-          <div className="mode-card-title">
-            <span className="row" style={{ gap: 6 }}>
-              <Globe size={15} />
-              浏览器直连
-            </span>
-            <Pill tone="ok" sq>免安装</Pill>
-          </div>
-          <div className="mode-card-desc">
-            由浏览器 / WebView 直接发 HTTP(S) / WebSocket 握手，测量包含 TLS 的应用层往返延迟。
-          </div>
-        </button>
-
-        {!isNative && (
-          <button
-            type="button"
-            className={`mode-card${execMode === 'agent' ? ' active' : ''}`}
-            onClick={() => switchMode('agent')}
-          >
-            <div className="mode-card-title">
-              <span className="row" style={{ gap: 6 }}>
-                <Laptop size={15} />
-                本机伴侣桥接
-              </span>
-              <Pill tone={agentHealth ? 'ok' : 'accent'} sq>{agentHealth ? '已连接' : '真 ICMP/TCP'}</Pill>
-            </div>
-            <div className="mode-card-desc">
-              连接运行在你电脑上的零依赖 127.0.0.1 脚本（Token 鉴权），支持真实 ICMP Ping 与 22/3306 等任意端口 TCPing。
-            </div>
-          </button>
-        )}
-
-        <button
-          type="button"
-          className={`mode-card${execMode === 'cli' ? ' active' : ''}`}
-          onClick={() => switchMode('cli')}
-        >
-          <div className="mode-card-title">
-            <span className="row" style={{ gap: 6 }}>
-              <Terminal size={15} />
-              本机命令 / 客户端
-            </span>
-            <Pill sq>一键复制</Pill>
-          </div>
-          <div className="mode-card-desc">
-            实时生成 Windows / macOS / Linux 终端命令，方便在服务器或跳板机中直接执行。
-          </div>
-        </button>
-      </div>
-
-      <div className="card">
-        <div className="row-wrap" style={{ justifyContent: 'space-between', marginBottom: 12 }}>
-          <div className="seg">
+        actions={
+          <div className="engine-menu-wrap" ref={menuWrapRef}>
             <button
               type="button"
-              className={`seg-btn${kind === 'ping' ? ' active' : ''}`}
-              onClick={() => {
-                if (running) stop();
-                setKind('ping');
-              }}
+              className={`engine-pill${execMode === 'native' ? ' native' : ''}`}
+              onClick={() => setEngineMenuOpen((v) => !v)}
+              aria-expanded={engineMenuOpen}
             >
-              {execMode === 'browser' ? 'HTTP(S) Ping' : 'ICMP Ping'}
+              <span className="engine-dot" />
+              {engineLabel}
+              <ChevronDown size={13} />
             </button>
-            <button
-              type="button"
-              className={`seg-btn${kind === 'tcping' ? ' active' : ''}`}
-              onClick={() => {
-                if (running) stop();
-                setKind('tcping');
-              }}
-            >
-              {execMode === 'browser' ? '端口握手探测 (HTTPS/WS)' : 'TCPing（任意端口）'}
-            </button>
-            {execMode === 'native' && (
-              <button
-                type="button"
-                className={`seg-btn${kind === 'traceroute' ? ' active' : ''}`}
-                onClick={() => {
-                  if (running) stop();
-                  setKind('traceroute');
-                }}
-              >
-                <Route size={13} />
-                路由追踪 (Traceroute)
-              </button>
+            {engineMenuOpen && (
+              <div className="engine-dropdown" role="menu">
+                {engineOptions.map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    className={`engine-opt${execMode === opt.id ? ' active' : ''}`}
+                    onClick={() => switchMode(opt.id)}
+                  >
+                    <div className="engine-opt-title">
+                      <span>{opt.title}</span>
+                      <Pill tone={execMode === opt.id ? 'accent' : 'neutral'} sq>{opt.tag}</Pill>
+                    </div>
+                    <div className="engine-opt-sub">{opt.sub}</div>
+                  </button>
+                ))}
+              </div>
             )}
           </div>
+        }
+      />
 
-          {execMode !== 'cli' && (
-            <div className="row-wrap" style={{ fontSize: 12 }}>
-              <span style={{ color: 'var(--muted)' }}>快捷目标：</span>
-              {(execMode === 'browser'
-                ? ['https://www.baidu.com', 'https://dns.alidns.com/resolve', 'https://github.com', 'https://www.cloudflare.com']
-                : ['223.5.5.5', '119.29.29.29', '1.1.1.1', 'github.com']
-              ).map((preset) => (
-                <button key={preset} type="button" className="chip" onClick={() => setTarget(preset)}>
-                  {preset.replace(/^https:\/\//, '').split('/')[0]}
-                </button>
-              ))}
-            </div>
+      {/* Sleek Single-Fold Command Deck */}
+      <div className="card">
+        {/* Equal-width non-wrapping 3-tab (or 2-tab) switcher */}
+        <div className={`seg-3${execMode !== 'native' ? ' seg-2' : ''}`} style={{ marginBottom: 12 }}>
+          <button
+            type="button"
+            className={`seg-btn${kind === 'ping' ? ' active' : ''}`}
+            onClick={() => {
+              if (running) stop();
+              setKind('ping');
+            }}
+          >
+            {execMode === 'browser' ? 'HTTP Ping' : 'ICMP Ping'}
+          </button>
+          <button
+            type="button"
+            className={`seg-btn${kind === 'tcping' ? ' active' : ''}`}
+            onClick={() => {
+              if (running) stop();
+              setKind('tcping');
+            }}
+          >
+            TCPing
+          </button>
+          {execMode === 'native' && (
+            <button
+              type="button"
+              className={`seg-btn${kind === 'traceroute' ? ' active' : ''}`}
+              onClick={() => {
+                if (running) stop();
+                setKind('traceroute');
+              }}
+            >
+              路由追踪
+            </button>
           )}
         </div>
 
-        <div className="row-wrap">
+        {/* Hero Target Bar + Inline :port + Collapsible Params + Flush-Right Primary CTA */}
+        <div className="cmd-bar">
           {execMode === 'browser' && kind === 'tcping' && (
             <select
               className="select select-sm"
-              style={{ height: 38, fontSize: 13 }}
+              style={{ height: 42, fontSize: 12.5, borderRadius: 12, flexShrink: 0 }}
               value={browserProto}
               onChange={(e) => {
                 const p = e.target.value as BrowserProto;
                 setBrowserProto(p);
-                if (p === 'http' || p === 'ws') setPort('80');
-                else setPort('443');
+                setPort(p === 'http' || p === 'ws' ? '80' : '443');
               }}
               aria-label="探测协议"
             >
@@ -554,42 +622,79 @@ export const ProbePage: React.FC = () => {
               <option value="ws">WS</option>
             </select>
           )}
-          <input
-            className="input mono flex-1"
-            style={{ minWidth: 200 }}
-            value={target}
-            onChange={(e) => setTarget(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && execMode !== 'cli' && !running) void start();
-            }}
-            placeholder={execMode === 'browser' ? '输入域名或 URL，如 https://www.baidu.com' : '输入 IP 或域名，如 223.5.5.5 / github.com'}
-          />
-          {kind === 'tcping' && (
+
+          <div className="cmd-input-wrap">
             <input
-              className="input mono"
-              style={{ width: 96 }}
-              value={port}
-              onChange={(e) => setPort(e.target.value.replace(/\D/g, '').slice(0, 5))}
-              placeholder="端口"
-              aria-label="端口号"
+              className="cmd-input mono"
+              value={target}
+              onChange={(e) => setTarget(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && execMode !== 'cli' && !running) void start();
+              }}
+              placeholder={execMode === 'browser' ? '输入域名或 URL，如 https://www.baidu.com' : '输入 IP 或域名，如 223.5.5.5'}
+              aria-label="目标主机"
             />
-          )}
+            {kind === 'tcping' && (
+              <>
+                <span className="cmd-port-sep">:</span>
+                <input
+                  className="cmd-port-input"
+                  value={port}
+                  onChange={(e) => setPort(e.target.value.replace(/\D/g, '').slice(0, 5))}
+                  placeholder="443"
+                  aria-label="端口号"
+                />
+              </>
+            )}
+          </div>
+
+          <button
+            type="button"
+            className={`cmd-gear${showParams ? ' open' : ''}`}
+            onClick={() => setShowParams((v) => !v)}
+            title="探测参数配置"
+          >
+            <SlidersHorizontal size={14} />
+            <span className="cmd-gear-text mono">{paramSummary}</span>
+            {showParams ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+          </button>
+
           {execMode !== 'cli' && (
             <button
               type="button"
-              className={`btn${running ? ' btn-danger' : ' btn-cta'}`}
+              className={`btn cmd-cta${running ? ' btn-danger' : ' btn-cta'}`}
               disabled={badPortWarning}
               onClick={running ? stop : () => void start()}
             >
               {running ? <Square size={14} /> : <Play size={14} />}
-              {running ? '停止' : '开始探测'}
+              {running ? '停止' : kind === 'traceroute' ? '开始追踪' : '开始探测'}
             </button>
           )}
         </div>
 
+        {/* Clean Single-Line Preset Strip */}
+        {execMode !== 'cli' && (
+          <div className="chip-strip">
+            <span className="chip-strip-label">快捷目标：</span>
+            {(execMode === 'browser'
+              ? ['https://www.baidu.com', 'https://dns.alidns.com/resolve', 'https://github.com', 'https://www.cloudflare.com']
+              : ['223.5.5.5', '119.29.29.29', '1.1.1.1', 'github.com']
+            ).map((preset) => (
+              <button
+                key={preset}
+                type="button"
+                className={`chip mono${target === preset ? ' active' : ''}`}
+                onClick={() => setTarget(preset)}
+              >
+                {preset.replace(/^https:\/\//, '').split('/')[0]}
+              </button>
+            ))}
+          </div>
+        )}
+
         {kind === 'tcping' && (
-          <div className="row-wrap" style={{ marginTop: 8 }}>
-            <span style={{ fontSize: 12, color: 'var(--muted)' }}>常用端口：</span>
+          <div className="chip-strip" style={{ marginTop: 8 }}>
+            <span className="chip-strip-label">常用端口：</span>
             {PRESET_PORTS.map((p) => {
               const blocked = execMode === 'browser' && BROWSER_BAD_PORTS.has(p);
               return (
@@ -598,7 +703,7 @@ export const ProbePage: React.FC = () => {
                   type="button"
                   className={`chip mono${effectivePort === p ? ' active' : ''}`}
                   onClick={() => setPort(String(p))}
-                  title={blocked ? '该端口受浏览器安全策略禁用，请切换至「本机伴侣桥接」或客户端' : `端口 ${p}`}
+                  title={blocked ? '该端口受浏览器安全策略禁用，请使用原生客户端或伴侣' : `端口 ${p}`}
                 >
                   {p}
                   {blocked ? ' · 需伴侣' : ''}
@@ -608,82 +713,85 @@ export const ProbePage: React.FC = () => {
           </div>
         )}
 
-        <div className="row-wrap" style={{ marginTop: 12 }}>
-          {kind === 'traceroute' ? (
-            <>
-              <label className="row" style={{ fontSize: 12, color: 'var(--ink-2)' }}>
-                最大跳数
-                <select className="select select-sm" value={traceMaxHops} onChange={(e) => setTraceMaxHops(Number(e.target.value))}>
-                  <option value={15}>15 跳</option>
-                  <option value={20}>20 跳</option>
-                  <option value={30}>30 跳</option>
-                </select>
-              </label>
-              <label className="row" style={{ fontSize: 12, color: 'var(--ink-2)' }}>
-                每跳超时
-                <select className="select select-sm" value={timeoutMs} onChange={(e) => setTimeoutMs(Number(e.target.value))}>
-                  <option value={1000}>1 秒</option>
-                  <option value={1500}>1.5 秒</option>
-                  <option value={2500}>2.5 秒</option>
-                </select>
-              </label>
-            </>
-          ) : (
-            <>
-              <label className="row" style={{ fontSize: 12, color: 'var(--ink-2)' }}>
-                次数
-                <select className="select select-sm" value={count} onChange={(e) => setCount(Number(e.target.value))}>
-                  <option value={4}>4 次</option>
-                  <option value={6}>6 次</option>
-                  <option value={10}>10 次</option>
-                  <option value={20}>20 次</option>
-                  {execMode !== 'cli' && <option value={0}>持续探测</option>}
-                </select>
-              </label>
-              {execMode !== 'cli' && (
-                <>
-                  <label className="row" style={{ fontSize: 12, color: 'var(--ink-2)' }}>
-                    间隔
-                    <select className="select select-sm" value={intervalMs} onChange={(e) => setIntervalMs(Number(e.target.value))}>
-                      <option value={500}>0.5 秒</option>
-                      <option value={1000}>1 秒</option>
-                      <option value={2000}>2 秒</option>
-                    </select>
+        {/* Collapsible Parameter Drawer */}
+        {showParams && (
+          <div className={`cmd-drawer${kind === 'traceroute' ? '' : ' cmd-drawer-3'}`}>
+            {kind === 'traceroute' ? (
+              <>
+                <div>
+                  <label className="label">最大跳数</label>
+                  <select className="select" value={traceMaxHops} onChange={(e) => setTraceMaxHops(Number(e.target.value))}>
+                    <option value={15}>15 跳</option>
+                    <option value={20}>20 跳</option>
+                    <option value={30}>30 跳</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="label">每跳超时</label>
+                  <select className="select" value={timeoutMs} onChange={(e) => setTimeoutMs(Number(e.target.value))}>
+                    <option value={1000}>1.0 秒</option>
+                    <option value={1500}>1.5 秒</option>
+                    <option value={2500}>2.5 秒</option>
+                  </select>
+                </div>
+              </>
+            ) : (
+              <>
+                <div>
+                  <label className="label">探测次数</label>
+                  <select className="select" value={count} onChange={(e) => setCount(Number(e.target.value))}>
+                    <option value={4}>4 次</option>
+                    <option value={6}>6 次</option>
+                    <option value={10}>10 次</option>
+                    <option value={20}>20 次</option>
+                    {execMode !== 'cli' && <option value={0}>持续探测</option>}
+                  </select>
+                </div>
+                {execMode !== 'cli' && (
+                  <>
+                    <div>
+                      <label className="label">发包间隔</label>
+                      <select className="select" value={intervalMs} onChange={(e) => setIntervalMs(Number(e.target.value))}>
+                        <option value={500}>0.5 秒</option>
+                        <option value={1000}>1.0 秒</option>
+                        <option value={2000}>2.0 秒</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="label">单次超时</label>
+                      <select className="select" value={timeoutMs} onChange={(e) => setTimeoutMs(Number(e.target.value))}>
+                        <option value={1500}>1.5 秒</option>
+                        <option value={2500}>2.5 秒</option>
+                        <option value={5000}>5.0 秒</option>
+                      </select>
+                    </div>
+                  </>
+                )}
+                {execMode === 'browser' && kind === 'ping' && (
+                  <label className="row" style={{ fontSize: 12, color: 'var(--ink-2)', cursor: 'pointer', gridColumn: '1 / -1' }}>
+                    <input type="checkbox" checked={bustCache} onChange={(e) => setBustCache(e.target.checked)} />
+                    附加随机参数防缓存（?_np=）
                   </label>
-                  <label className="row" style={{ fontSize: 12, color: 'var(--ink-2)' }}>
-                    超时
-                    <select className="select select-sm" value={timeoutMs} onChange={(e) => setTimeoutMs(Number(e.target.value))}>
-                      <option value={1500}>1.5 秒</option>
-                      <option value={2500}>2.5 秒</option>
-                      <option value={5000}>5 秒</option>
-                    </select>
-                  </label>
-                </>
-              )}
-              {execMode === 'browser' && kind === 'ping' && (
-                <label className="row" style={{ fontSize: 12, color: 'var(--ink-2)', cursor: 'pointer' }}>
-                  <input type="checkbox" checked={bustCache} onChange={(e) => setBustCache(e.target.checked)} />
-                  附加随机参数防缓存（?_np=）
-                </label>
-              )}
-            </>
-          )}
-        </div>
+                )}
+              </>
+            )}
+          </div>
+        )}
       </div>
 
       {execMode === 'browser' && (
         <Banner tone={badPortWarning || mixedContentWarning ? 'warn' : 'accent'}>
           {badPortWarning ? (
             <>
-              端口 <strong className="mono">{effectivePort}</strong> 属于 WHATWG 浏览器禁用端口（如 22/23/25/53/110/143 等），任何网页均无法直接发起连接。请切换到上方的 <strong>「本机伴侣桥接」</strong> 或使用客户端执行真 TCPing。
+              端口 <strong className="mono">{effectivePort}</strong> 属于浏览器禁用端口，请切换到右上角的 <strong>{isNative ? 'Rust 原生引擎' : '本机伴侣桥接'}</strong> 执行真 TCPing。
             </>
           ) : mixedContentWarning ? (
             <>
-              当前页面通过 <strong>HTTPS</strong> 加载，浏览器安全策略会阻止直接请求远程明文 <span className="mono">http://</span> / <span className="mono">ws://</span>（混合内容限制）。请改用 HTTPS/WSS 协议，或切换至「本机伴侣桥接」。
+              HTTPS 页面禁止直接请求明文 <span className="mono">http://</span> / <span className="mono">ws://</span>，请改用 HTTPS/WSS 或切换引擎。
             </>
           ) : (
             <>
-              <strong>能力说明（如实提示）：</strong>浏览器直连模式由你的设备直接发包，但测的是 <strong>HTTP(S) / WebSocket 应用层往返耗时</strong>（首包含 DNS + TCP + TLS 握手，通常会比原生 ICMP Ping 略高；<span className="mono">no-cors</span> 模式下无法读取具体 HTTP 状态码）。需要精确 ICMP Ping 或 22/3306 等端口探测时，请切换到「本机伴侣桥接」或下载客户端。
+              <strong>浏览器直连提示：</strong>测量的是 HTTP(S) / WebSocket 应用层往返耗时；需要真实 ICMP Ping 或任意端口探测请切换引擎。
             </>
           )}
         </Banner>
@@ -726,7 +834,7 @@ export const ProbePage: React.FC = () => {
                   type="password"
                   value={agentCfg.token}
                   onChange={(e) => updateAgent({ token: e.target.value })}
-                  placeholder="粘贴启动后打印的 48 位十六进制 Token"
+                  placeholder="粘贴启动后打印的 Token"
                 />
                 <button type="button" className="btn btn-cta btn-sq" onClick={() => void verifyAgent()} disabled={agentChecking}>
                   {agentChecking ? <RefreshCw size={14} className="spin" /> : '测试连接'}
@@ -738,7 +846,7 @@ export const ProbePage: React.FC = () => {
           <div className="row-wrap" style={{ marginTop: 8, justifyContent: 'space-between' }}>
             <label className="row" style={{ fontSize: 12, color: 'var(--muted)', cursor: 'pointer' }}>
               <input type="checkbox" checked={agentCfg.remember} onChange={(e) => updateAgent({ remember: e.target.checked })} />
-              记住连接信息到本机浏览器（默认仅当前标签页有效）
+              记住连接信息到本机浏览器
             </label>
             {agentStatusMsg && (
               <span style={{ fontSize: 12, color: agentHealth ? 'var(--ok)' : 'var(--err)', fontWeight: 600 }}>
@@ -750,8 +858,8 @@ export const ProbePage: React.FC = () => {
           {showGuide && (
             <div style={{ marginTop: 12, paddingTop: 12, borderTop: '1px solid var(--border)' }}>
               <div style={{ fontSize: 12.5, color: 'var(--ink-2)', marginBottom: 8 }}>
-                <strong>两步开启真 ICMP Ping & 任意端口 TCPing（需 Node.js 18+，零第三方依赖）：</strong>
-                脚本仅监听 <span className="mono">127.0.0.1</span>（不对外暴露），且每次启动都会生成随机密钥，防止任意网页调用你的本机网络。
+                <strong>两步开启真 ICMP Ping & 任意端口 TCPing（需 Node.js 18+）：</strong>
+                脚本仅监听 <span className="mono">127.0.0.1</span> 并使用一次性随机 Token。
               </div>
               <div className="row-wrap">
                 <a href="./downloads/netpulse-agent.mjs" download="netpulse-agent.mjs" className="btn btn-sm btn-sq">
@@ -760,9 +868,6 @@ export const ProbePage: React.FC = () => {
                 </a>
                 <code className="pill sq mono" style={{ padding: '6px 10px' }}>node netpulse-agent.mjs</code>
                 <CopyButton text="node netpulse-agent.mjs" label="复制启动命令" />
-              </div>
-              <div style={{ fontSize: 11.5, color: 'var(--muted)', marginTop: 8 }}>
-                提示：Chrome / Edge / Firefox 均允许 HTTPS 网页访问本机 <span className="mono">http://127.0.0.1</span>；若 Safari 在 HTTPS 页面下拦截本地回环请求，建议改用 Chrome/Edge 或直接下载 NetPulse 原生客户端。
               </div>
             </div>
           )}
@@ -780,96 +885,177 @@ export const ProbePage: React.FC = () => {
               <pre className="code-block">{b.cmd}</pre>
             </div>
           ))}
-          <div className="card" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
-            <div>
-              <strong>想免命令行直接看图表、多目标对比和 MTR 路由追踪？</strong>
-              <div style={{ fontSize: 12, color: 'var(--muted)', marginTop: 2 }}>
-                下载 NetPulse {CLIENT_VERSION}（Windows 绿色免安装 / macOS / Linux）。
+          {!isNative && (
+            <div className="card" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
+              <div>
+                <strong>想免命令行直接看实时图表和逐跳流式路由追踪？</strong>
+                <div style={{ fontSize: 12, color: 'var(--muted)', marginTop: 2 }}>
+                  下载 NetPulse {CLIENT_VERSION} 原生客户端。
+                </div>
               </div>
+              <a href={RELEASES_URL} target="_blank" rel="noreferrer" className="btn btn-cta btn-sm">
+                <Download size={13} />
+                下载客户端
+              </a>
             </div>
-            <a href={RELEASES_URL} target="_blank" rel="noreferrer" className="btn btn-cta btn-sm">
-              <Download size={13} />
-              下载客户端
-            </a>
-          </div>
+          )}
         </div>
       ) : execMode === 'native' && kind === 'traceroute' ? (
         <div className="stack">
           {traceError && <Banner tone="err">{traceError}</Banner>}
-          {traceResult && (
-            <div className="stat-grid">
-              <StatBox label="目标主机" value={traceResult.host} />
-              <StatBox label="捕获跳数" value={String(traceResult.hops.length)} tone="accent" />
+
+          {(traceMeta || traceHops.length > 0) && (
+            <div className="kpi-4">
+              <StatBox
+                label="目标主机"
+                value={<span style={{ fontSize: 14 }}>{traceMeta?.host || parsed.host}</span>}
+              />
+              <StatBox
+                label="已捕获跳数"
+                value={String(traceHops.length)}
+                tone="accent"
+              />
               <StatBox
                 label="有效响应跳"
-                value={String(traceResult.hops.filter((h) => !h.timedOut).length)}
+                value={String(traceHops.filter((h) => !h.timedOut).length)}
                 tone="ok"
               />
-              <StatBox label="总耗时" value={`${(traceResult.elapsedMs / 1000).toFixed(1)} s`} />
+              <StatBox
+                label="状态 / 耗时"
+                value={
+                  running
+                    ? `探测 #${traceProbingHop ?? traceHops.length + 1}`
+                    : traceMeta?.elapsedMs != null
+                      ? `${(traceMeta.elapsedMs / 1000).toFixed(1)} s`
+                      : '—'
+                }
+                tone={traceMeta?.reached ? 'ok' : undefined}
+              />
             </div>
           )}
+
           <div className="card card-tight">
-            <div className="row-wrap" style={{ justifyContent: 'space-between', padding: '10px 14px', borderBottom: '1px solid var(--border)' }}>
-              <strong style={{ fontSize: 13.5 }}>逐跳路由追踪结果</strong>
-              {traceResult && traceResult.hops.length > 0 && (
-                <CopyButton text={traceTsv} label="复制 TSV" toastMsg="已复制路由追踪结果" />
-              )}
-            </div>
-            {running ? (
-              <div className="empty-state">
-                <RefreshCw size={16} className="spin" style={{ marginRight: 8, verticalAlign: 'middle' }} />
-                正在执行系统免 root 路由追踪，通常需要 5–20 秒...
+            <div className="row-wrap" style={{ justifyContent: 'space-between', padding: '12px 16px', borderBottom: '1px solid var(--border)' }}>
+              <div className="row" style={{ gap: 8 }}>
+                <strong style={{ fontSize: 13.5 }}>逐跳路由轨迹</strong>
+                {running ? (
+                  <Pill tone="accent">
+                    <span className="pulse-dot" />
+                    正在探测第 #{traceProbingHop ?? traceHops.length + 1} 跳…
+                  </Pill>
+                ) : traceMeta?.reached ? (
+                  <Pill tone="ok">✓ 已抵达目标</Pill>
+                ) : traceMeta?.cancelled ? (
+                  <Pill tone="warn">已手动停止</Pill>
+                ) : null}
               </div>
-            ) : !traceResult ? (
-              <div className="empty-state">输入目标 IP 或域名，点击「开始探测」运行 Rust 原生路由追踪</div>
-            ) : traceResult.hops.length === 0 ? (
-              <div className="empty-state">未解析到有效跳数{traceResult.rawNote ? `：${traceResult.rawNote}` : ''}</div>
+              <div className="row" style={{ gap: 6 }}>
+                {traceHops.length > 0 && (
+                  <>
+                    <CopyButton text={traceTsv} label="复制 TSV" toastMsg="已复制路由追踪结果" />
+                    {!running && (
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-sq"
+                        onClick={() => {
+                          setTraceHops([]);
+                          setTraceMeta(null);
+                        }}
+                      >
+                        <Trash2 size={13} />
+                        清空
+                      </button>
+                    )}
+                  </>
+                )}
+              </div>
+            </div>
+
+            {traceHops.length === 0 && !running ? (
+              <div className="empty-state">
+                {traceMeta?.rawNote
+                  ? `未解析到有效跳数：${traceMeta.rawNote}`
+                  : '输入目标 IP 或域名，点击「开始追踪」逐跳实时查看路由轨迹'}
+              </div>
             ) : (
               <>
                 <div className="table-wrap desktop-only-table">
                   <table className="np-table">
                     <thead>
                       <tr>
-                        <th>跳数</th>
+                        <th style={{ width: 64 }}>跳数</th>
                         <th>节点 IP</th>
-                        <th>RTT 采样 (ms)</th>
+                        <th>RTT 采样</th>
                         <th className="num">平均延迟</th>
                         <th>状态</th>
                       </tr>
                     </thead>
                     <tbody>
-                      {traceResult.hops.map((h) => (
-                        <tr key={h.hop}>
-                          <td className="mono" style={{ color: 'var(--muted)' }}>{h.hop}</td>
-                          <td className="mono" style={{ fontWeight: 600 }}>{h.ip ?? '*'}</td>
+                      {traceHops.map((h) => (
+                        <tr key={h.hop} className="hop-enter">
+                          <td className="mono" style={{ color: 'var(--muted)' }}>#{h.hop}</td>
+                          <td className="mono" style={{ fontWeight: 700 }}>{h.ip ?? '*'}</td>
                           <td className="mono" style={{ fontSize: 12, color: 'var(--ink-2)' }}>
-                            {h.rttsMs.length > 0 ? h.rttsMs.map((v) => `${v.toFixed(1)} ms`).join(' / ') : '* * *'}
+                            {h.rttsMs.length > 0 ? h.rttsMs.map((v) => `${v.toFixed(1)} ms`).join(' / ') : '* *'}
                           </td>
-                          <td className="num mono" style={{ fontWeight: 700 }}>{formatMs(h.avgMs)}</td>
+                          <td className="num" style={{ fontWeight: 700 }}>{h.avgMs != null ? `${formatMs(h.avgMs)} ms` : '—'}</td>
                           <td>
-                            <Pill tone={h.timedOut ? 'warn' : 'ok'} sq>{h.timedOut ? '超时 / 隐藏' : '正常'}</Pill>
+                            {h.reached ? (
+                              <Pill tone="ok" sq>✓ 抵达终点</Pill>
+                            ) : h.timedOut ? (
+                              <Pill tone="warn" sq>超时 / 隐藏</Pill>
+                            ) : (
+                              <Pill tone="ok" sq>正常</Pill>
+                            )}
                           </td>
                         </tr>
                       ))}
+                      {running && traceProbingHop != null && (
+                        <tr style={{ background: 'var(--surface-2)' }}>
+                          <td className="mono" style={{ color: 'var(--accent)', fontWeight: 700 }}>#{traceProbingHop}</td>
+                          <td colSpan={4} style={{ color: 'var(--muted)' }}>
+                            <span className="row" style={{ gap: 8 }}>
+                              <span className="pulse-dot" />
+                              等待第 {traceProbingHop} 跳 ICMP 回包…
+                            </span>
+                          </td>
+                        </tr>
+                      )}
                     </tbody>
                   </table>
                 </div>
+
                 <div className="mobile-log-list">
-                  {traceResult.hops.map((h) => (
-                    <div key={h.hop} className="mobile-log-row">
+                  {traceHops.map((h) => (
+                    <div key={h.hop} className="mobile-log-row hop-enter">
                       <div className="mobile-log-top">
                         <div className="mobile-log-meta">
                           <span className="mono" style={{ color: 'var(--muted)', fontSize: 12 }}>#{h.hop}</span>
                           <span className="mono" style={{ fontWeight: 700, fontSize: 13 }}>{h.ip ?? '*'}</span>
-                          <Pill tone={h.timedOut ? 'warn' : 'ok'} sq>{h.timedOut ? '超时' : '正常'}</Pill>
+                          {h.reached ? (
+                            <Pill tone="ok" sq>✓ 终点</Pill>
+                          ) : (
+                            <Pill tone={h.timedOut ? 'warn' : 'ok'} sq>{h.timedOut ? '超时' : '正常'}</Pill>
+                          )}
                         </div>
                         <span className="mono mobile-log-rtt">{h.avgMs != null ? `${formatMs(h.avgMs)} ms` : '—'}</span>
                       </div>
                       <div className="mobile-log-sub mono">
-                        {h.rttsMs.length > 0 ? `采样：${h.rttsMs.map((v) => `${v.toFixed(1)} ms`).join(' / ')}` : '* * * 节点未返回 ICMP 超时报文'}
+                        {h.rttsMs.length > 0 ? `采样：${h.rttsMs.map((v) => `${v.toFixed(1)} ms`).join(' / ')}` : '* * 节点未返回 ICMP 超时报文'}
                       </div>
                     </div>
                   ))}
+                  {running && traceProbingHop != null && (
+                    <div className="mobile-log-row" style={{ background: 'var(--surface-2)' }}>
+                      <div className="mobile-log-top">
+                        <div className="mobile-log-meta">
+                          <span className="mono" style={{ color: 'var(--accent)', fontWeight: 700, fontSize: 12 }}>#{traceProbingHop}</span>
+                          <span className="pulse-dot" />
+                          <span style={{ fontSize: 12.5, color: 'var(--muted)' }}>等待第 {traceProbingHop} 跳回包…</span>
+                        </div>
+                      </div>
+                    </div>
+                  )}
                 </div>
               </>
             )}
@@ -877,18 +1063,27 @@ export const ProbePage: React.FC = () => {
         </div>
       ) : (
         <>
-          <div className="stat-grid">
+          <div className="kpi-4">
             <StatBox label="已发 / 成功" value={`${stats.sent} / ${stats.ok}`} />
             <StatBox
               label="丢包率"
               value={`${stats.lossPct.toFixed(0)}%`}
               tone={stats.sent === 0 ? undefined : stats.lossPct >= 50 ? 'err' : stats.lossPct > 0 ? 'warn' : 'ok'}
             />
-            <StatBox label="最近 (ms)" value={formatMs(stats.last)} />
-            <StatBox label="平均 (ms)" value={formatMs(stats.avg)} tone={stats.avg !== null ? 'accent' : undefined} />
-            <StatBox label="最快 (ms)" value={formatMs(stats.best)} tone={stats.best !== null ? 'ok' : undefined} />
-            <StatBox label="最慢 (ms)" value={formatMs(stats.worst)} />
-            <StatBox label="抖动 (ms)" value={formatMs(stats.stdev)} />
+            <StatBox
+              label="平均延迟"
+              value={stats.avg !== null ? `${formatMs(stats.avg)} ms` : '—'}
+              tone={stats.avg !== null ? 'accent' : undefined}
+            />
+            <StatBox
+              label="最快 / 抖动"
+              value={
+                stats.best !== null
+                  ? `${formatMs(stats.best)} / ±${formatMs(stats.stdev)}`
+                  : '—'
+              }
+              tone={stats.best !== null ? 'ok' : undefined}
+            />
           </div>
 
           <div className="card">

@@ -57,7 +57,7 @@ pub fn parse_ping_output(stdout: &str, ok_exit: bool) -> (Option<String>, Option
 
     for line in stdout.lines() {
         let trimmed = line.trim();
-        // Extract IP inside `(...)` or `[...]` on header/reply lines
+        // Extract IP inside `(...)` or `[...]` on header/reply lines, or `from <ip>:`
         if ip.is_none() {
             for (open, close) in [('(', ')'), ('[', ']')] {
                 if let Some(s) = trimmed.find(open) {
@@ -68,6 +68,15 @@ pub fn parse_ping_output(stdout: &str, ok_exit: bool) -> (Option<String>, Option
                             break;
                         }
                     }
+                }
+            }
+        }
+        if ip.is_none() {
+            for tok in trimmed.split_whitespace() {
+                let cand = tok.trim_matches(|c| matches!(c, '(' | ')' | '[' | ']' | ':' | ','));
+                if cand.parse::<std::net::IpAddr>().is_ok() {
+                    ip = Some(cand.to_string());
+                    break;
                 }
             }
         }
@@ -343,6 +352,154 @@ pub fn parse_traceroute_output(stdout: &str) -> Vec<TraceHop> {
     hops
 }
 
+/// Parses a single `/system/bin/ping -c 1 -t <ttl>` reply (used for rootless Android traceroute).
+/// Returns `(hop_ip, rtt_ms, reached_destination)`.
+pub fn parse_ttl_ping_reply(stdout: &str, ok_exit: bool) -> (Option<String>, Option<f64>, bool) {
+    let (ip, rtt, _ttl) = parse_ping_output(stdout, ok_exit);
+    if ok_exit || rtt.is_some() {
+        return (ip, rtt, true);
+    }
+    // Parse intermediate router `From 10.0.0.1 icmp_seq=1 Time to live exceeded`
+    // or `From gw.isp.net (202.97.1.1) icmp_seq=1 Time to live exceeded`
+    for line in stdout.lines() {
+        let lower = line.to_ascii_lowercase();
+        if lower.contains("time to live exceeded")
+            || lower.contains("time exceeded")
+            || lower.contains("ttl exceeded")
+        {
+            for tok in line.split_whitespace() {
+                let clean = tok.trim_matches(|c| matches!(c, '(' | ')' | '[' | ']' | ':' | ','));
+                if clean.parse::<std::net::IpAddr>().is_ok() {
+                    return (Some(clean.to_string()), None, false);
+                }
+            }
+        }
+    }
+    (None, None, false)
+}
+
+#[allow(dead_code)]
+async fn run_android_ttl_traceroute(
+    clean_host: String,
+    hops_limit: u8,
+    per_hop_ms: u64,
+) -> Result<TracerouteResult, String> {
+    let started = Instant::now();
+    let sec = per_hop_ms.div_ceil(1000).max(1).to_string();
+    let mut hops: Vec<TraceHop> = Vec::new();
+    let mut consecutive_timeouts: u8 = 0;
+
+    // Probe in concurrent waves of 4 TTLs so a 16-hop Android trace finishes in ~3-5s!
+    let mut ttl_start: u8 = 1;
+    while ttl_start <= hops_limit {
+        let ttl_end = (ttl_start.saturating_add(3)).min(hops_limit);
+        let mut wave_handles = Vec::new();
+        for ttl in ttl_start..=ttl_end {
+            let host_c = clean_host.clone();
+            let sec_c = sec.clone();
+            wave_handles.push(tokio::spawn(async move {
+                let mut hop_ip: Option<String> = None;
+                let mut rtts: Vec<f64> = Vec::new();
+                let mut reached = false;
+
+                // 2 quick probes per hop
+                for _ in 0..2 {
+                    let t0 = Instant::now();
+                    let mut cmd = Command::new("/system/bin/ping");
+                    cmd.args([
+                        "-c",
+                        "1",
+                        "-t",
+                        &ttl.to_string(),
+                        "-W",
+                        &sec_c,
+                        &host_c,
+                    ]);
+                    configure_hidden_command(&mut cmd);
+                    let out = match tokio::time::timeout(
+                        Duration::from_millis(per_hop_ms + 1200),
+                        cmd.output(),
+                    )
+                    .await
+                    {
+                        Ok(Ok(o)) => o,
+                        _ => continue,
+                    };
+                    let stdout = String::from_utf8_lossy(&out.stdout);
+                    let stderr = String::from_utf8_lossy(&out.stderr);
+                    let combined = format!("{stdout}\n{stderr}");
+                    let (ip_opt, rtt_opt, is_dest) =
+                        parse_ttl_ping_reply(&combined, out.status.success());
+                    if let Some(ip) = ip_opt {
+                        let measured = rtt_opt
+                            .unwrap_or_else(|| (t0.elapsed().as_secs_f64() * 1000.0 * 100.0).round() / 100.0);
+                        hop_ip = Some(ip);
+                        rtts.push(measured);
+                        if is_dest {
+                            reached = true;
+                        }
+                    }
+                }
+
+                let avg_ms = if rtts.is_empty() {
+                    None
+                } else {
+                    let sum: f64 = rtts.iter().sum();
+                    Some(((sum / rtts.len() as f64) * 100.0).round() / 100.0)
+                };
+                let timed_out = hop_ip.is_none() && rtts.is_empty();
+                (
+                    TraceHop {
+                        hop: ttl,
+                        ip: hop_ip,
+                        rtts_ms: rtts,
+                        avg_ms,
+                        timed_out,
+                    },
+                    reached,
+                )
+            }));
+        }
+
+        let mut wave_results = Vec::new();
+        for h in wave_handles {
+            if let Ok(item) = h.await {
+                wave_results.push(item);
+            }
+        }
+        wave_results.sort_by_key(|(hop, _)| hop.hop);
+
+        let mut done = false;
+        for (hop, reached) in wave_results {
+            if hop.timed_out {
+                consecutive_timeouts = consecutive_timeouts.saturating_add(1);
+            } else {
+                consecutive_timeouts = 0;
+            }
+            hops.push(hop);
+            if reached {
+                done = true;
+                break;
+            }
+            if hops.len() >= 6 && consecutive_timeouts >= 5 {
+                done = true;
+                break;
+            }
+        }
+        if done {
+            break;
+        }
+        ttl_start = ttl_end.saturating_add(1);
+    }
+
+    Ok(TracerouteResult {
+        host: clean_host,
+        hops,
+        elapsed_ms: started.elapsed().as_millis() as u64,
+        raw_note: None,
+    })
+}
+
 #[tauri::command]
 pub async fn native_traceroute(
     host: String,
@@ -350,11 +507,16 @@ pub async fn native_traceroute(
     timeout_ms: Option<u64>,
 ) -> Result<TracerouteResult, String> {
     let clean_host = validate_host(&host)?;
-    if cfg!(any(target_os = "android", target_os = "ios")) {
-        return Err("移动端系统沙盒不支持调用系统 traceroute 命令行，请在 Windows / macOS / Linux 桌面端使用".to_string());
-    }
     let hops_limit = max_hops.unwrap_or(20).clamp(1, 30);
     let per_hop_ms = timeout_ms.unwrap_or(1500).clamp(500, 5000);
+
+    if cfg!(target_os = "ios") {
+        return Err("iOS 系统沙盒限制调用系统 ICMP 探测子进程，请在桌面端或 Android 端使用路由追踪".to_string());
+    }
+    if cfg!(target_os = "android") {
+        return run_android_ttl_traceroute(clean_host, hops_limit, per_hop_ms).await;
+    }
+
     let started = Instant::now();
 
     let mut cmd = if cfg!(target_os = "windows") {
@@ -458,5 +620,16 @@ mod tests {
         assert!(hops[1].timed_out);
         assert_eq!(hops[2].ip.as_deref(), Some("10.0.0.1"));
         assert_eq!(hops[2].rtts_ms, vec![0.5, 1.0, 2.0]);
+
+        let android_ttl = "PING 223.5.5.5 (223.5.5.5) 56(84) bytes of data.\nFrom 10.20.0.1 icmp_seq=1 Time to live exceeded\n";
+        let (hip, _, reached) = parse_ttl_ping_reply(android_ttl, false);
+        assert_eq!(hip.as_deref(), Some("10.20.0.1"));
+        assert!(!reached);
+
+        let android_dest = "64 bytes from 223.5.5.5: icmp_seq=1 ttl=50 time=24.4 ms";
+        let (dip, drtt, reached2) = parse_ttl_ping_reply(android_dest, true);
+        assert_eq!(dip.as_deref(), Some("223.5.5.5"));
+        assert_eq!(drtt, Some(24.4));
+        assert!(reached2);
     }
 }

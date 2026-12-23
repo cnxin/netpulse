@@ -825,34 +825,53 @@ export const ProbePage: React.FC = () => {
             ) : traceResult.hops.length === 0 ? (
               <div className="empty-state">未解析到有效跳数{traceResult.rawNote ? `：${traceResult.rawNote}` : ''}</div>
             ) : (
-              <div className="table-wrap">
-                <table className="np-table">
-                  <thead>
-                    <tr>
-                      <th>跳数</th>
-                      <th>节点 IP</th>
-                      <th>RTT 采样 (ms)</th>
-                      <th className="num">平均延迟</th>
-                      <th>状态</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {traceResult.hops.map((h) => (
-                      <tr key={h.hop}>
-                        <td className="mono" style={{ color: 'var(--muted)' }}>{h.hop}</td>
-                        <td className="mono" style={{ fontWeight: 600 }}>{h.ip ?? '*'}</td>
-                        <td className="mono" style={{ fontSize: 12, color: 'var(--ink-2)' }}>
-                          {h.rttsMs.length > 0 ? h.rttsMs.map((v) => `${v.toFixed(1)} ms`).join(' / ') : '* * *'}
-                        </td>
-                        <td className="num mono" style={{ fontWeight: 700 }}>{formatMs(h.avgMs)}</td>
-                        <td>
-                          <Pill tone={h.timedOut ? 'warn' : 'ok'} sq>{h.timedOut ? '超时 / 隐藏' : '正常'}</Pill>
-                        </td>
+              <>
+                <div className="table-wrap desktop-only-table">
+                  <table className="np-table">
+                    <thead>
+                      <tr>
+                        <th>跳数</th>
+                        <th>节点 IP</th>
+                        <th>RTT 采样 (ms)</th>
+                        <th className="num">平均延迟</th>
+                        <th>状态</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+                    </thead>
+                    <tbody>
+                      {traceResult.hops.map((h) => (
+                        <tr key={h.hop}>
+                          <td className="mono" style={{ color: 'var(--muted)' }}>{h.hop}</td>
+                          <td className="mono" style={{ fontWeight: 600 }}>{h.ip ?? '*'}</td>
+                          <td className="mono" style={{ fontSize: 12, color: 'var(--ink-2)' }}>
+                            {h.rttsMs.length > 0 ? h.rttsMs.map((v) => `${v.toFixed(1)} ms`).join(' / ') : '* * *'}
+                          </td>
+                          <td className="num mono" style={{ fontWeight: 700 }}>{formatMs(h.avgMs)}</td>
+                          <td>
+                            <Pill tone={h.timedOut ? 'warn' : 'ok'} sq>{h.timedOut ? '超时 / 隐藏' : '正常'}</Pill>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+                <div className="mobile-log-list">
+                  {traceResult.hops.map((h) => (
+                    <div key={h.hop} className="mobile-log-row">
+                      <div className="mobile-log-top">
+                        <div className="mobile-log-meta">
+                          <span className="mono" style={{ color: 'var(--muted)', fontSize: 12 }}>#{h.hop}</span>
+                          <span className="mono" style={{ fontWeight: 700, fontSize: 13 }}>{h.ip ?? '*'}</span>
+                          <Pill tone={h.timedOut ? 'warn' : 'ok'} sq>{h.timedOut ? '超时' : '正常'}</Pill>
+                        </div>
+                        <span className="mono mobile-log-rtt">{h.avgMs != null ? `${formatMs(h.avgMs)} ms` : '—'}</span>
+                      </div>
+                      <div className="mobile-log-sub mono">
+                        {h.rttsMs.length > 0 ? `采样：${h.rttsMs.map((v) => `${v.toFixed(1)} ms`).join(' / ')}` : '* * * 节点未返回 ICMP 超时报文'}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </>
             )}
           </div>
         </div>
@@ -894,39 +913,71 @@ export const ProbePage: React.FC = () => {
             {samples.length === 0 ? (
               <div className="empty-state">点击「开始探测」，将在你的本机直接发起{execMode === 'browser' ? '浏览器' : '原生 ICMP/TCP'}探测</div>
             ) : (
-              <div className="table-wrap">
-                <table className="np-table">
-                  <thead>
-                    <tr>
-                      <th>#</th>
-                      <th>时间</th>
-                      <th>目标</th>
-                      <th>状态</th>
-                      <th className="num">延迟 (ms)</th>
-                      <th>说明</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {[...samples].reverse().map((s) => (
-                      <tr key={s.seq}>
-                        <td className="mono" style={{ color: 'var(--muted)' }}>{s.seq}</td>
-                        <td className="mono" style={{ color: 'var(--muted)' }}>{s.time}</td>
-                        <td className="mono">
-                          {s.target}
-                          {s.resolvedIp && s.resolvedIp !== s.target && (
-                            <span style={{ color: 'var(--muted)', marginLeft: 6 }}>({s.resolvedIp})</span>
-                          )}
-                        </td>
-                        <td>
-                          <Pill tone={s.ok ? 'ok' : s.label === '超时' ? 'warn' : 'err'} sq>{s.label}</Pill>
-                        </td>
-                        <td className="num" style={{ fontWeight: 700 }}>{formatMs(s.rttMs)}</td>
-                        <td style={{ color: 'var(--ink-2)', fontSize: 12 }}>{s.note}</td>
+              <>
+                <div className="table-wrap desktop-only-table">
+                  <table className="np-table">
+                    <thead>
+                      <tr>
+                        <th>#</th>
+                        <th>时间</th>
+                        <th>目标</th>
+                        <th>状态</th>
+                        <th className="num">延迟 (ms)</th>
+                        <th>说明</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+                    </thead>
+                    <tbody>
+                      {[...samples].reverse().map((s) => {
+                        const showIp = Boolean(s.resolvedIp && s.resolvedIp !== s.target && !s.target.startsWith(`${s.resolvedIp}:`));
+                        return (
+                          <tr key={s.seq}>
+                            <td className="mono" style={{ color: 'var(--muted)' }}>{s.seq}</td>
+                            <td className="mono" style={{ color: 'var(--muted)' }}>{s.time}</td>
+                            <td className="mono">
+                              {s.target}
+                              {showIp && (
+                                <span style={{ color: 'var(--muted)', marginLeft: 6 }}>({s.resolvedIp})</span>
+                              )}
+                            </td>
+                            <td>
+                              <Pill tone={s.ok ? 'ok' : s.label === '超时' ? 'warn' : 'err'} sq>{s.label}</Pill>
+                            </td>
+                            <td className="num" style={{ fontWeight: 700 }}>{formatMs(s.rttMs)}</td>
+                            <td style={{ color: 'var(--ink-2)', fontSize: 12 }}>{s.note}</td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+
+                <div className="mobile-log-list">
+                  {[...samples].reverse().map((s) => {
+                    const showIp = Boolean(s.resolvedIp && s.resolvedIp !== s.target && !s.target.startsWith(`${s.resolvedIp}:`));
+                    return (
+                      <div key={s.seq} className="mobile-log-row">
+                        <div className="mobile-log-top">
+                          <div className="mobile-log-meta">
+                            <span className="mono" style={{ color: 'var(--muted)', fontSize: 12 }}>#{s.seq}</span>
+                            <span className="mono" style={{ color: 'var(--muted)', fontSize: 11.5 }}>{s.time}</span>
+                            <Pill tone={s.ok ? 'ok' : s.label === '超时' ? 'warn' : 'err'} sq>{s.label}</Pill>
+                          </div>
+                          <span className="mono mobile-log-rtt" style={{ color: s.ok ? 'var(--ink)' : 'var(--err)' }}>
+                            {s.rttMs != null ? `${formatMs(s.rttMs)} ms` : '—'}
+                          </span>
+                        </div>
+                        <div className="mobile-log-sub">
+                          <span className="mono" style={{ fontWeight: 600, color: 'var(--ink)' }}>
+                            {s.target}
+                            {showIp && <span style={{ color: 'var(--muted)', fontWeight: 400 }}> ({s.resolvedIp})</span>}
+                          </span>
+                          <span>{s.note}</span>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </>
             )}
           </div>
         </>

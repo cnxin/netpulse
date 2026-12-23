@@ -8,8 +8,12 @@ html,
 body,
 #root {
   height: 100%;
+  width: 100%;
+  max-width: 100%;
   margin: 0;
   padding: 0;
+  overflow-x: clip;
+  overscroll-behavior-x: none;
   background: var(--canvas);
   color: var(--ink);
   font-family: var(--font-sans);
@@ -49,6 +53,9 @@ button {
 .app-shell {
   display: flex;
   min-height: 100%;
+  width: 100%;
+  max-width: 100%;
+  overflow-x: clip;
 }
 
 .sidebar {
@@ -1085,6 +1092,52 @@ table.np-table tr:hover td {
   pointer-events: none;
 }
 
+/* ==================== Responsive Probe Log List ==================== */
+.desktop-only-table {
+  display: block;
+}
+.mobile-log-list {
+  display: none;
+}
+.mobile-log-row {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 11px 12px;
+  border-bottom: 1px solid var(--border);
+}
+.mobile-log-row:last-child {
+  border-bottom: 0;
+}
+.mobile-log-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.mobile-log-meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+.mobile-log-rtt {
+  font-weight: 700;
+  font-size: 14px;
+  flex-shrink: 0;
+}
+.mobile-log-sub {
+  font-size: 12px;
+  color: var(--ink-2);
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  align-items: baseline;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
 /* ==================== Mobile Bottom Bar ==================== */
 .mobile-nav {
   display: none;
@@ -1103,14 +1156,25 @@ table.np-table tr:hover td {
   }
   .main-col {
     margin-left: 0;
+    width: 100%;
+    max-width: 100%;
+    overflow-x: clip;
   }
   .topbar {
+    position: fixed;
+    top: 0;
+    left: 0;
+    right: 0;
+    width: 100%;
+    max-width: 100%;
     height: calc(52px + env(safe-area-inset-top));
     padding: env(safe-area-inset-top) 12px 0;
     gap: 8px;
+    z-index: 40;
   }
   .topbar-back {
     display: inline-flex;
+    flex-shrink: 0;
   }
   .search-trigger {
     width: auto;
@@ -1121,7 +1185,50 @@ table.np-table tr:hover td {
     display: none;
   }
   .content-wrap {
-    padding: 14px 14px calc(82px + env(safe-area-inset-bottom));
+    width: 100%;
+    max-width: 100%;
+    overflow-x: clip;
+    padding: calc(64px + env(safe-area-inset-top)) 12px calc(82px + env(safe-area-inset-bottom));
+  }
+  .stack,
+  .card,
+  .hero-card,
+  .row,
+  .row-wrap,
+  .page-header,
+  .page-header-left {
+    max-width: 100%;
+    min-width: 0;
+  }
+  .card,
+  .hero-card {
+    overflow-x: clip;
+  }
+  .card .mono,
+  .card code,
+  .banner,
+  .page-title,
+  .page-subtitle {
+    overflow-wrap: anywhere;
+    word-break: break-word;
+    max-width: 100%;
+  }
+  .input,
+  .select,
+  .textarea {
+    max-width: 100%;
+    min-width: 0;
+  }
+  .seg {
+    max-width: 100%;
+    flex-wrap: wrap;
+  }
+  .desktop-only-table {
+    display: none;
+  }
+  .mobile-log-list {
+    display: flex;
+    flex-direction: column;
   }
   .page-header.hide-mobile-title .back-chip {
     display: none;

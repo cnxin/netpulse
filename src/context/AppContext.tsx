@@ -1,12 +1,22 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { WEB_TOOLS, type WebToolMeta } from '../data/tools';
 import { readStorage, writeStorage } from '../utils/format';
+import { detectPublicIp, lookupIpGeo, type PublicIpInfo } from '../utils/network';
 import {
   isTauriNative,
   nativeBridge,
   type MonitorSampleResult,
   type MonitorTargetInput,
+  type NativeSystemNetInfo,
 } from '../services/nativeBridge';
+
+export interface OverviewSnapshot {
+  ipv4: string | null;
+  ipv6: string | null;
+  geo: PublicIpInfo | null;
+  sysInfo: NativeSystemNetInfo | null;
+  updatedAt: string | null;
+}
 
 const SEEN_TOOL_BADGES_KEY = 'np_web_seen_tool_badges';
 const MONITOR_TARGETS_KEY = 'np_v3_monitor_targets';
@@ -92,6 +102,9 @@ interface AppContextValue {
   stopMonitor: () => void;
   runMonitorOnce: () => Promise<void>;
   clearMonitorAlerts: () => void;
+  overview: OverviewSnapshot;
+  overviewLoading: boolean;
+  refreshOverview: () => Promise<void>;
 }
 
 const AppContext = createContext<AppContextValue | null>(null);
@@ -271,6 +284,53 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const startMonitor = useCallback(() => setMonitorRunning(true), []);
   const stopMonitor = useCallback(() => setMonitorRunning(false), []);
 
+  // Global cached Overview snapshot (runs once on boot; never re-fetches when returning from tools!)
+  const [overview, setOverview] = useState<OverviewSnapshot>({
+    ipv4: null,
+    ipv6: null,
+    geo: null,
+    sysInfo: null,
+    updatedAt: null,
+  });
+  const [overviewLoading, setOverviewLoading] = useState<boolean>(true);
+  const overviewInFlightRef = useRef(false);
+  const overviewBootedRef = useRef(false);
+
+  const refreshOverview = useCallback(async () => {
+    if (overviewInFlightRef.current) return;
+    overviewInFlightRef.current = true;
+    setOverviewLoading(true);
+    try {
+      const native = isTauriNative();
+      const [v4, v6, sys] = await Promise.all([
+        detectPublicIp(4),
+        detectPublicIp(6),
+        native ? nativeBridge.systemInfo().catch(() => null) : Promise.resolve(null),
+      ]);
+      let geoInfo: PublicIpInfo | null = null;
+      if (v4 || v6) {
+        const info = await lookupIpGeo((v4 || v6)!);
+        geoInfo = info.error ? null : info;
+      }
+      setOverview({
+        ipv4: v4,
+        ipv6: v6,
+        geo: geoInfo,
+        sysInfo: sys,
+        updatedAt: new Date().toLocaleTimeString('zh-CN', { hour12: false }),
+      });
+    } finally {
+      overviewInFlightRef.current = false;
+      setOverviewLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (overviewBootedRef.current) return;
+    overviewBootedRef.current = true;
+    void refreshOverview();
+  }, [refreshOverview]);
+
   const hasUnseenToolBadge = useCallback(
     (tool: WebToolMeta) => Boolean(tool.badgeRev && seenToolBadges[tool.id] !== tool.badgeRev),
     [seenToolBadges],
@@ -412,6 +472,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         stopMonitor,
         runMonitorOnce,
         clearMonitorAlerts,
+        overview,
+        overviewLoading,
+        refreshOverview,
       }}
     >
       {children}

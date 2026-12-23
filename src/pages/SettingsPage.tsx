@@ -119,6 +119,8 @@ export const SettingsPage: React.FC = () => {
     }
   };
 
+  const isMobileOs = runtime?.os === 'android' || runtime?.os === 'ios';
+
   return (
     <div className="stack">
       <PageHeader
@@ -199,10 +201,11 @@ export const SettingsPage: React.FC = () => {
                   />
                 </div>
               )}
-              <div style={{ flex: 1, minWidth: 220 }}>
+              <div style={{ flex: '1 1 200px', minWidth: 0, maxWidth: '100%' }}>
                 <label className="label">自定义 HTTPS 加速镜像前缀（可选，校验仍走官方 api.github.com）</label>
                 <input
                   className="input mono"
+                  style={{ width: '100%' }}
                   value={mirrorPrefix}
                   onChange={(e) => setMirrorPrefix(e.target.value)}
                   placeholder="留空直连官方（例：https://your-mirror.example.com/）"
@@ -265,13 +268,17 @@ export const SettingsPage: React.FC = () => {
               </div>
             )}
 
-            <div className="row-wrap" style={{ justifyContent: 'space-between', fontSize: 12, color: 'var(--muted)' }}>
-              <span className="mono">缓存目录：{runtime?.updaterCacheDir || '—'}</span>
+            <div className="row-wrap" style={{ justifyContent: 'space-between', fontSize: 12, color: 'var(--muted)', gap: 8 }}>
+              <span className="mono" style={{ wordBreak: 'break-all', overflowWrap: 'anywhere', minWidth: 0, flex: '1 1 180px' }}>
+                缓存目录：{runtime?.updaterCacheDir || '—'}
+              </span>
               <div className="row-wrap" style={{ gap: 6 }}>
-                <button type="button" className="btn btn-sm" onClick={() => void nativeBridge.updaterOpenCacheDir()}>
-                  <FolderOpen size={13} />
-                  打开缓存目录
-                </button>
+                {!isMobileOs && (
+                  <button type="button" className="btn btn-sm" onClick={() => void nativeBridge.updaterOpenCacheDir()}>
+                    <FolderOpen size={13} />
+                    打开缓存目录
+                  </button>
+                )}
                 <button type="button" className="btn btn-sm" onClick={() => void handleCleanup()}>
                   <Trash2 size={13} />
                   清理过期缓存

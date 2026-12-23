@@ -1,9 +1,9 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React from 'react';
 import { Activity, ArrowRight, CheckCircle2, Download, Globe, RefreshCw, Shield, WifiOff } from 'lucide-react';
 import { CLIENT_VERSION, RELEASES_URL, WEB_TOOLS } from '../data/tools';
 import { useApp } from '../context/AppContext';
-import { detectPublicIp, locationText, lookupIpGeo, type PublicIpInfo } from '../utils/network';
-import { isTauriNative, nativeBridge, type NativeSystemNetInfo } from '../services/nativeBridge';
+import { locationText } from '../utils/network';
+import { isTauriNative } from '../services/nativeBridge';
 import { maskSensitive } from '../utils/format';
 import { Copyable, Pill, ToolGlyph } from '../components/ui';
 
@@ -11,36 +11,9 @@ const WEB_QUICK_IDS = ['dns', 'site-check', 'codec', 'subnet', 'ip-geo', 'regex'
 const NATIVE_QUICK_IDS = ['lan-scan', 'port-scan', 'tls-cert', 'http-timing', 'sys-info', 'socket-debug', 'monitor', 'config-lint'];
 
 export const OverviewPage: React.FC = () => {
-  const { privacy, navigate } = useApp();
+  const { privacy, navigate, overview, overviewLoading: loading, refreshOverview: refresh } = useApp();
   const native = isTauriNative();
-  const [loading, setLoading] = useState(true);
-  const [ipv4, setIpv4] = useState<string | null>(null);
-  const [ipv6, setIpv6] = useState<string | null>(null);
-  const [geo, setGeo] = useState<PublicIpInfo | null>(null);
-  const [sysInfo, setSysInfo] = useState<NativeSystemNetInfo | null>(null);
-
-  const refresh = useCallback(async () => {
-    setLoading(true);
-    const [v4, v6, sys] = await Promise.all([
-      detectPublicIp(4),
-      detectPublicIp(6),
-      native ? nativeBridge.systemInfo().catch(() => null) : Promise.resolve(null),
-    ]);
-    setIpv4(v4);
-    setIpv6(v6);
-    setSysInfo(sys);
-    if (v4 || v6) {
-      const info = await lookupIpGeo((v4 || v6)!);
-      setGeo(info.error ? null : info);
-    } else {
-      setGeo(null);
-    }
-    setLoading(false);
-  }, [native]);
-
-  useEffect(() => {
-    void refresh();
-  }, [refresh]);
+  const { ipv4, ipv6, geo, sysInfo, updatedAt } = overview;
 
   const dualStack = Boolean(ipv4 && ipv6);
   const online = Boolean(ipv4 || ipv6);
@@ -93,9 +66,9 @@ export const OverviewPage: React.FC = () => {
               <Activity size={15} />
               打开连通诊断
             </button>
-            <button type="button" className="btn" onClick={() => void refresh()} disabled={loading}>
+            <button type="button" className="btn" onClick={() => void refresh()} disabled={loading} title={updatedAt ? `上次检测：${updatedAt}` : undefined}>
               <RefreshCw size={14} className={loading ? 'spin' : ''} />
-              重新检测
+              {updatedAt ? `重新检测 (${updatedAt})` : '重新检测'}
             </button>
           </div>
         </div>

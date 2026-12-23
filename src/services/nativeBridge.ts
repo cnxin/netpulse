@@ -358,6 +358,146 @@ export interface ApplyResult {
   message: string;
 }
 
+export interface DiscoveredService {
+  protocol: 'mDNS' | 'SSDP';
+  name: string;
+  serviceType: string;
+  ip: string;
+  host: string | null;
+  port: number | null;
+  detail: string | null;
+}
+
+export interface DiscoveryResult {
+  services: DiscoveredService[];
+  elapsedMs: number;
+  note: string | null;
+}
+
+export interface IpMatrixEntry {
+  ip: string;
+  label: string;
+  group: string;
+  online: boolean;
+  rttMs: number | null;
+  mac: string | null;
+  openPorts: number[];
+  source: string;
+}
+
+export interface IpMatrixResult {
+  total: number;
+  onlineCount: number;
+  truncated: boolean;
+  cancelled: boolean;
+  cidr24Prefix: string | null;
+  elapsedMs: number;
+  entries: IpMatrixEntry[];
+}
+
+export type IpMatrixEvent =
+  | { event: 'progress'; data: { completed: number; total: number; onlineCount: number } }
+  | { event: 'done'; data: { completed: number; total: number; onlineCount: number; cancelled: boolean; elapsedMs: number } };
+
+export interface SyslogEntry {
+  id: number;
+  receivedMs: number;
+  transport: string;
+  sourceIp: string;
+  sourcePort: number;
+  format: string;
+  facility: number;
+  severity: number;
+  timestampText: string | null;
+  hostname: string | null;
+  appName: string | null;
+  procId: string | null;
+  message: string;
+  raw: string;
+}
+
+export interface SyslogStatus {
+  running: boolean;
+  port: number;
+  udpEnabled: boolean;
+  tcpEnabled: boolean;
+  loopbackOnly: boolean;
+  totalReceived: number;
+  bufferedCount: number;
+  latestId: number;
+}
+
+export interface SyslogPollResult {
+  status: SyslogStatus;
+  entries: SyslogEntry[];
+}
+
+export interface TwampSample {
+  seq: number;
+  ok: boolean;
+  rttMs: number | null;
+  reflectorProcMs: number | null;
+  netRttMs: number | null;
+  jitterMs: number | null;
+  ttl: number | null;
+  note: string;
+}
+
+export interface TwampProbeSummary {
+  host: string;
+  resolvedIp: string;
+  port: number;
+  sent: number;
+  received: number;
+  lossPct: number;
+  avgRttMs: number | null;
+  minRttMs: number | null;
+  maxRttMs: number | null;
+  avgProcMs: number | null;
+  jitterMs: number | null;
+  cancelled: boolean;
+  samples: TwampSample[];
+}
+
+export type TwampStreamEvent =
+  | { event: 'sample'; data: TwampSample }
+  | { event: 'done'; data: TwampProbeSummary };
+
+export interface TwampReflectorStatus {
+  running: boolean;
+  port: number;
+  reflectedCount: number;
+}
+
+export interface FileTransferLog {
+  id: number;
+  timestampMs: number;
+  protocol: string;
+  clientIp: string;
+  method: string;
+  path: string;
+  status: string;
+  bytes: number;
+}
+
+export interface SharedFileEntry {
+  name: string;
+  isDir: boolean;
+  sizeBytes: number;
+}
+
+export interface FileServerStatus {
+  httpRunning: boolean;
+  tftpRunning: boolean;
+  httpPort: number;
+  tftpPort: number;
+  rootDir: string;
+  allowUpload: boolean;
+  remainingSecs: number | null;
+  files: SharedFileEntry[];
+  logs: FileTransferLog[];
+}
+
 export const nativeBridge = {
   getRuntimeInfo: () => invoke<RuntimeInfo>('get_runtime_info'),
   ping: (host: string, timeoutMs = 2500) =>
@@ -408,6 +548,70 @@ export const nativeBridge = {
     invoke<MonitorSampleResult[]>('native_monitor_tick', { targets }),
   sendWebhook: (req: WebhookAlertRequest) =>
     invoke<WebhookAlertResult>('native_send_webhook', { req }),
+  discoverServices: (durationMs = 2400, customService?: string) =>
+    invoke<DiscoveryResult>('native_discover_services', { durationMs, customService }),
+  ipMatrixScan: (
+    rawSpec: string,
+    ports: number[],
+    timeoutMs = 500,
+    concurrency = 64,
+    onEvent?: (ev: IpMatrixEvent) => void,
+  ) => {
+    const channel = new Channel<IpMatrixEvent>();
+    if (onEvent) channel.onmessage = onEvent;
+    return invoke<IpMatrixResult>('native_ip_matrix_scan', {
+      rawSpec,
+      ports,
+      timeoutMs,
+      concurrency,
+      onEvent: channel,
+    });
+  },
+  ipMatrixCancel: () => invoke<void>('native_ip_matrix_cancel'),
+  syslogStart: (port = 5140, enableUdp = true, enableTcp = true, loopbackOnly = false) =>
+    invoke<SyslogStatus>('native_syslog_start', { port, enableUdp, enableTcp, loopbackOnly }),
+  syslogStop: () => invoke<SyslogStatus>('native_syslog_stop'),
+  syslogClear: () => invoke<SyslogStatus>('native_syslog_clear'),
+  syslogPoll: (sinceId?: number) => invoke<SyslogPollResult>('native_syslog_poll', { sinceId }),
+  syslogSendTest: (port?: number) => invoke<string>('native_syslog_send_test', { port }),
+  twampReflectorStart: (port = 8620) =>
+    invoke<TwampReflectorStatus>('native_twamp_reflector_start', { port }),
+  twampReflectorStop: () => invoke<TwampReflectorStatus>('native_twamp_reflector_stop'),
+  twampReflectorStatus: () => invoke<TwampReflectorStatus>('native_twamp_reflector_status'),
+  twampProbeStream: (
+    host: string,
+    port: number,
+    count = 15,
+    intervalMs = 250,
+    timeoutMs = 1500,
+    onEvent?: (ev: TwampStreamEvent) => void,
+  ) => {
+    const channel = new Channel<TwampStreamEvent>();
+    if (onEvent) channel.onmessage = onEvent;
+    return invoke<TwampProbeSummary>('native_twamp_probe_stream', {
+      host,
+      port,
+      count,
+      intervalMs,
+      timeoutMs,
+      onEvent: channel,
+    });
+  },
+  twampProbeCancel: () => invoke<void>('native_twamp_probe_cancel'),
+  fileServerDefaultDir: () => invoke<string>('native_fileserver_default_dir'),
+  fileServerStart: (params: {
+    rootDir: string;
+    enableHttp: boolean;
+    httpPort: number;
+    enableTftp: boolean;
+    tftpPort: number;
+    allowUpload: boolean;
+    autoStopMins?: number;
+  }) => invoke<FileServerStatus>('native_fileserver_start', params),
+  fileServerStop: () => invoke<FileServerStatus>('native_fileserver_stop'),
+  fileServerExtend: (mins = 30) => invoke<FileServerStatus>('native_fileserver_extend', { mins }),
+  fileServerStatus: () => invoke<FileServerStatus>('native_fileserver_status'),
+  fileServerClearLogs: () => invoke<FileServerStatus>('native_fileserver_clear_logs'),
   updaterCheck: (proxyMode = 'system', proxyUrl?: string) =>
     invoke<UpdateCheckInfo>('updater_check', { proxyMode, proxyUrl }),
   updaterDownloadAndVerify: (params: {

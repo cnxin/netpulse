@@ -37,6 +37,11 @@ const MonitorPage = lazy(() => import('./pages/tools/MonitorPage').then((m) => (
 const SocketDebugPage = lazy(() => import('./pages/tools/SocketDebugPage').then((m) => ({ default: m.SocketDebugPage })));
 const PmtudPage = lazy(() => import('./pages/tools/PmtudPage').then((m) => ({ default: m.PmtudPage })));
 const WolPage = lazy(() => import('./pages/tools/WolPage').then((m) => ({ default: m.WolPage })));
+const DiscoveryPage = lazy(() => import('./pages/tools/DiscoveryPage').then((m) => ({ default: m.DiscoveryPage })));
+const IpMatrixPage = lazy(() => import('./pages/tools/IpMatrixPage').then((m) => ({ default: m.IpMatrixPage })));
+const SyslogPage = lazy(() => import('./pages/tools/SyslogPage').then((m) => ({ default: m.SyslogPage })));
+const TwampPage = lazy(() => import('./pages/tools/TwampPage').then((m) => ({ default: m.TwampPage })));
+const FileServerPage = lazy(() => import('./pages/tools/FileServerPage').then((m) => ({ default: m.FileServerPage })));
 
 const RouterView: React.FC = () => {
   const { route } = useApp();
@@ -80,6 +85,11 @@ const RouterView: React.FC = () => {
         case 'socket-debug': return <SocketDebugPage />;
         case 'pmtud': return <PmtudPage />;
         case 'wol': return <WolPage />;
+        case 'service-discovery': return <DiscoveryPage />;
+        case 'ip-matrix': return <IpMatrixPage />;
+        case 'syslog': return <SyslogPage />;
+        case 'twamp': return <TwampPage />;
+        case 'file-server': return <FileServerPage />;
         default: return <ToolboxPage />;
       }
     };

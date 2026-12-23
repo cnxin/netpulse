@@ -1824,3 +1824,79 @@ table.np-table tr:hover td {
     max-width: 100%;
   }
 }
+
+/* ==================== IP Matrix 16x16 Heatmap Grid ==================== */
+.matrix-grid {
+  display: grid;
+  grid-template-columns: repeat(16, minmax(0, 1fr));
+  gap: 4px;
+}
+.matrix-cell {
+  height: 28px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  transition: transform 0.1s ease, border-color 0.1s ease;
+}
+.matrix-cell:hover {
+  transform: scale(1.08);
+  z-index: 2;
+}
+.matrix-cell.selected {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+  z-index: 3;
+}
+.matrix-cell.off {
+  background: var(--surface-2);
+  color: var(--muted);
+}
+.matrix-cell.ok {
+  background: var(--ok-soft);
+  border-color: var(--ok-border);
+  color: var(--ok);
+}
+.matrix-cell.added {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
+}
+.matrix-cell.changed {
+  background: var(--warn-soft);
+  border-color: var(--warn);
+  color: var(--warn);
+}
+.matrix-cell.removed {
+  background: var(--err-soft);
+  border-color: var(--err);
+  color: var(--err);
+}
+.matrix-legend {
+  display: inline-block;
+  width: 11px;
+  height: 11px;
+  border-radius: 3px;
+  border: 1px solid var(--border);
+}
+.matrix-legend.ok { background: var(--ok-soft); border-color: var(--ok-border); }
+.matrix-legend.off { background: var(--surface-2); }
+.matrix-legend.added { background: var(--accent-soft); border-color: var(--accent); }
+.matrix-legend.changed { background: var(--warn-soft); border-color: var(--warn); }
+.matrix-legend.removed { background: var(--err-soft); border-color: var(--err); }
+
+@media (max-width: 640px) {
+  .matrix-grid {
+    grid-template-columns: repeat(8, minmax(0, 1fr));
+    gap: 4px;
+  }
+  .matrix-cell {
+    height: 30px;
+    font-size: 11px;
+  }
+}

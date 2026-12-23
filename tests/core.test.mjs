@@ -316,8 +316,24 @@ describe('neteng offline helpers (v1.1.0)', () => {
     assert.ok(html.includes('&lt;script&gt;'));
     assert.ok(!html.includes('<script>x</script>'));
     assert.equal(TOOL_MODULES.length, 5);
-    assert.equal(WEB_TOOLS.length, 30);
-    for (const id of ['lan-scan', 'port-scan', 'sys-info', 'tls-cert', 'http-timing', 'proxy-test', 'monitor', 'socket-debug', 'pmtud', 'wol']) {
+    assert.equal(WEB_TOOLS.length, 35);
+    for (const id of [
+      'lan-scan',
+      'port-scan',
+      'sys-info',
+      'tls-cert',
+      'http-timing',
+      'proxy-test',
+      'monitor',
+      'socket-debug',
+      'pmtud',
+      'wol',
+      'service-discovery',
+      'ip-matrix',
+      'syslog',
+      'twamp',
+      'file-server',
+    ]) {
       assert.ok(WEB_TOOLS.some((t) => t.id === id && t.mode === 'native'), `missing native tool: ${id}`);
     }
   });

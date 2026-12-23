@@ -16,8 +16,11 @@ import {
   Cpu,
   FileDiff,
   FileSearch,
+  FolderUp,
   Gauge,
+  GitCompareArrows,
   Globe,
+  Grid2x2,
   Info,
   Lock,
   MapPin,
@@ -29,6 +32,7 @@ import {
   Regex,
   Rocket,
   Ruler,
+  ScrollText,
   Shield,
   ShieldAlert,
   ShieldCheck,
@@ -75,6 +79,11 @@ export const ToolGlyph: React.FC<{ id: string; size?: number }> = ({ id, size = 
     case 'socket-debug': return <Plug {...p} />;
     case 'pmtud': return <Ruler {...p} />;
     case 'wol': return <Power {...p} />;
+    case 'service-discovery': return <Radio {...p} />;
+    case 'ip-matrix': return <Grid2x2 {...p} />;
+    case 'syslog': return <ScrollText {...p} />;
+    case 'twamp': return <GitCompareArrows {...p} />;
+    case 'file-server': return <FolderUp {...p} />;
     default: return <Globe {...p} />;
   }
 };

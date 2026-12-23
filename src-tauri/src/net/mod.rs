@@ -1,5 +1,8 @@
+pub mod discovery;
+pub mod file_server;
 pub mod http_proxy;
 pub mod http_timing;
+pub mod ip_matrix;
 pub mod monitor;
 pub mod ping;
 pub mod proxy_check;
@@ -7,7 +10,9 @@ pub mod routes_ports;
 pub mod scanner;
 pub mod socket_debug;
 pub mod sysinfo;
+pub mod syslog;
 pub mod tls_cert;
+pub mod twamp;
 pub mod wol_pmtud;
 
 use std::net::Ipv4Addr;

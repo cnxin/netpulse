@@ -1,7 +1,7 @@
 export const RELEASES_URL = 'https://github.com/cnxin/netpulse/releases/latest';
 export const REPO_URL = 'https://github.com/cnxin/netpulse';
-export const WEB_VERSION = 'v3.0.0-alpha.5';
-export const CLIENT_VERSION = 'v3.0.0-alpha.5';
+export const WEB_VERSION = 'v3.0.0-alpha.6';
+export const CLIENT_VERSION = 'v3.0.0-alpha.6';
 
 export type Tone = 'accent' | 'ok' | 'warn' | 'err' | 'violet';
 export type ModuleId = 'perf' | 'domain' | 'dev' | 'calc' | 'ops';
@@ -42,11 +42,11 @@ export interface DesktopOnlyMeta {
 }
 
 export const TOOL_MODULES: ToolModule[] = [
-  { id: 'perf', title: '连通与测速', shortTitle: '连通测速', subtitle: '站点/AI 连通性测试与轻量公网测速', tone: 'ok' },
-  { id: 'domain', title: '域名与站长', shortTitle: '域名站长', subtitle: 'DNS 多源 DoH 对比、IP 归属地、RDAP 与备案核验', tone: 'violet' },
-  { id: 'dev', title: '开发与分析', shortTitle: '开发分析', subtitle: 'API 调试台、HAR 流量分析、正则测试、WebSocket 与速查', tone: 'accent' },
-  { id: 'calc', title: '计算与加密', shortTitle: '计算加密', subtitle: '纯离线编码加密 11 合一（含配方管道）、子网掩码、IP/MAC 换算与带宽', tone: 'warn' },
-  { id: 'ops', title: '网工运维', shortTitle: '网工运维', subtitle: '专业配置对比 Diff、配置安全体检 Lint、10 厂商 CLI 速查、Cron/配置换算与光功率', tone: 'violet' },
+  { id: 'perf', title: '连通与测速', shortTitle: '连通测速', subtitle: '局域网/端口扫描、mDNS/SSDP 发现、HTTP 瀑布、代理测试与掉线监控', tone: 'ok' },
+  { id: 'domain', title: '域名与站长', shortTitle: '域名站长', subtitle: 'TLS 证书链巡检、DNS 多源 DoH 对比、IP 归属地、RDAP 与备案核验', tone: 'violet' },
+  { id: 'dev', title: '开发与分析', shortTitle: '开发分析', subtitle: '无 CORS API 调试、Socket 原始报文、HAR 流量分析、正则与 WebSocket', tone: 'accent' },
+  { id: 'calc', title: '计算与加密', shortTitle: '计算加密', subtitle: '编码加密 11 合一（配方管道）、子网掩码、IP/MAC 换算与带宽 MTU', tone: 'warn' },
+  { id: 'ops', title: '网工运维', shortTitle: '网工运维', subtitle: 'IP 资产矩阵、Syslog、TWAMP、TFTP/HTTP 服务、配置 Diff/体检、CLI 与路由', tone: 'violet' },
 ];
 
 export const WEB_TOOLS: WebToolMeta[] = [
@@ -391,6 +391,66 @@ export const WEB_TOOLS: WebToolMeta[] = [
     modeLabel: 'Rust 原生',
     badgeRev: '3.0.0-alpha.2',
     keywords: ['wol', 'wake', 'lan', 'magic', 'udp', 'mac', '唤醒', '远程开机'],
+  },
+  {
+    id: 'service-discovery',
+    title: 'mDNS / SSDP 服务发现',
+    shortTitle: '服务发现',
+    subtitle: 'Rust 原生 UDP 组播发现局域网 Bonjour (SSH/SMB/AirPlay/打印机) 与 UPnP/SSDP 设备',
+    module: 'perf',
+    tone: 'ok',
+    mode: 'native',
+    modeLabel: 'Rust 原生',
+    badgeRev: '3.0.0-alpha.6',
+    keywords: ['mdns', 'bonjour', 'ssdp', 'upnp', 'airplay', 'smb', 'discovery', '发现', '服务', '组播'],
+  },
+  {
+    id: 'ip-matrix',
+    title: 'IP 资产矩阵与 Diff',
+    shortTitle: 'IP 矩阵',
+    subtitle: 'CIDR / 区间 / CSV 并发探测管理口，16×16 交互热力图与历史快照变更 Diff',
+    module: 'ops',
+    tone: 'accent',
+    mode: 'native',
+    modeLabel: 'Rust 原生',
+    badgeRev: '3.0.0-alpha.6',
+    keywords: ['ip', 'matrix', 'ipam', 'cidr', 'snapshot', 'diff', 'heatmap', '矩阵', '资产', '热力图', '快照'],
+  },
+  {
+    id: 'syslog',
+    title: 'Syslog 日志接收器',
+    shortTitle: 'Syslog',
+    subtitle: '本地 UDP / TCP 监听（默认 5140），RFC 5424/3164 与思科/华为日志解析、分级正则过滤',
+    module: 'ops',
+    tone: 'warn',
+    mode: 'native',
+    modeLabel: 'Rust 原生',
+    badgeRev: '3.0.0-alpha.6',
+    keywords: ['syslog', 'log', 'rfc3164', 'rfc5424', '514', '5140', '日志', '接收', '告警'],
+  },
+  {
+    id: 'twamp',
+    title: 'TWAMP-Light 探测',
+    shortTitle: 'TWAMP',
+    subtitle: 'RFC 5357 UDP 双向 SLA 延迟与抖动探测（扣除反射处理耗时），内置可选本机反射端',
+    module: 'ops',
+    tone: 'violet',
+    mode: 'native',
+    modeLabel: 'Rust 原生',
+    badgeRev: '3.0.0-alpha.6',
+    keywords: ['twamp', 'twamp-light', 'rfc5357', '862', 'sla', 'jitter', 'rtt', '反射', '抖动', '双向'],
+  },
+  {
+    id: 'file-server',
+    title: '临时 TFTP / HTTP 服务',
+    shortTitle: '文件服务',
+    subtitle: '机房刷固件与备份配置：RFC 1350/2348 TFTP + HTTP、沙盒目录、厂商拷贝命令与 30 分钟自动关闭',
+    module: 'ops',
+    tone: 'ok',
+    mode: 'native',
+    modeLabel: 'Rust 原生',
+    badgeRev: '3.0.0-alpha.6',
+    keywords: ['tftp', 'http', 'server', 'firmware', 'backup', 'upload', '69', '文件服务', '固件', '共享', '备份'],
   },
 ];
 

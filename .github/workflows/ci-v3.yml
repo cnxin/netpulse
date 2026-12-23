@@ -8,6 +8,12 @@ on:
     branches:
       - v3
   workflow_dispatch:
+    inputs:
+      publish_run_id:
+        description: "Optional completed Run ID to publish artifacts from without rebuilding"
+        required: false
+        default: ""
+        type: string
 
 permissions:
   contents: read
@@ -19,6 +25,7 @@ concurrency:
 jobs:
   test_frontend:
     name: Frontend Tests & Typecheck
+    if: github.event_name != 'workflow_dispatch' || inputs.publish_run_id == ''
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -334,7 +341,13 @@ jobs:
   publish_release:
     name: Publish GitHub Release (5 Platforms)
     needs: [build_windows, build_apple, build_linux, build_android]
-    if: github.event_name == 'push' && github.ref == 'refs/heads/v3'
+    if: >
+      always() &&
+      github.event_name == 'push' &&
+      github.ref == 'refs/heads/v3' &&
+      needs.build_windows.result == 'success' &&
+      needs.build_linux.result == 'success' &&
+      needs.build_android.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -348,7 +361,7 @@ jobs:
         with:
           path: raw-artifacts
 
-      - name: Prepare versioned 5-platform assets & SHA256SUMS.txt
+      - name: Prepare versioned assets & SHA256SUMS.txt
         id: prep
         run: |
           set -euo pipefail
@@ -369,14 +382,18 @@ jobs:
           if [ -n "$SETUP_EXE" ]; then
             cp "$SETUP_EXE" "release-assets/NetPulse-${TAG}-windows-x64-setup.exe"
           fi
-          cp raw-artifacts/netpulse-v3-macos-arm64/NetPulse-v3-macos-arm64.zip "release-assets/NetPulse-${TAG}-macos-arm64.zip"
+          if [ -f raw-artifacts/netpulse-v3-macos-arm64/NetPulse-v3-macos-arm64.zip ]; then
+            cp raw-artifacts/netpulse-v3-macos-arm64/NetPulse-v3-macos-arm64.zip "release-assets/NetPulse-${TAG}-macos-arm64.zip"
+          fi
           cp raw-artifacts/netpulse-v3-linux-x64/NetPulse-v3-linux-x64.tar.gz "release-assets/NetPulse-${TAG}-linux-x86_64.tar.gz"
           DEB_FILE=$(find raw-artifacts/netpulse-v3-linux-x64 -maxdepth 1 -name '*.deb' | head -n 1)
           if [ -n "$DEB_FILE" ]; then
             cp "$DEB_FILE" "release-assets/NetPulse-${TAG}-linux-amd64.deb"
           fi
           cp raw-artifacts/netpulse-v3-android-apk/NetPulse-v3-android.apk "release-assets/NetPulse-${TAG}-android.apk"
-          cp raw-artifacts/netpulse-v3-ios-unsigned/NetPulse-v3-ios-unsigned.ipa "release-assets/NetPulse-${TAG}-ios-unsigned.ipa"
+          if [ -f raw-artifacts/netpulse-v3-ios-unsigned/NetPulse-v3-ios-unsigned.ipa ]; then
+            cp raw-artifacts/netpulse-v3-ios-unsigned/NetPulse-v3-ios-unsigned.ipa "release-assets/NetPulse-${TAG}-ios-unsigned.ipa"
+          fi
 
           (cd release-assets && sha256sum NetPulse-* > SHA256SUMS.txt)
           ls -lh release-assets/
@@ -387,16 +404,93 @@ jobs:
         with:
           subject-path: release-assets/NetPulse-*
 
-      - name: Create GitHub Release if tag not yet published
+      - name: Create or update GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="${{ steps.prep.outputs.tag }}"
           if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
-            echo "Release ${TAG} already exists; skipping publish."
+            echo "Release ${TAG} already exists; uploading any updated assets with --clobber."
+            gh release upload "$TAG" --repo "${{ github.repository }}" --clobber release-assets/NetPulse-* release-assets/SHA256SUMS.txt
             exit 0
           fi
-          FLAGS=(--repo "${{ github.repository }}" --target "${{ github.sha }}" --title "NetPulse ${TAG} (Rust + Tauri v2 · 5 Platforms)" --generate-notes)
+          FLAGS=(--repo "${{ github.repository }}" --target "${{ github.sha }}" --title "NetPulse ${TAG} (Rust + Tauri v2)" --generate-notes)
+          if [ "${{ steps.prep.outputs.is_prerelease }}" = "true" ]; then
+            FLAGS+=(--prerelease)
+          fi
+          gh release create "$TAG" "${FLAGS[@]}" release-assets/NetPulse-* release-assets/SHA256SUMS.txt
+
+  publish_from_run:
+    name: Fast Publish from Completed CI Run
+    if: github.event_name == 'workflow_dispatch' && inputs.publish_run_id != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          run-id: ${{ inputs.publish_run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: raw-artifacts
+
+      - name: Prepare versioned assets & SHA256SUMS.txt
+        id: prep
+        run: |
+          set -euo pipefail
+          VERSION=$(node -p "require('./package.json').version")
+          TAG="v${VERSION}"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          if [[ "$VERSION" == *-* ]]; then
+            echo "is_prerelease=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "is_prerelease=false" >> "$GITHUB_OUTPUT"
+          fi
+
+          mkdir -p release-assets
+          cp raw-artifacts/netpulse-v3-windows-x64/netpulse.exe "release-assets/NetPulse-${TAG}-windows-x64.exe"
+          cp raw-artifacts/netpulse-v3-windows-x64/NetPulse-v3-windows-x64.zip "release-assets/NetPulse-${TAG}-windows-x64.zip"
+          SETUP_EXE=$(find raw-artifacts/netpulse-v3-windows-x64 -maxdepth 1 -name '*setup.exe' | head -n 1)
+          if [ -n "$SETUP_EXE" ]; then
+            cp "$SETUP_EXE" "release-assets/NetPulse-${TAG}-windows-x64-setup.exe"
+          fi
+          if [ -f raw-artifacts/netpulse-v3-macos-arm64/NetPulse-v3-macos-arm64.zip ]; then
+            cp raw-artifacts/netpulse-v3-macos-arm64/NetPulse-v3-macos-arm64.zip "release-assets/NetPulse-${TAG}-macos-arm64.zip"
+          fi
+          cp raw-artifacts/netpulse-v3-linux-x64/NetPulse-v3-linux-x64.tar.gz "release-assets/NetPulse-${TAG}-linux-x86_64.tar.gz"
+          DEB_FILE=$(find raw-artifacts/netpulse-v3-linux-x64 -maxdepth 1 -name '*.deb' | head -n 1)
+          if [ -n "$DEB_FILE" ]; then
+            cp "$DEB_FILE" "release-assets/NetPulse-${TAG}-linux-amd64.deb"
+          fi
+          cp raw-artifacts/netpulse-v3-android-apk/NetPulse-v3-android.apk "release-assets/NetPulse-${TAG}-android.apk"
+          if [ -f raw-artifacts/netpulse-v3-ios-unsigned/NetPulse-v3-ios-unsigned.ipa ]; then
+            cp raw-artifacts/netpulse-v3-ios-unsigned/NetPulse-v3-ios-unsigned.ipa "release-assets/NetPulse-${TAG}-ios-unsigned.ipa"
+          fi
+
+          (cd release-assets && sha256sum NetPulse-* > SHA256SUMS.txt)
+          ls -lh release-assets/
+          cat release-assets/SHA256SUMS.txt
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: release-assets/NetPulse-*
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="${{ steps.prep.outputs.tag }}"
+          if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            gh release upload "$TAG" --repo "${{ github.repository }}" --clobber release-assets/NetPulse-* release-assets/SHA256SUMS.txt
+            exit 0
+          fi
+          FLAGS=(--repo "${{ github.repository }}" --target "${{ github.sha }}" --title "NetPulse ${TAG} (Rust + Tauri v2 · Batch 1 Native Tools)" --generate-notes)
           if [ "${{ steps.prep.outputs.is_prerelease }}" = "true" ]; then
             FLAGS+=(--prerelease)
           fi

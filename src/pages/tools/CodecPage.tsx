@@ -503,8 +503,8 @@ export const CodecPage: React.FC = () => {
             <label className="label">Punycode 中文域名互转（RFC 3492）</label>
             <div className="row-wrap">
               <input className="input mono flex-1" value={idnIn} onChange={(e) => setIdnIn(e.target.value)} />
-              <button type="button" className="btn btn-cta btn-sm" onClick={() => setIdnOut(domainToAscii(idnIn))}>→ ASCII (xn--)</button>
-              <button type="button" className="btn btn-sm btn-sq" onClick={() => { try { setIdnOut(domainToUnicode(idnIn)); } catch { setIdnOut('无效 Punycode'); } }}>→ Unicode</button>
+              <button type="button" className="btn btn-cta" onClick={() => setIdnOut(domainToAscii(idnIn))}>→ ASCII (xn--)</button>
+              <button type="button" className="btn" onClick={() => { try { setIdnOut(domainToUnicode(idnIn)); } catch { setIdnOut('无效 Punycode'); } }}>→ Unicode</button>
             </div>
             <div style={{ marginTop: 10 }}><Copyable value={idnOut} /></div>
           </div>

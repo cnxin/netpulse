@@ -137,14 +137,14 @@ export const CodecRecipePanel: React.FC = () => {
       <div className="card stack">
         <div className="row-wrap" style={{ alignItems: 'center' }}>
           <strong>流水线步骤 ({steps.length})</strong>
-          <select className="select" style={{ width: 220 }} value={nextOp} onChange={(e) => setNextOp(e.target.value)}>
+          <select className="select select-sm" style={{ width: 220 }} value={nextOp} onChange={(e) => setNextOp(e.target.value)}>
             {RECIPE_OPS.map((m) => <option key={m.id} value={m.id}>[{m.category}] {m.label}</option>)}
           </select>
           <button type="button" className="btn btn-sm btn-sq" onClick={addStep}>+ 添加步骤</button>
           {steps.length > 0 && <button type="button" className="btn btn-sm btn-sq" onClick={() => setSteps([])}>清空步骤</button>}
           <input
-            className="input"
-            style={{ width: 150, height: 32 }}
+            className="input input-sm"
+            style={{ width: 150 }}
             value={recipeName}
             onChange={(e) => setRecipeName(e.target.value)}
             placeholder="配方名（保存）"

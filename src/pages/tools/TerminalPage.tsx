@@ -876,22 +876,22 @@ export const TerminalPage: React.FC = () => {
             </div>
           )}
 
-          <div className="row-wrap" style={{ justifyContent: 'space-between', marginTop: 14, gap: 8 }}>
-            <div className="row" style={{ gap: 6, flex: 1, minWidth: 220 }}>
+          <div className="row-wrap" style={{ justifyContent: 'space-between', alignItems: 'center', marginTop: 14, gap: 8 }}>
+            <div className="row" style={{ gap: 8, flex: 1, minWidth: 220 }}>
               <input
-                className="input input-sm"
-                style={{ maxWidth: 200 }}
+                className="input"
+                style={{ maxWidth: 220 }}
                 value={profileName}
                 onChange={(e) => setProfileName(e.target.value)}
                 placeholder="配置备注名（可选）"
               />
-              <button type="button" className="btn btn-sm" onClick={handleSaveProfile}>
-                <Bookmark size={13} /> 保存无凭据模板
+              <button type="button" className="btn" onClick={handleSaveProfile}>
+                <Bookmark size={14} /> 保存无凭据模板
               </button>
             </div>
             <button
               type="button"
-              className="btn btn-primary"
+              className="btn btn-cta"
               onClick={() => void openSession()}
               disabled={connecting}
             >

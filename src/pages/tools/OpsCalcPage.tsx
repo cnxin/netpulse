@@ -121,13 +121,13 @@ export const OpsCalcPage: React.FC = () => {
         <div className="card">
           <div className="row-wrap" style={{ justifyContent: 'space-between', marginBottom: 12, gap: 8 }}>
             <div className="row-wrap" style={{ gap: 8, alignItems: 'center' }}>
-              <select className="select" style={{ width: 108 }} value={srcFmt} onChange={(e) => setSrcFmt(e.target.value as ConfigFormat)}>
+              <select className="select select-sm" style={{ width: 108 }} value={srcFmt} onChange={(e) => setSrcFmt(e.target.value as ConfigFormat)}>
                 <option value="yaml">YAML</option>
                 <option value="json">JSON</option>
                 <option value="toml">TOML</option>
               </select>
               <span style={{ color: 'var(--muted)' }}>→</span>
-              <select className="select" style={{ width: 108 }} value={dstFmt} onChange={(e) => setDstFmt(e.target.value as ConfigFormat)}>
+              <select className="select select-sm" style={{ width: 108 }} value={dstFmt} onChange={(e) => setDstFmt(e.target.value as ConfigFormat)}>
                 <option value="json">JSON</option>
                 <option value="yaml">YAML</option>
                 <option value="toml">TOML</option>

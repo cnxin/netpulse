@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import net from 'node:net';
+import path from 'node:path';
 import { describe, it } from 'node:test';
 
 import {
@@ -462,5 +464,63 @@ describe('config lint & codec recipe (v1.3.0)', () => {
     const ids = new Set(res.findings.map((f) => f.ruleId));
     assert.ok(ids.has('FW-001') && ids.has('FW-002') && ids.has('FW-003'));
     assert.equal(res.findings.filter((f) => f.ruleId === 'FW-001').length, 1);
+  });
+});
+
+describe('global UI button consistency guard', () => {
+  it('defines all btn-* / field-label classes in global.css and never mixes default .btn with .btn-sm in the same row', () => {
+    const srcDir = path.resolve(import.meta.dirname, '../src');
+    const css = fs.readFileSync(path.join(srcDir, 'styles/global.css'), 'utf8');
+    const tsxFiles = [];
+    const walk = (dir) => {
+      for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+        const full = path.join(dir, ent.name);
+        if (ent.isDirectory()) walk(full);
+        else if (ent.name.endsWith('.tsx')) tsxFiles.push(full);
+      }
+    };
+    walk(srcDir);
+
+    const missingClasses = new Set();
+    const mixedRows = [];
+
+    for (const file of tsxFiles) {
+      const rel = path.relative(srcDir, file);
+      const txt = fs.readFileSync(file, 'utf8');
+      for (const m of txt.matchAll(/\b(btn-[a-z0-9-]+|field-label)\b/g)) {
+        const cls = m[1];
+        if (!new RegExp(`\\.${cls}\\b`).test(css)) {
+          missingClasses.add(`${cls} (${rel})`);
+        }
+      }
+      const lines = txt.split('\n');
+      for (let i = 0; i < lines.length; i++) {
+        if (!lines[i].includes('className="row')) continue;
+        let depth = 0;
+        const seg = [];
+        for (let j = i; j < Math.min(lines.length, i + 35); j++) {
+          const l = lines[j];
+          depth += (l.match(/<div\b/g)?.length ?? 0) - (l.match(/<\/div>/g)?.length ?? 0);
+          seg.push(l);
+          if (depth <= 0) break;
+        }
+        const block = seg.join('\n');
+        if (block.includes('className="card') || block.includes('<table')) continue;
+        const sizes = new Set();
+        for (const m of block.matchAll(/className=(?:"([^"]*)"|\{`([^`]*)`\})/g)) {
+          const cls = m[1] ?? m[2] ?? '';
+          const toks = cls.split(/[\s$?{}':]+/);
+          if (toks.includes('btn')) {
+            sizes.add(cls.includes('btn-sm') ? 'sm' : 'md');
+          }
+        }
+        if (sizes.size > 1) {
+          mixedRows.push(`${rel}:${i + 1}`);
+        }
+      }
+    }
+
+    assert.deepEqual([...missingClasses], [], 'undefined button/label CSS classes found');
+    assert.deepEqual(mixedRows, [], 'mixed default .btn and .btn-sm buttons found in same row');
   });
 });

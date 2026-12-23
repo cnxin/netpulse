@@ -1,6 +1,5 @@
 import React, { useEffect, useState } from 'react';
 import {
-  CheckCircle2,
   Download,
   ExternalLink,
   FolderOpen,
@@ -272,7 +271,7 @@ export const SettingsPage: React.FC = () => {
               </div>
               <button
                 type="button"
-                className="btn btn-sm"
+                className="btn"
                 onClick={() => saveNetPrefs(proxyMode, proxyUrl, mirrorPrefix, channel)}
               >
                 保存设置
@@ -311,18 +310,18 @@ export const SettingsPage: React.FC = () => {
                 )}
 
                 {verified ? (
-                  <div className="stack" style={{ gap: 8, marginTop: 8 }}>
+                  <div className="stack" style={{ gap: 10, marginTop: 10 }}>
                     <Banner tone="ok">
-                      <CheckCircle2 size={14} /> 已校验通过：{verified.fileName}（SHA-256: <span className="mono">{verified.sha256Hex.slice(0, 20)}…</span>）
+                      已校验通过：{verified.fileName}（SHA-256: <span className="mono">{verified.sha256Hex.slice(0, 20)}…</span>）
                     </Banner>
-                    <div className="row-wrap" style={{ gap: 8 }}>
+                    <div className="row-wrap" style={{ gap: 8, alignItems: 'center' }}>
                       {!isMobileOs ? (
                         <>
                           <button type="button" className="btn btn-cta" onClick={() => void handleApply()} disabled={applying}>
                             <RotateCw size={14} className={applying ? 'spin' : ''} />
                             {applying ? '正在替换并验证启动…' : applyBtnLabel}
                           </button>
-                          <button type="button" className="btn btn-sm" onClick={() => void nativeBridge.updaterOpenCacheDir()}>
+                          <button type="button" className="btn" onClick={() => void nativeBridge.updaterOpenCacheDir()}>
                             <FolderOpen size={14} />
                             打开更新目录
                           </button>
@@ -339,7 +338,7 @@ export const SettingsPage: React.FC = () => {
                   </div>
                 ) : (
                   checkInfo.hasUpdate && (
-                    <div className="row-wrap" style={{ gap: 8, marginTop: 8 }}>
+                    <div className="row-wrap" style={{ gap: 8, marginTop: 10, alignItems: 'center' }}>
                       {isAndroid && directAssetUrl && (
                         <a href={directAssetUrl} target="_blank" rel="noreferrer" className="btn btn-cta">
                           <Download size={14} />
@@ -355,7 +354,7 @@ export const SettingsPage: React.FC = () => {
                       {!isIos && checkInfo.asset && (
                         <button
                           type="button"
-                          className={`btn${isAndroid ? ' btn-sm' : ' btn-cta'}`}
+                          className={isAndroid ? 'btn' : 'btn btn-cta'}
                           onClick={() => void handleDownload()}
                           disabled={downloading}
                         >
@@ -363,8 +362,8 @@ export const SettingsPage: React.FC = () => {
                           {downloading ? '下载并校验 SHA-256 中…' : isAndroid ? '应用内预校验 SHA-256' : '下载并校验 SHA-256'}
                         </button>
                       )}
-                      <a href={checkInfo.releaseUrl} target="_blank" rel="noreferrer" className="btn btn-sm">
-                        <ExternalLink size={13} />
+                      <a href={checkInfo.releaseUrl} target="_blank" rel="noreferrer" className="btn">
+                        <ExternalLink size={14} />
                         在浏览器打开 Release
                       </a>
                     </div>

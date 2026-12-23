@@ -527,7 +527,10 @@ button {
   color: var(--ink);
   font-size: 13px;
   font-weight: 600;
+  line-height: 1;
+  box-sizing: border-box;
   white-space: nowrap;
+  cursor: pointer;
   transition: background 0.14s ease, border-color 0.14s ease, opacity 0.14s ease;
 }
 .btn:hover:not(:disabled) {
@@ -539,14 +542,26 @@ button {
   opacity: 0.55;
   cursor: not-allowed;
 }
-.btn-cta {
+.btn-cta,
+.btn-primary {
   background: var(--cta-bg);
   color: var(--cta-fg);
   border-color: transparent;
 }
-.btn-cta:hover:not(:disabled) {
+.btn-cta:hover:not(:disabled),
+.btn-primary:hover:not(:disabled) {
   background: var(--cta-bg-hover);
   border-color: transparent;
+}
+.btn-ghost {
+  background: var(--surface-2);
+  color: var(--ink-2);
+  border-color: var(--border);
+}
+.btn-ghost:hover:not(:disabled) {
+  background: var(--surface);
+  color: var(--ink);
+  border-color: var(--border-strong);
 }
 .btn-danger {
   background: var(--err);
@@ -557,7 +572,7 @@ button {
   background: #b91c1c;
 }
 .btn-sm {
-  height: 31px;
+  height: 32px;
   padding: 0 12px;
   font-size: 12px;
 }
@@ -608,7 +623,8 @@ button {
   color: var(--muted);
 }
 
-.label {
+.label,
+.field-label {
   display: block;
   font-size: 12px;
   font-weight: 600;

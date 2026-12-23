@@ -7,7 +7,7 @@ members = [
 exclude = ["src-tauri"]
 
 [workspace.package]
-version = "3.0.0-alpha.9"
+version = "3.0.0-alpha.10"
 authors = ["cnxin"]
 license = "MIT"
 edition = "2021"

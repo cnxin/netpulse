@@ -184,7 +184,7 @@ export const VendorCliPage: React.FC = () => {
           </div>
           <div className="row" style={{ justifyContent: 'flex-end', gap: 8 }}>
             <button type="button" className="btn btn-sm btn-sq" onClick={() => setShowCustomForm(false)}>取消</button>
-            <button type="button" className="btn btn-sm btn-primary" onClick={saveCustomEntry}>保存命令</button>
+            <button type="button" className="btn btn-sm btn-cta btn-sq" onClick={saveCustomEntry}>保存命令</button>
           </div>
         </div>
       )}

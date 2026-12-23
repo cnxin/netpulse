@@ -239,11 +239,11 @@ export const MonitorPage: React.FC = () => {
           />
           <button
             type="button"
-            className="btn btn-sm"
+            className="btn"
             disabled={!native || testingWebhook || !monitorConfig.webhookUrl.trim()}
             onClick={() => void testWebhook()}
           >
-            {testingWebhook ? <RefreshCw size={13} className="spin" /> : <Send size={13} />}
+            {testingWebhook ? <RefreshCw size={14} className="spin" /> : <Send size={14} />}
             发送测试告警
           </button>
         </div>

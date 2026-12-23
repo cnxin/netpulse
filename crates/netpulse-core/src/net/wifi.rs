@@ -751,7 +751,7 @@ pub async fn native_wifi_scan() -> Result<WifiAnalysisResult, String> {
         });
     }
 
-    let (current, mut networks, note) = {
+    let (current, mut networks, note): (WifiCurrentLink, Vec<WifiNetworkEntry>, Option<String>) = {
         #[cfg(target_os = "macos")]
         {
             let mut cmd = Command::new("/usr/sbin/system_profiler");

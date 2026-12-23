@@ -1,0 +1,654 @@
+mod commands;
+mod output;
+mod tui;
+
+use std::io::IsTerminal;
+
+use clap::{CommandFactory, Parser, Subcommand};
+use output::Printer;
+
+#[derive(Parser)]
+#[command(
+    name = "netpulse",
+    version,
+    about = "NetPulse CLI & 交互式终端 — 跨平台网络诊断、网工运维与割接精准时钟",
+    long_about = "NetPulse CLI & 交互式终端（共享 netpulse-core Rust 原生引擎）。\n直接运行 `netpulse`（交互 TTY 下）将进入全屏交互式工作台 `netpulse tui`；传入子命令则以高速命令行模式运行，支持 --json / --jsonl / --csv 供脚本与 CI 管道集成。"
+)]
+struct Cli {
+    /// 输出完整 JSON（适合 jq / 自动化脚本）
+    #[arg(long, global = true)]
+    json: bool,
+
+    /// 逐条流式输出 JSON Lines（适合 ping / trace / twamp / syslog）
+    #[arg(long, global = true)]
+    jsonl: bool,
+
+    /// 以 CSV 表格格式输出
+    #[arg(long, global = true)]
+    csv: bool,
+
+    /// 禁用 ANSI 彩色输出
+    #[arg(long, global = true)]
+    no_color: bool,
+
+    /// 精简输出（省略标题与汇总）
+    #[arg(short, long, global = true)]
+    quiet: bool,
+
+    #[command(subcommand)]
+    command: Option<Commands>,
+}
+
+#[derive(Subcommand)]
+enum Commands {
+    /// 启动全屏交互式终端工作台（概览 / Ping 波形 / 路由追踪 / 扫描 / TLS / Syslog / 割接时钟）
+    Tui {
+        /// 启动后直接进入「时钟与割接」页面
+        #[arg(long)]
+        clock: bool,
+    },
+
+    /// ICMP Ping 连通性与延迟探测
+    Ping {
+        /// 目标主机或 IP
+        host: String,
+        /// 探测次数（0 表示持续运行直到 Ctrl+C）
+        #[arg(short, long, default_value_t = 4)]
+        count: u32,
+        /// 发包间隔（毫秒）
+        #[arg(short, long, default_value_t = 1000)]
+        interval: u64,
+        /// 单次超时（毫秒）
+        #[arg(short, long, default_value_t = 2000)]
+        timeout: u64,
+    },
+
+    /// TCP 端口握手延迟探测（支持 host port 或 host:port）
+    Tcping {
+        /// 目标主机（或 host:port）
+        host: String,
+        /// 目标端口（若 host 已带 :port 可省略）
+        port: Option<u16>,
+        /// 探测次数（0 表示持续运行）
+        #[arg(short, long, default_value_t = 4)]
+        count: u32,
+        /// 探测间隔（毫秒）
+        #[arg(short, long, default_value_t = 1000)]
+        interval: u64,
+        /// 单次超时（毫秒）
+        #[arg(short, long, default_value_t = 2000)]
+        timeout: u64,
+    },
+
+    /// 逐跳流式路由追踪（Traceroute）
+    Trace {
+        /// 目标主机或 IP
+        host: String,
+        /// 最大跳数 (1–30)
+        #[arg(short = 'm', long, default_value_t = 20)]
+        max_hops: u8,
+        /// 单跳超时（毫秒）
+        #[arg(short, long, default_value_t = 1500)]
+        timeout: u64,
+    },
+
+    /// 路径 MTU / 巨型帧探测（DF 不分片二分探测）
+    Pmtud {
+        /// 目标主机或 IP
+        host: String,
+        /// 探测上限 MTU（如 1500 或 9000）
+        #[arg(long, default_value_t = 1500)]
+        max_mtu: u16,
+        /// 单次探测超时（毫秒）
+        #[arg(short, long, default_value_t = 1500)]
+        timeout: u64,
+    },
+
+    /// RFC 5357 TWAMP-Light 双向 SLA 延迟/抖动探测与反射端
+    Twamp {
+        #[command(subcommand)]
+        action: TwampAction,
+    },
+
+    /// 局域网设备扫描（省略 CIDR 时自动识别本机网卡真实网段）
+    Lan {
+        /// 目标 IPv4 CIDR（如 192.168.1.0/24）
+        cidr: Option<String>,
+        /// 单端口超时（毫秒）
+        #[arg(short, long, default_value_t = 350)]
+        timeout: u64,
+        /// 并发协程数
+        #[arg(long, default_value_t = 96)]
+        concurrency: usize,
+    },
+
+    /// 高并发 TCP 端口扫描与 Banner 识别
+    Scan {
+        /// 目标主机或 IP
+        host: String,
+        /// 端口列表/区间或预设（top / web / db / 22,80,443 / 1-1024）
+        #[arg(short, long, default_value = "top")]
+        ports: String,
+        /// 单端口超时（毫秒）
+        #[arg(short, long, default_value_t = 450)]
+        timeout: u64,
+        /// 并发协程数
+        #[arg(long, default_value_t = 96)]
+        concurrency: usize,
+    },
+
+    /// IP 资产矩阵并发扫描（支持 CIDR / IP区间 / @assets.csv）
+    Matrix {
+        /// CIDR、IP 段（10.0.0.1-50）或 @文件路径
+        spec: String,
+        /// 探测端口列表
+        #[arg(short, long, default_value = "22,80,443,445,3389")]
+        ports: String,
+        /// 超时（毫秒）
+        #[arg(short, long, default_value_t = 500)]
+        timeout: u64,
+        /// 并发数
+        #[arg(long, default_value_t = 64)]
+        concurrency: usize,
+    },
+
+    /// 局域网 mDNS / Bonjour / SSDP 服务发现
+    Discover {
+        /// 采集等待时长（毫秒）
+        #[arg(short, long, default_value_t = 2200)]
+        duration_ms: u64,
+        /// 自定义 mDNS 服务类型（如 _http._tcp.local）
+        #[arg(long)]
+        service: Option<String>,
+    },
+
+    /// WOL 局域网魔术包远程唤醒（兼容华为 0835-712e-4913 等全部 MAC 格式）
+    Wol {
+        /// 目标网卡 MAC 地址
+        mac: String,
+        /// 广播地址（默认 255.255.255.255）
+        #[arg(short, long)]
+        broadcast: Option<String>,
+        /// 目标 UDP 端口（默认 9）
+        #[arg(short, long, default_value_t = 9)]
+        port: u16,
+    },
+
+    /// SSL / TLS 证书链与到期天数检测
+    Tls {
+        /// 目标域名或 IP
+        host: String,
+        /// 端口（默认 443）
+        #[arg(short, long, default_value_t = 443)]
+        port: u16,
+        /// 自定义 SNI 主机名
+        #[arg(long)]
+        sni: Option<String>,
+        /// 指定回源连接 IP
+        #[arg(long)]
+        resolve_ip: Option<String>,
+        /// 超时（毫秒）
+        #[arg(short, long, default_value_t = 6000)]
+        timeout: u64,
+        /// 证书剩余天数告警阈值（低于该天数退出码返回 1）
+        #[arg(long)]
+        warn_days: Option<i64>,
+    },
+
+    /// HTTP 细分耗时诊断（DNS / TCP / TLS / TTFB / 传输）
+    Http {
+        /// 目标 URL
+        url: String,
+        /// HTTP 方法
+        #[arg(short = 'X', long, default_value = "GET")]
+        method: String,
+        /// 禁用自动跟随重定向
+        #[arg(long)]
+        no_redirect: bool,
+        /// 指定回源解析 IP
+        #[arg(long)]
+        resolve_ip: Option<String>,
+        /// 超时（毫秒）
+        #[arg(short, long, default_value_t = 10000)]
+        timeout: u64,
+    },
+
+    /// HTTP / HTTPS / SOCKS5 代理连通性与出口 IP 测试
+    Proxy {
+        /// 代理地址（如 socks5://127.0.0.1:7890）
+        proxy_url: String,
+        /// 探测目标站点（可重复传入多次）
+        #[arg(long = "target")]
+        targets: Vec<String>,
+        /// 超时（毫秒）
+        #[arg(short, long, default_value_t = 8000)]
+        timeout: u64,
+    },
+
+    /// TCP / TLS / UDP 原始报文收发调试
+    Sock {
+        /// 协议（tcp / tls / udp）
+        protocol: String,
+        /// 目标主机
+        host: String,
+        /// 目标端口
+        port: u16,
+        /// 待发送载荷
+        #[arg(long, default_value = "")]
+        send: String,
+        /// 载荷是否为 Hex 十六进制
+        #[arg(long)]
+        hex: bool,
+        /// 结尾换行符（none / lf / crlf）
+        #[arg(long, default_value = "none")]
+        newline: String,
+        /// 超时（毫秒）
+        #[arg(short, long, default_value_t = 5000)]
+        timeout: u64,
+    },
+
+    /// 查看本机网卡、真实掩码、网关、路由表、监听端口与 ARP
+    Sysinfo {
+        /// 附带完整系统路由表
+        #[arg(long)]
+        routes: bool,
+        /// 附带本机监听端口与进程 PID
+        #[arg(long)]
+        ports: bool,
+        /// 附带 ARP 邻居表
+        #[arg(long)]
+        arp: bool,
+        /// 全部显示（等价于 --routes --ports --arp）
+        #[arg(short, long)]
+        all: bool,
+    },
+
+    /// 本地 Syslog (UDP/TCP) 实时日志接收与过滤
+    Syslog {
+        /// 监听端口（默认 5140，免 root）
+        #[arg(short, long, default_value_t = 5140)]
+        port: u16,
+        /// 禁用 UDP 监听
+        #[arg(long)]
+        no_udp: bool,
+        /// 禁用 TCP 监听
+        #[arg(long)]
+        no_tcp: bool,
+        /// 仅绑定 127.0.0.1 回环地址
+        #[arg(long)]
+        loopback: bool,
+        /// 关键词过滤
+        #[arg(short, long)]
+        filter: Option<String>,
+        /// 最高严重级编号（0=Emerg .. 7=Debug，默认 7 全部）
+        #[arg(long, default_value_t = 7)]
+        max_sev: u8,
+    },
+
+    /// 临时 TFTP / HTTP 机房固件与配置共享服务（带沙盒与自动停止）
+    Serve {
+        /// 共享根目录（省略时使用默认临时目录）
+        dir: Option<String>,
+        /// HTTP 端口
+        #[arg(long, default_value_t = 8080)]
+        http_port: u16,
+        /// TFTP UDP 端口
+        #[arg(long, default_value_t = 6969)]
+        tftp_port: u16,
+        /// 关闭 HTTP
+        #[arg(long)]
+        no_http: bool,
+        /// 关闭 TFTP
+        #[arg(long)]
+        no_tftp: bool,
+        /// 允许设备上传备份文件
+        #[arg(long)]
+        allow_upload: bool,
+        /// 自动关闭倒计时（分钟）
+        #[arg(long, default_value_t = 30)]
+        auto_stop: u64,
+    },
+
+    /// 纯离线 IPv4 CIDR / 子网掩码计算器
+    Calc {
+        /// CIDR 或 IP/点分掩码（如 192.168.10.25/24）
+        cidr: String,
+    },
+
+    /// 纯离线 MAC 地址格式转换（含华为 0835-712e-4913、思科点分、OUI 与 EUI-64）
+    Mac {
+        /// 任意格式 MAC 地址
+        mac: String,
+    },
+
+    /// 精准时钟、全球世界时间、SNTP 只读校时、割接倒计时与打点秒表
+    Clock {
+        /// 自定义世界时钟时区列表（逗号分隔，支持 IANA 与 UTC±HH:MM）
+        #[arg(long = "tz")]
+        zones: Vec<String>,
+        /// 主时钟时区（默认自动识别本机 OS 时区）
+        #[arg(long)]
+        primary_tz: Option<String>,
+        /// 使用指定 NTP 服务器进行只读校时偏移（不修改系统时间）
+        #[arg(long)]
+        ntp: Option<String>,
+        /// 设定自定义基准时间（YYYY-MM-DD HH:MM:SS 或 HH:MM:SS）
+        #[arg(long = "set")]
+        set_time: Option<String>,
+        /// 12 小时制显示
+        #[arg(long = "12h")]
+        use_12h: bool,
+        /// 显示毫秒
+        #[arg(long)]
+        ms: bool,
+        /// 仅打印一次后退出（适合脚本）
+        #[arg(long)]
+        once: bool,
+        #[command(subcommand)]
+        action: Option<ClockAction>,
+    },
+
+    /// 检查并执行 CLI 原地自更新（强制 SHA-256 校验）
+    SelfUpdate {
+        /// 仅检查版本，不下载替换
+        #[arg(long)]
+        check: bool,
+        /// 更新通道（auto / prerelease / stable）
+        #[arg(long, default_value = "auto")]
+        channel: String,
+        /// 自定义 HTTPS 加速镜像前缀
+        #[arg(long)]
+        mirror: Option<String>,
+        /// 自定义代理 URL
+        #[arg(long)]
+        proxy: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum TwampAction {
+    /// 向远端 TWAMP 反射端发起探测
+    Probe {
+        host: String,
+        #[arg(short, long, default_value_t = 8620)]
+        port: u16,
+        #[arg(short, long, default_value_t = 15)]
+        count: u16,
+        #[arg(short, long, default_value_t = 250)]
+        interval: u64,
+        #[arg(short, long, default_value_t = 1500)]
+        timeout: u64,
+    },
+    /// 在本机启动 RFC 5357 TWAMP-Light 反射端
+    Reflector {
+        #[arg(short, long, default_value_t = 8620)]
+        port: u16,
+    },
+}
+
+#[derive(Subcommand)]
+enum ClockAction {
+    /// RFC 4330 SNTP 只读校时探测（测算本机与 NTP 服务器毫秒偏差）
+    Ntp {
+        /// NTP 服务器地址（默认 ntp.aliyun.com，可选 host:port）
+        server: Option<String>,
+        #[arg(short, long, default_value_t = 3000)]
+        timeout: u64,
+    },
+    /// 割接定点/时长倒计时（到达 0 后自动切换 T+ 正计时，支持回退红线与响铃）
+    Countdown {
+        /// 目标割接时刻（HH:MM:SS 或 YYYY-MM-DD HH:MM:SS，自动跨午夜）
+        #[arg(long)]
+        at: Option<String>,
+        /// 倒计时时长（如 30s、15m、1h30m）
+        #[arg(long = "for")]
+        duration: Option<String>,
+        /// 目标时刻所在时区（默认本机时区，可填 UTC / Asia/Shanghai / America/New_York）
+        #[arg(long)]
+        tz: Option<String>,
+        /// 回退红线时刻（可选，如 03:00:00）
+        #[arg(long)]
+        rollback: Option<String>,
+        /// 变更窗口结束时刻（可选，如 04:00:00）
+        #[arg(long)]
+        end: Option<String>,
+        /// 割接任务名称
+        #[arg(long)]
+        label: Option<String>,
+        /// 开启 T-10s 与准点终端响铃（默认开启，传入 --no-beep 关闭）
+        #[arg(long)]
+        no_beep: bool,
+        /// 使用指定 NTP 服务器只读校时
+        #[arg(long)]
+        ntp: Option<String>,
+        /// 自定义当前基准时间
+        #[arg(long = "set")]
+        set_time: Option<String>,
+    },
+    /// 终端交互式正向秒表与割接打点（退出时输出 Markdown 时间线）
+    Stopwatch {
+        /// 打点时间戳时区（默认本机时区）
+        #[arg(long)]
+        tz: Option<String>,
+    },
+}
+
+#[tokio::main]
+async fn main() {
+    let cli = Cli::parse();
+    let printer = Printer::new(cli.json, cli.jsonl, cli.csv, cli.no_color, cli.quiet);
+
+    let code = match cli.command {
+        None => {
+            if std::io::stdout().is_terminal() && std::io::stdin().is_terminal() {
+                tui::run_tui(false).await
+            } else {
+                let _ = Cli::command().print_help();
+                println!();
+                output::EXIT_OK
+            }
+        }
+        Some(Commands::Tui { clock }) => tui::run_tui(clock).await,
+        Some(Commands::Ping {
+            host,
+            count,
+            interval,
+            timeout,
+        }) => commands::cmd_ping(printer, host, count, interval, timeout).await,
+        Some(Commands::Tcping {
+            host,
+            port,
+            count,
+            interval,
+            timeout,
+        }) => {
+            let (h, p) = match port {
+                Some(p) => (host, p),
+                None => match host.rsplit_once(':') {
+                    Some((hh, pp)) if !hh.is_empty() => match pp.parse::<u16>() {
+                        Ok(pn) => (hh.to_string(), pn),
+                        Err(_) => {
+                            eprintln!("错误：请提供合法端口号（如 netpulse tcping github.com 443）");
+                            std::process::exit(output::EXIT_BAD_ARGS);
+                        }
+                    },
+                    _ => {
+                        eprintln!("错误：请提供目标端口（如 netpulse tcping github.com 443 或 github.com:443）");
+                        std::process::exit(output::EXIT_BAD_ARGS);
+                    }
+                },
+            };
+            commands::cmd_tcping(printer, h, p, count, interval, timeout).await
+        }
+        Some(Commands::Trace {
+            host,
+            max_hops,
+            timeout,
+        }) => commands::cmd_trace(printer, host, max_hops, timeout).await,
+        Some(Commands::Pmtud {
+            host,
+            max_mtu,
+            timeout,
+        }) => commands::cmd_pmtud(printer, host, max_mtu, timeout).await,
+        Some(Commands::Twamp { action }) => match action {
+            TwampAction::Probe {
+                host,
+                port,
+                count,
+                interval,
+                timeout,
+            } => commands::cmd_twamp_probe(printer, host, port, count, interval, timeout).await,
+            TwampAction::Reflector { port } => commands::cmd_twamp_reflector(printer, port).await,
+        },
+        Some(Commands::Lan {
+            cidr,
+            timeout,
+            concurrency,
+        }) => commands::cmd_lan(printer, cidr, timeout, concurrency).await,
+        Some(Commands::Scan {
+            host,
+            ports,
+            timeout,
+            concurrency,
+        }) => commands::cmd_scan(printer, host, ports, timeout, concurrency).await,
+        Some(Commands::Matrix {
+            spec,
+            ports,
+            timeout,
+            concurrency,
+        }) => commands::cmd_matrix(printer, spec, ports, timeout, concurrency).await,
+        Some(Commands::Discover {
+            duration_ms,
+            service,
+        }) => commands::cmd_discover(printer, duration_ms, service).await,
+        Some(Commands::Wol {
+            mac,
+            broadcast,
+            port,
+        }) => commands::cmd_wol(printer, mac, broadcast, port).await,
+        Some(Commands::Tls {
+            host,
+            port,
+            sni,
+            resolve_ip,
+            timeout,
+            warn_days,
+        }) => commands::cmd_tls(printer, host, port, sni, resolve_ip, timeout, warn_days).await,
+        Some(Commands::Http {
+            url,
+            method,
+            no_redirect,
+            resolve_ip,
+            timeout,
+        }) => commands::cmd_http(printer, url, method, !no_redirect, resolve_ip, timeout).await,
+        Some(Commands::Proxy {
+            proxy_url,
+            targets,
+            timeout,
+        }) => commands::cmd_proxy(printer, proxy_url, targets, timeout).await,
+        Some(Commands::Sock {
+            protocol,
+            host,
+            port,
+            send,
+            hex,
+            newline,
+            timeout,
+        }) => {
+            commands::cmd_sock(printer, protocol, host, port, send, hex, newline, timeout).await
+        }
+        Some(Commands::Sysinfo {
+            routes,
+            ports,
+            arp,
+            all,
+        }) => commands::cmd_sysinfo(printer, routes || all, ports || all, arp || all).await,
+        Some(Commands::Syslog {
+            port,
+            no_udp,
+            no_tcp,
+            loopback,
+            filter,
+            max_sev,
+        }) => {
+            commands::cmd_syslog(
+                printer,
+                port,
+                !no_udp,
+                !no_tcp,
+                loopback,
+                filter,
+                max_sev,
+            )
+            .await
+        }
+        Some(Commands::Serve {
+            dir,
+            http_port,
+            tftp_port,
+            no_http,
+            no_tftp,
+            allow_upload,
+            auto_stop,
+        }) => {
+            commands::cmd_serve(
+                printer,
+                dir,
+                http_port,
+                tftp_port,
+                !no_http,
+                !no_tftp,
+                allow_upload,
+                auto_stop,
+            )
+            .await
+        }
+        Some(Commands::Calc { cidr }) => commands::cmd_calc(printer, cidr),
+        Some(Commands::Mac { mac }) => commands::cmd_mac(printer, mac),
+        Some(Commands::Clock {
+            zones,
+            primary_tz,
+            ntp,
+            set_time,
+            use_12h,
+            ms,
+            once,
+            action,
+        }) => match action {
+            None => {
+                commands::cmd_clock_world(
+                    printer, zones, primary_tz, ntp, set_time, use_12h, ms, once,
+                )
+                .await
+            }
+            Some(ClockAction::Ntp { server, timeout }) => {
+                commands::cmd_clock_ntp(printer, server, timeout).await
+            }
+            Some(ClockAction::Countdown {
+                at,
+                duration,
+                tz,
+                rollback,
+                end,
+                label,
+                no_beep,
+                ntp,
+                set_time,
+            }) => {
+                commands::cmd_clock_countdown(
+                    printer, at, duration, tz, rollback, end, label, !no_beep, ntp, set_time,
+                )
+                .await
+            }
+            Some(ClockAction::Stopwatch { tz }) => commands::cmd_clock_stopwatch(printer, tz),
+        },
+        Some(Commands::SelfUpdate {
+            check,
+            channel,
+            mirror,
+            proxy,
+        }) => commands::cmd_self_update(printer, check, channel, mirror, proxy).await,
+    };
+
+    std::process::exit(code);
+}

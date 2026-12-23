@@ -335,7 +335,6 @@ fn stop_tasks_locked(st: &mut SyslogState) {
     st.running = false;
 }
 
-#[tauri::command]
 pub async fn native_syslog_start(
     port: Option<u16>,
     enable_udp: Option<bool>,
@@ -471,14 +470,12 @@ pub async fn native_syslog_start(
     Ok(snapshot_status(&st))
 }
 
-#[tauri::command]
 pub fn native_syslog_stop() -> Result<SyslogStatus, String> {
     let mut st = runtime().lock().map_err(|_| "Syslog 状态锁异常".to_string())?;
     stop_tasks_locked(&mut st);
     Ok(snapshot_status(&st))
 }
 
-#[tauri::command]
 pub fn native_syslog_clear() -> Result<SyslogStatus, String> {
     let mut st = runtime().lock().map_err(|_| "Syslog 状态锁异常".to_string())?;
     st.entries.clear();
@@ -486,7 +483,6 @@ pub fn native_syslog_clear() -> Result<SyslogStatus, String> {
     Ok(snapshot_status(&st))
 }
 
-#[tauri::command]
 pub fn native_syslog_poll(since_id: Option<u64>) -> Result<SyslogPollResult, String> {
     let st = runtime().lock().map_err(|_| "Syslog 状态锁异常".to_string())?;
     let status = snapshot_status(&st);
@@ -502,7 +498,6 @@ pub fn native_syslog_poll(since_id: Option<u64>) -> Result<SyslogPollResult, Str
     Ok(SyslogPollResult { status, entries })
 }
 
-#[tauri::command]
 pub async fn native_syslog_send_test(port: Option<u16>) -> Result<String, String> {
     let target_port = port.unwrap_or_else(|| {
         runtime()

@@ -5,7 +5,6 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
-use tauri::ipc::Channel;
 use tokio::net::TcpStream;
 use tokio::sync::Semaphore;
 
@@ -79,7 +78,6 @@ fn is_matrix_cancelled(session_id: u64) -> bool {
         || MATRIX_SESSION_SEQ.load(Ordering::SeqCst) != session_id
 }
 
-#[tauri::command]
 pub fn native_ip_matrix_cancel() {
     MATRIX_CANCEL_FLAG.store(true, Ordering::SeqCst);
 }
@@ -194,15 +192,18 @@ pub fn parse_matrix_targets(raw: &str, max_hosts: usize) -> Result<ParsedMatrixT
     })
 }
 
-#[tauri::command]
-pub async fn native_ip_matrix_scan(
+pub async fn native_ip_matrix_scan<F>(
     raw_spec: String,
     ports: Vec<u16>,
     timeout_ms: Option<u64>,
     concurrency: Option<usize>,
-    on_event: Channel<IpMatrixEvent>,
-) -> Result<IpMatrixResult, String> {
+    on_event: F,
+) -> Result<IpMatrixResult, String>
+where
+    F: Fn(IpMatrixEvent) + Send + Sync + 'static,
+{
     let parsed = parse_matrix_targets(&raw_spec, 1024)?;
+    let on_event = Arc::new(on_event);
     let mut clean_ports: Vec<u16> = ports.into_iter().filter(|&p| p > 0).collect();
     clean_ports.sort_unstable();
     clean_ports.dedup();
@@ -221,7 +222,7 @@ pub async fn native_ip_matrix_scan(
     MATRIX_CANCEL_FLAG.store(false, Ordering::SeqCst);
 
     let total = parsed.targets.len();
-    let _ = on_event.send(IpMatrixEvent::Progress {
+    on_event(IpMatrixEvent::Progress {
         completed: 0,
         total,
         online_count: 0,
@@ -242,7 +243,7 @@ pub async fn native_ip_matrix_scan(
         let ports_c = Arc::clone(&ports_arc);
         let completed_c = Arc::clone(&completed_ctr);
         let online_c = Arc::clone(&online_ctr);
-        let event_ch = on_event.clone();
+        let event_cb = Arc::clone(&on_event);
 
         handles.push(tokio::spawn(async move {
             let Ok(_permit) = sem.acquire_owned().await else {
@@ -283,7 +284,7 @@ pub async fn native_ip_matrix_scan(
             }
             let done_now = completed_c.fetch_add(1, Ordering::Relaxed) as usize + 1;
             if done_now == total || done_now % 8 == 0 {
-                let _ = event_ch.send(IpMatrixEvent::Progress {
+                event_cb(IpMatrixEvent::Progress {
                     completed: done_now,
                     total,
                     online_count: online_c.load(Ordering::Relaxed) as usize,
@@ -336,7 +337,7 @@ pub async fn native_ip_matrix_scan(
     }
 
     let elapsed_ms = started.elapsed().as_millis() as u64;
-    let _ = on_event.send(IpMatrixEvent::Done {
+    on_event(IpMatrixEvent::Done {
         completed: total,
         total,
         online_count,

@@ -107,7 +107,6 @@ fn sanitize_banner(raw: &[u8]) -> Option<String> {
     }
 }
 
-#[tauri::command]
 pub async fn native_port_scan(
     host: String,
     ports: Vec<u16>,
@@ -189,7 +188,6 @@ pub async fn native_port_scan(
     })
 }
 
-#[tauri::command]
 pub async fn native_lan_scan(
     cidr: String,
     timeout_ms: Option<u64>,

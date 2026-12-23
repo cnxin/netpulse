@@ -1,0 +1,21 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/netpulse-core",
+    "crates/netpulse-cli",
+]
+exclude = ["src-tauri"]
+
+[workspace.package]
+version = "3.0.0-alpha.7"
+authors = ["cnxin"]
+license = "MIT"
+edition = "2021"
+rust-version = "1.77"
+
+[profile.release]
+panic = "abort"
+codegen-units = 1
+lto = true
+opt-level = "s"
+strip = true

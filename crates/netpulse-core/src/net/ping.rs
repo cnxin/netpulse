@@ -3,7 +3,6 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
-use tauri::ipc::Channel;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::net::{lookup_host, TcpStream};
 use tokio::process::Command;
@@ -83,7 +82,6 @@ fn is_trace_cancelled(session_id: u64) -> bool {
     TRACE_CANCEL_FLAG.load(Ordering::SeqCst) || TRACE_SESSION_SEQ.load(Ordering::SeqCst) != session_id
 }
 
-#[tauri::command]
 pub fn native_traceroute_cancel() {
     TRACE_CANCEL_FLAG.store(true, Ordering::SeqCst);
 }
@@ -157,7 +155,6 @@ pub fn parse_ping_output(stdout: &str, ok_exit: bool) -> (Option<String>, Option
     (ip, rtt_ms, ttl)
 }
 
-#[tauri::command]
 pub async fn native_ping(host: String, timeout_ms: Option<u64>) -> Result<PingResult, String> {
     let clean_host = validate_host(&host)?;
     if cfg!(target_os = "ios") {
@@ -250,7 +247,6 @@ pub async fn native_ping(host: String, timeout_ms: Option<u64>) -> Result<PingRe
     })
 }
 
-#[tauri::command]
 pub async fn native_tcping(
     host: String,
     port: u16,
@@ -525,21 +521,24 @@ async fn probe_single_android_hop(
 }
 
 #[allow(dead_code)]
-async fn run_android_ttl_traceroute_stream(
+async fn run_android_ttl_traceroute_stream<F>(
     clean_host: String,
     target_ip: Option<String>,
     hops_limit: u8,
     per_hop_ms: u64,
     session_id: u64,
-    on_event: &Channel<TraceStreamEvent>,
-) -> Result<TracerouteResult, String> {
+    on_event: &F,
+) -> Result<TracerouteResult, String>
+where
+    F: Fn(TraceStreamEvent) + Send + Sync,
+{
     let started = Instant::now();
     let mut hops: Vec<TraceHop> = Vec::new();
     let mut consecutive_timeouts: u8 = 0;
     let mut reached_dest = false;
     let mut cancelled = false;
 
-    let _ = on_event.send(TraceStreamEvent::Started {
+    on_event(TraceStreamEvent::Started {
         host: clean_host.clone(),
         target_ip: target_ip.clone(),
         max_hops: hops_limit,
@@ -550,7 +549,7 @@ async fn run_android_ttl_traceroute_stream(
             cancelled = true;
             break;
         }
-        let _ = on_event.send(TraceStreamEvent::Probing { hop: ttl });
+        on_event(TraceStreamEvent::Probing { hop: ttl });
 
         let hop = probe_single_android_hop(&clean_host, ttl, per_hop_ms, target_ip.as_deref()).await;
 
@@ -565,7 +564,7 @@ async fn run_android_ttl_traceroute_stream(
             consecutive_timeouts = 0;
         }
         let is_reached = hop.reached;
-        let _ = on_event.send(TraceStreamEvent::Hop(hop.clone()));
+        on_event(TraceStreamEvent::Hop(hop.clone()));
         hops.push(hop);
 
         if is_reached {
@@ -578,7 +577,7 @@ async fn run_android_ttl_traceroute_stream(
     }
 
     let elapsed_ms = started.elapsed().as_millis() as u64;
-    let _ = on_event.send(TraceStreamEvent::Done {
+    on_event(TraceStreamEvent::Done {
         host: clean_host.clone(),
         elapsed_ms,
         cancelled,
@@ -639,14 +638,16 @@ fn build_desktop_traceroute_cmd(clean_host: &str, hops_limit: u8, per_hop_ms: u6
     cmd
 }
 
-/// Streams traceroute hops live via Tauri v2 `Channel` as each hop finishes!
-#[tauri::command]
-pub async fn native_traceroute_stream(
+/// Streams traceroute hops live via callback as each hop finishes.
+pub async fn native_traceroute_stream<F>(
     host: String,
     max_hops: Option<u8>,
     timeout_ms: Option<u64>,
-    on_event: Channel<TraceStreamEvent>,
-) -> Result<TracerouteResult, String> {
+    on_event: F,
+) -> Result<TracerouteResult, String>
+where
+    F: Fn(TraceStreamEvent) + Send + Sync,
+{
     let clean_host = validate_host(&host)?;
     let hops_limit = max_hops.unwrap_or(20).clamp(1, 30);
     let per_hop_ms = timeout_ms.unwrap_or(1500).clamp(500, 5000);
@@ -682,12 +683,12 @@ pub async fn native_traceroute_stream(
         .spawn()
         .map_err(|e| format!("无法调用系统 traceroute/tracert：{e}"))?;
 
-    let _ = on_event.send(TraceStreamEvent::Started {
+    on_event(TraceStreamEvent::Started {
         host: clean_host.clone(),
         target_ip: target_ip.clone(),
         max_hops: hops_limit,
     });
-    let _ = on_event.send(TraceStreamEvent::Probing { hop: 1 });
+    on_event(TraceStreamEvent::Probing { hop: 1 });
 
     let stdout = child
         .stdout
@@ -732,10 +733,10 @@ pub async fn native_traceroute_stream(
                             if hop.reached {
                                 reached_dest = true;
                             }
-                            let _ = on_event.send(TraceStreamEvent::Hop(hop.clone()));
+                            on_event(TraceStreamEvent::Hop(hop.clone()));
                             hops.push(hop);
                             if !reached_dest && hop_num < hops_limit {
-                                let _ = on_event.send(TraceStreamEvent::Probing { hop: hop_num + 1 });
+                                on_event(TraceStreamEvent::Probing { hop: hop_num + 1 });
                             }
                         }
                     }
@@ -761,7 +762,7 @@ pub async fn native_traceroute_stream(
     }
 
     let elapsed_ms = started.elapsed().as_millis() as u64;
-    let _ = on_event.send(TraceStreamEvent::Done {
+    on_event(TraceStreamEvent::Done {
         host: clean_host.clone(),
         elapsed_ms,
         cancelled,
@@ -778,7 +779,6 @@ pub async fn native_traceroute_stream(
 }
 
 /// Legacy one-shot traceroute command kept for compatibility.
-#[tauri::command]
 pub async fn native_traceroute(
     host: String,
     max_hops: Option<u8>,

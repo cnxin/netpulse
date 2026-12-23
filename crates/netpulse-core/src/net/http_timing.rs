@@ -265,7 +265,6 @@ async fn run_single_hop(
     })
 }
 
-#[tauri::command]
 pub async fn native_http_timing(
     url: String,
     method: Option<String>,

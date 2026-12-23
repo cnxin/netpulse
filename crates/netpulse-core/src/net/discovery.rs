@@ -382,7 +382,6 @@ async fn discover_mdns(duration: Duration, custom_service: Option<String>) -> Ve
     map.into_values().collect()
 }
 
-#[tauri::command]
 pub async fn native_discover_services(
     duration_ms: Option<u64>,
     custom_service: Option<String>,

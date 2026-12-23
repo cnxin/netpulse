@@ -1,0 +1,21 @@
+[package]
+name = "netpulse-cli"
+version.workspace = true
+description = "NetPulse CLI & interactive terminal TUI — cross-platform network diagnostics, ops, and cutover clock"
+authors.workspace = true
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "netpulse"
+path = "src/main.rs"
+
+[dependencies]
+netpulse-core = { path = "../netpulse-core" }
+clap = { version = "4", features = ["derive", "env", "wrap_help"] }
+ratatui = { version = "0.29", default-features = false, features = ["crossterm"] }
+crossterm = "0.28"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "signal", "time", "sync"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

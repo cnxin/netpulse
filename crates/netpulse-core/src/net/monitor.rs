@@ -123,7 +123,6 @@ async fn check_single_target(item: MonitorTargetInput) -> MonitorSampleResult {
     }
 }
 
-#[tauri::command]
 pub async fn native_monitor_tick(
     targets: Vec<MonitorTargetInput>,
 ) -> Result<Vec<MonitorSampleResult>, String> {
@@ -166,7 +165,6 @@ pub fn build_webhook_payload(channel: &str, title: &str, message: &str) -> serde
     }
 }
 
-#[tauri::command]
 pub async fn native_send_webhook(req: WebhookAlertRequest) -> Result<WebhookAlertResult, String> {
     let url = req.url.trim();
     if !(url.starts_with("https://") || url.starts_with("http://")) {

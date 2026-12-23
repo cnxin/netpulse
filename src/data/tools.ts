@@ -1,7 +1,7 @@
 export const RELEASES_URL = 'https://github.com/cnxin/netpulse/releases/latest';
 export const REPO_URL = 'https://github.com/cnxin/netpulse';
-export const WEB_VERSION = 'v3.0.0-alpha.6';
-export const CLIENT_VERSION = 'v3.0.0-alpha.6';
+export const WEB_VERSION = 'v3.0.0-alpha.7';
+export const CLIENT_VERSION = 'v3.0.0-alpha.7';
 
 export type Tone = 'accent' | 'ok' | 'warn' | 'err' | 'violet';
 export type ModuleId = 'perf' | 'domain' | 'dev' | 'calc' | 'ops';
@@ -451,6 +451,18 @@ export const WEB_TOOLS: WebToolMeta[] = [
     modeLabel: 'Rust 原生',
     badgeRev: '3.0.0-alpha.6',
     keywords: ['tftp', 'http', 'server', 'firmware', 'backup', 'upload', '69', '文件服务', '固件', '共享', '备份'],
+  },
+  {
+    id: 'cutover-clock',
+    title: '割接时钟与世界时间',
+    shortTitle: '割接时钟',
+    subtitle: '秒级主时钟、全球 IANA 世界时间（含夏令时）、只读 SNTP 校时、自定义基准、割接倒计时（T-/T+）与秒表打点',
+    module: 'ops',
+    tone: 'accent',
+    mode: 'hybrid',
+    modeLabel: '精准时钟',
+    badgeRev: '3.0.0-alpha.7',
+    keywords: ['clock', 'world', 'time', 'timezone', 'utc', 'ntp', 'sntp', 'countdown', 'stopwatch', 'cutover', '时钟', '世界时间', '倒计时', '割接', '秒表', '校时'],
   },
 ];
 

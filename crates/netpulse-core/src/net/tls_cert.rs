@@ -228,7 +228,6 @@ pub fn make_server_name(sni: &str) -> Result<ServerName<'static>, String> {
     }
 }
 
-#[tauri::command]
 pub async fn native_tls_inspect(
     host: String,
     port: Option<u16>,

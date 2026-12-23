@@ -4,6 +4,7 @@ import {
   ArrowLeft,
   BellRing,
   ChevronRight,
+  Clock,
   Cpu,
   Download,
   Eye,
@@ -27,6 +28,7 @@ import {
   findTool,
 } from '../data/tools';
 import { useApp } from '../context/AppContext';
+import { formatClockInZone, useClock } from '../context/ClockContext';
 import { CommandPalette } from './CommandPalette';
 
 const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent);
@@ -47,6 +49,8 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
     monitorStates,
     overview,
   } = useApp();
+  const clock = useClock();
+  const topClock = formatClockInZone(clock.nowUtcMs, clock.primaryTz, clock.use12h);
 
   const isTool = route.path.startsWith('/tools/');
   const toolId = isTool ? route.path.split('/')[2] : '';
@@ -119,6 +123,17 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
               </a>
             </>
           )}
+          <a
+            href="#/tools/cutover-clock"
+            className={`nav-item${toolId === 'cutover-clock' ? ' active' : ''}`}
+            onClick={(e) => navClick(e, '/tools/cutover-clock')}
+          >
+            <Clock size={16} />
+            <span>割接时钟</span>
+            <span className="nav-count mono" style={{ fontVariantNumeric: 'tabular-nums' }}>
+              {clock.countdown.active ? clock.countdownDisplay.replace(' ', '') : topClock.time.slice(0, 8)}
+            </span>
+          </a>
 
           <div className="nav-group-label">工具模块</div>
           <a
@@ -231,6 +246,40 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
           </div>
 
           <div className="topbar-right">
+            <button
+              type="button"
+              className="chip mono"
+              onClick={() => navigate('/tools/cutover-clock')}
+              style={{
+                fontVariantNumeric: 'tabular-nums',
+                fontWeight: 700,
+                borderColor:
+                  clock.countdownPhase === 'imminent' || clock.countdownPhase === 'overtime'
+                    ? 'var(--err)'
+                    : clock.countdownPhase === 'soon' || clock.countdownPhase === 'rollback_warn'
+                      ? 'var(--warn)'
+                      : clock.countdown.active
+                        ? 'var(--accent)'
+                        : undefined,
+                color:
+                  clock.countdownPhase === 'imminent' || clock.countdownPhase === 'overtime'
+                    ? 'var(--err)'
+                    : clock.countdownPhase === 'soon' || clock.countdownPhase === 'rollback_warn'
+                      ? 'var(--warn)'
+                      : clock.countdown.active
+                        ? 'var(--accent)'
+                        : undefined,
+              }}
+              title={`${clock.primaryTz} (${topClock.offsetLabel}) · 点击打开割接时钟与世界时间`}
+            >
+              <Clock size={12} />
+              <span>{topClock.time}</span>
+              {clock.countdown.active && (
+                <span style={{ opacity: 0.9, borderLeft: '1px solid currentColor', paddingLeft: 6, marginLeft: 2 }}>
+                  {clock.countdownDisplay}
+                </span>
+              )}
+            </button>
             {native && monitorRunning && (
               <button
                 type="button"

@@ -641,12 +641,10 @@ async fn handle_tftp_wrq(peer: SocketAddr, root: PathBuf, filename: String, blks
     push_log("TFTP", &peer_ip, "WRQ", &filename, "OK 已接收", received);
 }
 
-#[tauri::command]
 pub fn native_fileserver_default_dir() -> String {
     default_share_dir()
 }
 
-#[tauri::command]
 pub async fn native_fileserver_start(
     root_dir: String,
     enable_http: bool,
@@ -777,7 +775,6 @@ pub async fn native_fileserver_start(
     Ok(build_status_locked(&st))
 }
 
-#[tauri::command]
 pub fn native_fileserver_stop() -> Result<FileServerStatus, String> {
     {
         let mut st = server_state()
@@ -792,7 +789,6 @@ pub fn native_fileserver_stop() -> Result<FileServerStatus, String> {
     Ok(build_status_locked(&st))
 }
 
-#[tauri::command]
 pub fn native_fileserver_extend(mins: Option<u64>) -> Result<FileServerStatus, String> {
     let extra = mins.unwrap_or(30).clamp(5, 180);
     let mut st = server_state()
@@ -804,7 +800,6 @@ pub fn native_fileserver_extend(mins: Option<u64>) -> Result<FileServerStatus, S
     Ok(build_status_locked(&st))
 }
 
-#[tauri::command]
 pub fn native_fileserver_status() -> Result<FileServerStatus, String> {
     let st = server_state()
         .lock()
@@ -812,7 +807,6 @@ pub fn native_fileserver_status() -> Result<FileServerStatus, String> {
     Ok(build_status_locked(&st))
 }
 
-#[tauri::command]
 pub fn native_fileserver_clear_logs() -> Result<FileServerStatus, String> {
     let mut st = server_state()
         .lock()

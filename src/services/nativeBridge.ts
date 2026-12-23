@@ -12,6 +12,23 @@ export interface RuntimeInfo {
   updaterCacheDir: string;
 }
 
+export interface NativeNtpProbeResult {
+  server: string;
+  resolvedIp: string;
+  port: number;
+  stratum: number;
+  referenceId: string;
+  offsetMs: number;
+  rttMs: number;
+  serverUtcMs: number;
+  localUtcMs: number;
+  serverIso: string;
+}
+
+export function nativeNtpProbe(server?: string, timeoutMs = 3000): Promise<NativeNtpProbeResult> {
+  return invoke<NativeNtpProbeResult>('native_ntp_probe', { server, timeoutMs });
+}
+
 export interface NativePingResult {
   ok: boolean;
   status: 'ok' | 'timeout' | 'unreachable' | 'error';
@@ -629,4 +646,5 @@ export const nativeBridge = {
     invoke<ApplyResult>('updater_apply_and_restart', { filePath, expectedSha256 }),
   updaterOpenCacheDir: () => invoke<string>('updater_open_cache_dir'),
   updaterCleanupCache: () => invoke<number>('updater_cleanup_cache'),
+  ntpProbe: (server?: string, timeoutMs = 3000) => nativeNtpProbe(server, timeoutMs),
 };

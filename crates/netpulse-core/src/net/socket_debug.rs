@@ -146,7 +146,6 @@ async fn stream_exchange<S: AsyncRead + AsyncWrite + Unpin>(
     Ok((received, round2(rtt), truncated))
 }
 
-#[tauri::command]
 pub async fn native_socket_exchange(
     req: SocketExchangeRequest,
 ) -> Result<SocketExchangeResult, String> {

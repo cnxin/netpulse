@@ -63,8 +63,27 @@ jobs:
       - name: Run Rust unit tests & clippy on Windows
         run: |
           rustc --version
-          cargo test --manifest-path src-tauri/Cargo.toml -- --nocapture
+          cargo test --workspace -- --nocapture
+          cargo clippy --workspace --all-targets
           cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets
+
+      - name: Build & smoke-test NetPulse CLI (Windows x64)
+        shell: pwsh
+        run: |
+          cargo build --release -p netpulse-cli
+          .\target\release\netpulse.exe --version
+          .\target\release\netpulse.exe calc 192.168.10.1/24 --json | Out-Null
+          .\target\release\netpulse.exe mac 0835-712e-4913 --json | Out-Null
+          .\target\release\netpulse.exe clock --once --json | Out-Null
+          New-Item -ItemType Directory -Force -Path dist-cli-win | Out-Null
+          Compress-Archive -Path target/release/netpulse.exe -DestinationPath dist-cli-win/netpulse-cli-v3-windows-x64.zip -Force
+          Get-ChildItem dist-cli-win | Format-Table Name, Length
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: netpulse-cli-windows-x64
+          path: dist-cli-win/
+          retention-days: 14
 
       - name: Build Tauri Windows release
         run: npx tauri build --bundles nsis
@@ -115,8 +134,26 @@ jobs:
       - name: Run Rust unit tests & clippy on macOS
         run: |
           rustc --version
-          cargo test --manifest-path src-tauri/Cargo.toml -- --nocapture
+          cargo test --workspace -- --nocapture
+          cargo clippy --workspace --all-targets
           cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets
+
+      - name: Build & smoke-test NetPulse CLI (macOS arm64)
+        run: |
+          cargo build --release -p netpulse-cli
+          ./target/release/netpulse --version
+          ./target/release/netpulse calc 192.168.10.1/24 --json >/dev/null
+          ./target/release/netpulse mac 0835-712e-4913 --json >/dev/null
+          ./target/release/netpulse clock --once --json >/dev/null
+          mkdir -p dist-cli-macos
+          tar -czf dist-cli-macos/netpulse-cli-v3-macos-arm64.tar.gz -C target/release netpulse
+          ls -lh dist-cli-macos/
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: netpulse-cli-macos-arm64
+          path: dist-cli-macos/
+          retention-days: 14
 
       - name: Build Tauri macOS .app bundle
         run: npx tauri build --bundles app
@@ -211,7 +248,8 @@ jobs:
       - name: Run Rust unit tests & clippy on Linux
         run: |
           rustc --version
-          cargo test --manifest-path src-tauri/Cargo.toml -- --nocapture
+          cargo test --workspace -- --nocapture
+          cargo clippy --workspace --all-targets
           cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets
 
       - name: Build Tauri Linux .deb bundle
@@ -338,16 +376,88 @@ jobs:
           path: dist-artifacts/
           retention-days: 14
 
+  build_cli_linux_x64:
+    name: CLI Linux x86_64 (Static musl)
+    needs: test_frontend
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install musl toolchain & Rust target
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          sudo apt-get update -o Acquire::Retries=3 -o Acquire::http::Timeout=30
+          sudo apt-get install -y --no-install-recommends musl-tools
+          rustup target add x86_64-unknown-linux-musl
+
+      - name: Build & smoke-test static musl CLI (x86_64)
+        env:
+          CC_x86_64_unknown_linux_musl: musl-gcc
+        run: |
+          cargo build --release -p netpulse-cli --target x86_64-unknown-linux-musl
+          ./target/x86_64-unknown-linux-musl/release/netpulse --version
+          ./target/x86_64-unknown-linux-musl/release/netpulse calc 192.168.10.1/24 --json >/dev/null
+          ./target/x86_64-unknown-linux-musl/release/netpulse mac 0835-712e-4913 --json >/dev/null
+          ./target/x86_64-unknown-linux-musl/release/netpulse clock --once --json >/dev/null
+          mkdir -p dist-cli-linux-x64
+          tar -czf dist-cli-linux-x64/netpulse-cli-v3-linux-x86_64-musl.tar.gz \
+            -C target/x86_64-unknown-linux-musl/release netpulse
+          ls -lh dist-cli-linux-x64/
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: netpulse-cli-linux-x64
+          path: dist-cli-linux-x64/
+          retention-days: 14
+
+  build_cli_linux_arm64:
+    name: CLI Linux ARM64 (Static musl)
+    needs: test_frontend
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Install musl toolchain & Rust target
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          sudo apt-get update -o Acquire::Retries=3 -o Acquire::http::Timeout=30
+          sudo apt-get install -y --no-install-recommends musl-tools
+          rustup target add aarch64-unknown-linux-musl
+
+      - name: Build & smoke-test static musl CLI (aarch64)
+        env:
+          CC_aarch64_unknown_linux_musl: musl-gcc
+        run: |
+          cargo build --release -p netpulse-cli --target aarch64-unknown-linux-musl
+          ./target/aarch64-unknown-linux-musl/release/netpulse --version
+          ./target/aarch64-unknown-linux-musl/release/netpulse calc 192.168.10.1/24 --json >/dev/null
+          ./target/aarch64-unknown-linux-musl/release/netpulse clock --once --json >/dev/null
+          mkdir -p dist-cli-linux-arm64
+          tar -czf dist-cli-linux-arm64/netpulse-cli-v3-linux-aarch64-musl.tar.gz \
+            -C target/aarch64-unknown-linux-musl/release netpulse
+          ls -lh dist-cli-linux-arm64/
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: netpulse-cli-linux-arm64
+          path: dist-cli-linux-arm64/
+          retention-days: 14
+
   publish_release:
-    name: Publish GitHub Release (5 Platforms)
-    needs: [build_windows, build_apple, build_linux, build_android]
+    name: Publish GitHub Release (5 GUI + CLI)
+    needs: [build_windows, build_apple, build_linux, build_android, build_cli_linux_x64, build_cli_linux_arm64]
     if: >
       always() &&
       github.event_name == 'push' &&
       github.ref == 'refs/heads/v3' &&
       needs.build_windows.result == 'success' &&
       needs.build_linux.result == 'success' &&
-      needs.build_android.result == 'success'
+      needs.build_android.result == 'success' &&
+      needs.build_cli_linux_x64.result == 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -395,14 +505,30 @@ jobs:
             cp raw-artifacts/netpulse-v3-ios-unsigned/NetPulse-v3-ios-unsigned.ipa "release-assets/NetPulse-${TAG}-ios-unsigned.ipa"
           fi
 
-          (cd release-assets && sha256sum NetPulse-* > SHA256SUMS.txt)
+          # CLI static binaries
+          if [ -f raw-artifacts/netpulse-cli-linux-x64/netpulse-cli-v3-linux-x86_64-musl.tar.gz ]; then
+            cp raw-artifacts/netpulse-cli-linux-x64/netpulse-cli-v3-linux-x86_64-musl.tar.gz "release-assets/netpulse-cli-${TAG}-linux-x86_64-musl.tar.gz"
+          fi
+          if [ -f raw-artifacts/netpulse-cli-linux-arm64/netpulse-cli-v3-linux-aarch64-musl.tar.gz ]; then
+            cp raw-artifacts/netpulse-cli-linux-arm64/netpulse-cli-v3-linux-aarch64-musl.tar.gz "release-assets/netpulse-cli-${TAG}-linux-aarch64-musl.tar.gz"
+          fi
+          if [ -f raw-artifacts/netpulse-cli-windows-x64/netpulse-cli-v3-windows-x64.zip ]; then
+            cp raw-artifacts/netpulse-cli-windows-x64/netpulse-cli-v3-windows-x64.zip "release-assets/netpulse-cli-${TAG}-windows-x64.zip"
+          fi
+          if [ -f raw-artifacts/netpulse-cli-macos-arm64/netpulse-cli-v3-macos-arm64.tar.gz ]; then
+            cp raw-artifacts/netpulse-cli-macos-arm64/netpulse-cli-v3-macos-arm64.tar.gz "release-assets/netpulse-cli-${TAG}-macos-arm64.tar.gz"
+          fi
+
+          (cd release-assets && sha256sum NetPulse-* netpulse-cli-* > SHA256SUMS.txt)
           ls -lh release-assets/
           cat release-assets/SHA256SUMS.txt
 
       - name: Attest build provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-path: release-assets/NetPulse-*
+          subject-path: |
+            release-assets/NetPulse-*
+            release-assets/netpulse-cli-*
 
       - name: Create or update GitHub Release
         env:
@@ -411,14 +537,14 @@ jobs:
           TAG="${{ steps.prep.outputs.tag }}"
           if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
             echo "Release ${TAG} already exists; uploading any updated assets with --clobber."
-            gh release upload "$TAG" --repo "${{ github.repository }}" --clobber release-assets/NetPulse-* release-assets/SHA256SUMS.txt
+            gh release upload "$TAG" --repo "${{ github.repository }}" --clobber release-assets/NetPulse-* release-assets/netpulse-cli-* release-assets/SHA256SUMS.txt
             exit 0
           fi
-          FLAGS=(--repo "${{ github.repository }}" --target "${{ github.sha }}" --title "NetPulse ${TAG} (Rust + Tauri v2)" --generate-notes)
+          FLAGS=(--repo "${{ github.repository }}" --target "${{ github.sha }}" --title "NetPulse ${TAG} (GUI + CLI & Interactive TUI + Cutover Clock)" --generate-notes)
           if [ "${{ steps.prep.outputs.is_prerelease }}" = "true" ]; then
             FLAGS+=(--prerelease)
           fi
-          gh release create "$TAG" "${FLAGS[@]}" release-assets/NetPulse-* release-assets/SHA256SUMS.txt
+          gh release create "$TAG" "${FLAGS[@]}" release-assets/NetPulse-* release-assets/netpulse-cli-* release-assets/SHA256SUMS.txt
 
   publish_from_run:
     name: Fast Publish from Completed CI Run
@@ -471,15 +597,29 @@ jobs:
           if [ -f raw-artifacts/netpulse-v3-ios-unsigned/NetPulse-v3-ios-unsigned.ipa ]; then
             cp raw-artifacts/netpulse-v3-ios-unsigned/NetPulse-v3-ios-unsigned.ipa "release-assets/NetPulse-${TAG}-ios-unsigned.ipa"
           fi
+          if [ -f raw-artifacts/netpulse-cli-linux-x64/netpulse-cli-v3-linux-x86_64-musl.tar.gz ]; then
+            cp raw-artifacts/netpulse-cli-linux-x64/netpulse-cli-v3-linux-x86_64-musl.tar.gz "release-assets/netpulse-cli-${TAG}-linux-x86_64-musl.tar.gz"
+          fi
+          if [ -f raw-artifacts/netpulse-cli-linux-arm64/netpulse-cli-v3-linux-aarch64-musl.tar.gz ]; then
+            cp raw-artifacts/netpulse-cli-linux-arm64/netpulse-cli-v3-linux-aarch64-musl.tar.gz "release-assets/netpulse-cli-${TAG}-linux-aarch64-musl.tar.gz"
+          fi
+          if [ -f raw-artifacts/netpulse-cli-windows-x64/netpulse-cli-v3-windows-x64.zip ]; then
+            cp raw-artifacts/netpulse-cli-windows-x64/netpulse-cli-v3-windows-x64.zip "release-assets/netpulse-cli-${TAG}-windows-x64.zip"
+          fi
+          if [ -f raw-artifacts/netpulse-cli-macos-arm64/netpulse-cli-v3-macos-arm64.tar.gz ]; then
+            cp raw-artifacts/netpulse-cli-macos-arm64/netpulse-cli-v3-macos-arm64.tar.gz "release-assets/netpulse-cli-${TAG}-macos-arm64.tar.gz"
+          fi
 
-          (cd release-assets && sha256sum NetPulse-* > SHA256SUMS.txt)
+          (cd release-assets && sha256sum NetPulse-* netpulse-cli-* > SHA256SUMS.txt)
           ls -lh release-assets/
           cat release-assets/SHA256SUMS.txt
 
       - name: Attest build provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-path: release-assets/NetPulse-*
+          subject-path: |
+            release-assets/NetPulse-*
+            release-assets/netpulse-cli-*
 
       - name: Create or update GitHub Release
         env:
@@ -487,11 +627,11 @@ jobs:
         run: |
           TAG="${{ steps.prep.outputs.tag }}"
           if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
-            gh release upload "$TAG" --repo "${{ github.repository }}" --clobber release-assets/NetPulse-* release-assets/SHA256SUMS.txt
+            gh release upload "$TAG" --repo "${{ github.repository }}" --clobber release-assets/NetPulse-* release-assets/netpulse-cli-* release-assets/SHA256SUMS.txt
             exit 0
           fi
-          FLAGS=(--repo "${{ github.repository }}" --target "${{ github.sha }}" --title "NetPulse ${TAG} (Rust + Tauri v2 · Batch 1 Native Tools)" --generate-notes)
+          FLAGS=(--repo "${{ github.repository }}" --target "${{ github.sha }}" --title "NetPulse ${TAG} (GUI + CLI & Interactive TUI + Cutover Clock)" --generate-notes)
           if [ "${{ steps.prep.outputs.is_prerelease }}" = "true" ]; then
             FLAGS+=(--prerelease)
           fi
-          gh release create "$TAG" "${FLAGS[@]}" release-assets/NetPulse-* release-assets/SHA256SUMS.txt
+          gh release create "$TAG" "${FLAGS[@]}" release-assets/NetPulse-* release-assets/netpulse-cli-* release-assets/SHA256SUMS.txt

@@ -1,7 +1,25 @@
-pub mod net;
-pub mod updater;
-
+use netpulse_core::clock::{self, NtpProbeResult};
+use netpulse_core::net::{
+    discovery::{self, DiscoveryResult},
+    file_server::{self, FileServerStatus},
+    http_proxy::{self, NativeHttpRequest, NativeHttpResponse},
+    http_timing::{self, HttpTimingResult},
+    ip_matrix::{self, IpMatrixEvent, IpMatrixResult},
+    monitor::{self, MonitorSampleResult, MonitorTargetInput, WebhookAlertRequest, WebhookAlertResult},
+    ping::{self, PingResult, TcpingResult, TraceStreamEvent, TracerouteResult},
+    proxy_check::{self, ProxyTestRequest, ProxyTestResult},
+    routes_ports::{self, RoutesAndPortsResult},
+    scanner::{self, LanScanResult, PortScanResult},
+    socket_debug::{self, SocketExchangeRequest, SocketExchangeResult},
+    sysinfo::{self, SystemNetInfo},
+    syslog::{self, SyslogPollResult, SyslogStatus},
+    tls_cert::{self, TlsInspectResult},
+    twamp::{self, TwampProbeSummary, TwampReflectorStatus, TwampStreamEvent},
+    wol_pmtud::{self, PmtudResult, WolResult},
+};
+use netpulse_core::updater::{self, ApplyResult, UpdateAsset, UpdateCheckInfo, VerifiedDownload};
 use serde::Serialize;
+use tauri::ipc::Channel;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -26,9 +44,346 @@ fn get_runtime_info() -> RuntimeInfo {
     }
 }
 
+#[tauri::command]
+async fn native_ntp_probe(
+    server: Option<String>,
+    timeout_ms: Option<u64>,
+) -> Result<NtpProbeResult, String> {
+    clock::native_ntp_probe(server, timeout_ms).await
+}
+
+#[tauri::command]
+async fn native_ping(host: String, timeout_ms: Option<u64>) -> Result<PingResult, String> {
+    ping::native_ping(host, timeout_ms).await
+}
+
+#[tauri::command]
+async fn native_tcping(
+    host: String,
+    port: u16,
+    timeout_ms: Option<u64>,
+) -> Result<TcpingResult, String> {
+    ping::native_tcping(host, port, timeout_ms).await
+}
+
+#[tauri::command]
+async fn native_traceroute(
+    host: String,
+    max_hops: Option<u8>,
+    timeout_ms: Option<u64>,
+) -> Result<TracerouteResult, String> {
+    ping::native_traceroute(host, max_hops, timeout_ms).await
+}
+
+#[tauri::command]
+async fn native_traceroute_stream(
+    host: String,
+    max_hops: Option<u8>,
+    timeout_ms: Option<u64>,
+    on_event: Channel<TraceStreamEvent>,
+) -> Result<TracerouteResult, String> {
+    ping::native_traceroute_stream(host, max_hops, timeout_ms, move |ev| {
+        let _ = on_event.send(ev);
+    })
+    .await
+}
+
+#[tauri::command]
+fn native_traceroute_cancel() {
+    ping::native_traceroute_cancel();
+}
+
+#[tauri::command]
+async fn native_port_scan(
+    host: String,
+    ports: Vec<u16>,
+    timeout_ms: Option<u64>,
+    concurrency: Option<usize>,
+) -> Result<PortScanResult, String> {
+    scanner::native_port_scan(host, ports, timeout_ms, concurrency).await
+}
+
+#[tauri::command]
+async fn native_lan_scan(
+    cidr: String,
+    timeout_ms: Option<u64>,
+    concurrency: Option<usize>,
+) -> Result<LanScanResult, String> {
+    scanner::native_lan_scan(cidr, timeout_ms, concurrency).await
+}
+
+#[tauri::command]
+async fn native_system_info() -> Result<SystemNetInfo, String> {
+    sysinfo::native_system_info().await
+}
+
+#[tauri::command]
+async fn native_routes_and_ports() -> Result<RoutesAndPortsResult, String> {
+    routes_ports::native_routes_and_ports().await
+}
+
+#[tauri::command]
+async fn native_http_request(req: NativeHttpRequest) -> Result<NativeHttpResponse, String> {
+    http_proxy::native_http_request(req).await
+}
+
+#[tauri::command]
+async fn native_tls_inspect(
+    host: String,
+    port: Option<u16>,
+    sni: Option<String>,
+    origin_ip: Option<String>,
+    timeout_ms: Option<u64>,
+) -> Result<TlsInspectResult, String> {
+    tls_cert::native_tls_inspect(host, port, sni, origin_ip, timeout_ms).await
+}
+
+#[tauri::command]
+async fn native_http_timing(
+    url: String,
+    method: Option<String>,
+    follow_redirects: Option<bool>,
+    resolve_ip: Option<String>,
+    timeout_ms: Option<u64>,
+) -> Result<HttpTimingResult, String> {
+    http_timing::native_http_timing(url, method, follow_redirects, resolve_ip, timeout_ms).await
+}
+
+#[tauri::command]
+async fn native_proxy_test(req: ProxyTestRequest) -> Result<ProxyTestResult, String> {
+    proxy_check::native_proxy_test(req).await
+}
+
+#[tauri::command]
+async fn native_wol(
+    mac: String,
+    broadcast_ip: Option<String>,
+    port: Option<u16>,
+) -> Result<WolResult, String> {
+    wol_pmtud::native_wol(mac, broadcast_ip, port).await
+}
+
+#[tauri::command]
+async fn native_pmtud(
+    host: String,
+    max_mtu: Option<u16>,
+    timeout_ms: Option<u64>,
+) -> Result<PmtudResult, String> {
+    wol_pmtud::native_pmtud(host, max_mtu, timeout_ms).await
+}
+
+#[tauri::command]
+async fn native_socket_exchange(req: SocketExchangeRequest) -> Result<SocketExchangeResult, String> {
+    socket_debug::native_socket_exchange(req).await
+}
+
+#[tauri::command]
+async fn native_monitor_tick(
+    targets: Vec<MonitorTargetInput>,
+) -> Result<Vec<MonitorSampleResult>, String> {
+    monitor::native_monitor_tick(targets).await
+}
+
+#[tauri::command]
+async fn native_send_webhook(req: WebhookAlertRequest) -> Result<WebhookAlertResult, String> {
+    monitor::native_send_webhook(req).await
+}
+
+#[tauri::command]
+async fn native_discover_services(
+    duration_ms: Option<u64>,
+    custom_service: Option<String>,
+) -> Result<DiscoveryResult, String> {
+    discovery::native_discover_services(duration_ms, custom_service).await
+}
+
+#[tauri::command]
+async fn native_ip_matrix_scan(
+    raw_spec: String,
+    ports: Vec<u16>,
+    timeout_ms: Option<u64>,
+    concurrency: Option<usize>,
+    on_event: Channel<IpMatrixEvent>,
+) -> Result<IpMatrixResult, String> {
+    ip_matrix::native_ip_matrix_scan(raw_spec, ports, timeout_ms, concurrency, move |ev| {
+        let _ = on_event.send(ev);
+    })
+    .await
+}
+
+#[tauri::command]
+fn native_ip_matrix_cancel() {
+    ip_matrix::native_ip_matrix_cancel();
+}
+
+#[tauri::command]
+async fn native_syslog_start(
+    port: Option<u16>,
+    enable_udp: Option<bool>,
+    enable_tcp: Option<bool>,
+    loopback_only: Option<bool>,
+) -> Result<SyslogStatus, String> {
+    syslog::native_syslog_start(port, enable_udp, enable_tcp, loopback_only).await
+}
+
+#[tauri::command]
+fn native_syslog_stop() -> Result<SyslogStatus, String> {
+    syslog::native_syslog_stop()
+}
+
+#[tauri::command]
+fn native_syslog_clear() -> Result<SyslogStatus, String> {
+    syslog::native_syslog_clear()
+}
+
+#[tauri::command]
+fn native_syslog_poll(since_id: Option<u64>) -> Result<SyslogPollResult, String> {
+    syslog::native_syslog_poll(since_id)
+}
+
+#[tauri::command]
+async fn native_syslog_send_test(port: Option<u16>) -> Result<String, String> {
+    syslog::native_syslog_send_test(port).await
+}
+
+#[tauri::command]
+async fn native_twamp_reflector_start(port: Option<u16>) -> Result<TwampReflectorStatus, String> {
+    twamp::native_twamp_reflector_start(port).await
+}
+
+#[tauri::command]
+fn native_twamp_reflector_stop() -> Result<TwampReflectorStatus, String> {
+    twamp::native_twamp_reflector_stop()
+}
+
+#[tauri::command]
+fn native_twamp_reflector_status() -> Result<TwampReflectorStatus, String> {
+    twamp::native_twamp_reflector_status()
+}
+
+#[tauri::command]
+async fn native_twamp_probe_stream(
+    host: String,
+    port: u16,
+    count: Option<u16>,
+    interval_ms: Option<u64>,
+    timeout_ms: Option<u64>,
+    on_event: Channel<TwampStreamEvent>,
+) -> Result<TwampProbeSummary, String> {
+    twamp::native_twamp_probe_stream(host, port, count, interval_ms, timeout_ms, move |ev| {
+        let _ = on_event.send(ev);
+    })
+    .await
+}
+
+#[tauri::command]
+fn native_twamp_probe_cancel() {
+    twamp::native_twamp_probe_cancel();
+}
+
+#[tauri::command]
+fn native_fileserver_default_dir() -> String {
+    file_server::native_fileserver_default_dir()
+}
+
+#[tauri::command]
+async fn native_fileserver_start(
+    root_dir: String,
+    enable_http: bool,
+    http_port: u16,
+    enable_tftp: bool,
+    tftp_port: u16,
+    allow_upload: bool,
+    auto_stop_mins: Option<u64>,
+) -> Result<FileServerStatus, String> {
+    file_server::native_fileserver_start(
+        root_dir,
+        enable_http,
+        http_port,
+        enable_tftp,
+        tftp_port,
+        allow_upload,
+        auto_stop_mins,
+    )
+    .await
+}
+
+#[tauri::command]
+fn native_fileserver_stop() -> Result<FileServerStatus, String> {
+    file_server::native_fileserver_stop()
+}
+
+#[tauri::command]
+fn native_fileserver_extend(mins: Option<u64>) -> Result<FileServerStatus, String> {
+    file_server::native_fileserver_extend(mins)
+}
+
+#[tauri::command]
+fn native_fileserver_status() -> Result<FileServerStatus, String> {
+    file_server::native_fileserver_status()
+}
+
+#[tauri::command]
+fn native_fileserver_clear_logs() -> Result<FileServerStatus, String> {
+    file_server::native_fileserver_clear_logs()
+}
+
+#[tauri::command]
+async fn updater_check(
+    proxy_mode: Option<String>,
+    proxy_url: Option<String>,
+    channel: Option<String>,
+) -> Result<UpdateCheckInfo, String> {
+    updater::updater_check(proxy_mode, proxy_url, channel).await
+}
+
+#[tauri::command]
+async fn updater_download_and_verify(
+    version: String,
+    asset: UpdateAsset,
+    checksums_url: Option<String>,
+    proxy_mode: Option<String>,
+    proxy_url: Option<String>,
+    mirror_prefix: Option<String>,
+) -> Result<VerifiedDownload, String> {
+    updater::updater_download_and_verify(
+        version,
+        asset,
+        checksums_url,
+        proxy_mode,
+        proxy_url,
+        mirror_prefix,
+    )
+    .await
+}
+
+#[tauri::command]
+async fn updater_apply_and_restart(
+    app: tauri::AppHandle,
+    file_path: String,
+    expected_sha256: String,
+) -> Result<ApplyResult, String> {
+    let handle = app.clone();
+    updater::updater_apply_and_restart(
+        Box::new(move || handle.exit(0)),
+        file_path,
+        expected_sha256,
+    )
+    .await
+}
+
+#[tauri::command]
+fn updater_open_cache_dir() -> Result<String, String> {
+    updater::updater_open_cache_dir()
+}
+
+#[tauri::command]
+fn updater_cleanup_cache() -> Result<usize, String> {
+    updater::updater_cleanup_cache()
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    // Handle `--after-update <old_pid>` wait + stale `.old` binary & cache cleanup before UI boots.
     let args: Vec<String> = std::env::args().collect();
     updater::handle_startup_args(&args);
     std::thread::spawn(|| {
@@ -38,48 +393,49 @@ pub fn run() {
     tauri::Builder::default()
         .invoke_handler(tauri::generate_handler![
             get_runtime_info,
-            net::ping::native_ping,
-            net::ping::native_tcping,
-            net::ping::native_traceroute,
-            net::ping::native_traceroute_stream,
-            net::ping::native_traceroute_cancel,
-            net::scanner::native_port_scan,
-            net::scanner::native_lan_scan,
-            net::sysinfo::native_system_info,
-            net::routes_ports::native_routes_and_ports,
-            net::http_proxy::native_http_request,
-            net::tls_cert::native_tls_inspect,
-            net::http_timing::native_http_timing,
-            net::proxy_check::native_proxy_test,
-            net::wol_pmtud::native_wol,
-            net::wol_pmtud::native_pmtud,
-            net::socket_debug::native_socket_exchange,
-            net::monitor::native_monitor_tick,
-            net::monitor::native_send_webhook,
-            net::discovery::native_discover_services,
-            net::ip_matrix::native_ip_matrix_scan,
-            net::ip_matrix::native_ip_matrix_cancel,
-            net::syslog::native_syslog_start,
-            net::syslog::native_syslog_stop,
-            net::syslog::native_syslog_clear,
-            net::syslog::native_syslog_poll,
-            net::syslog::native_syslog_send_test,
-            net::twamp::native_twamp_reflector_start,
-            net::twamp::native_twamp_reflector_stop,
-            net::twamp::native_twamp_reflector_status,
-            net::twamp::native_twamp_probe_stream,
-            net::twamp::native_twamp_probe_cancel,
-            net::file_server::native_fileserver_default_dir,
-            net::file_server::native_fileserver_start,
-            net::file_server::native_fileserver_stop,
-            net::file_server::native_fileserver_extend,
-            net::file_server::native_fileserver_status,
-            net::file_server::native_fileserver_clear_logs,
-            updater::updater_check,
-            updater::updater_download_and_verify,
-            updater::updater_apply_and_restart,
-            updater::updater_open_cache_dir,
-            updater::updater_cleanup_cache,
+            native_ntp_probe,
+            native_ping,
+            native_tcping,
+            native_traceroute,
+            native_traceroute_stream,
+            native_traceroute_cancel,
+            native_port_scan,
+            native_lan_scan,
+            native_system_info,
+            native_routes_and_ports,
+            native_http_request,
+            native_tls_inspect,
+            native_http_timing,
+            native_proxy_test,
+            native_wol,
+            native_pmtud,
+            native_socket_exchange,
+            native_monitor_tick,
+            native_send_webhook,
+            native_discover_services,
+            native_ip_matrix_scan,
+            native_ip_matrix_cancel,
+            native_syslog_start,
+            native_syslog_stop,
+            native_syslog_clear,
+            native_syslog_poll,
+            native_syslog_send_test,
+            native_twamp_reflector_start,
+            native_twamp_reflector_stop,
+            native_twamp_reflector_status,
+            native_twamp_probe_stream,
+            native_twamp_probe_cancel,
+            native_fileserver_default_dir,
+            native_fileserver_start,
+            native_fileserver_stop,
+            native_fileserver_extend,
+            native_fileserver_status,
+            native_fileserver_clear_logs,
+            updater_check,
+            updater_download_and_verify,
+            updater_apply_and_restart,
+            updater_open_cache_dir,
+            updater_cleanup_cache,
         ])
         .run(tauri::generate_context!())
         .expect("error while running NetPulse v3.0 Tauri application");

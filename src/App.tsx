@@ -1,5 +1,6 @@
 import React, { Suspense, lazy } from 'react';
 import { AppProvider, useApp } from './context/AppContext';
+import { ClockProvider } from './context/ClockContext';
 import { Layout } from './components/Layout';
 import { OverviewPage } from './pages/OverviewPage';
 import { ProbePage } from './pages/ProbePage';
@@ -42,6 +43,7 @@ const IpMatrixPage = lazy(() => import('./pages/tools/IpMatrixPage').then((m) =>
 const SyslogPage = lazy(() => import('./pages/tools/SyslogPage').then((m) => ({ default: m.SyslogPage })));
 const TwampPage = lazy(() => import('./pages/tools/TwampPage').then((m) => ({ default: m.TwampPage })));
 const FileServerPage = lazy(() => import('./pages/tools/FileServerPage').then((m) => ({ default: m.FileServerPage })));
+const CutoverClockPage = lazy(() => import('./pages/tools/CutoverClockPage').then((m) => ({ default: m.CutoverClockPage })));
 
 const RouterView: React.FC = () => {
   const { route } = useApp();
@@ -90,6 +92,7 @@ const RouterView: React.FC = () => {
         case 'syslog': return <SyslogPage />;
         case 'twamp': return <TwampPage />;
         case 'file-server': return <FileServerPage />;
+        case 'cutover-clock': return <CutoverClockPage />;
         default: return <ToolboxPage />;
       }
     };
@@ -104,8 +107,10 @@ const RouterView: React.FC = () => {
 
 export const App: React.FC = () => (
   <AppProvider>
-    <Layout>
-      <RouterView />
-    </Layout>
+    <ClockProvider>
+      <Layout>
+        <RouterView />
+      </Layout>
+    </ClockProvider>
   </AppProvider>
 );

@@ -10,6 +10,7 @@ import {
   Calculator,
   Check,
   CheckCircle2,
+  Clock,
   Code2,
   Columns3,
   Copy,
@@ -84,6 +85,7 @@ export const ToolGlyph: React.FC<{ id: string; size?: number }> = ({ id, size = 
     case 'syslog': return <ScrollText {...p} />;
     case 'twamp': return <GitCompareArrows {...p} />;
     case 'file-server': return <FolderUp {...p} />;
+    case 'cutover-clock': return <Clock {...p} />;
     default: return <Globe {...p} />;
   }
 };

@@ -338,7 +338,6 @@ async fn read_listening_ports() -> Vec<ListeningPortRow> {
     Vec::new()
 }
 
-#[tauri::command]
 pub async fn native_routes_and_ports() -> Result<RoutesAndPortsResult, String> {
     let (routes, listening_ports) = tokio::join!(read_routes(), read_listening_ports());
     Ok(RoutesAndPortsResult {

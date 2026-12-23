@@ -57,7 +57,6 @@ fn build_proxy_endpoint(req: &ProxyTestRequest) -> Result<(String, Option<(Strin
     Ok((url, Some((host.to_string(), port))))
 }
 
-#[tauri::command]
 pub async fn native_proxy_test(req: ProxyTestRequest) -> Result<ProxyTestResult, String> {
     let target = req.target_url.trim();
     if !(target.starts_with("http://") || target.starts_with("https://")) {

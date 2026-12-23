@@ -65,7 +65,6 @@ pub fn build_wol_magic_packet(mac: [u8; 6]) -> [u8; 102] {
     pkt
 }
 
-#[tauri::command]
 pub async fn native_wol(
     mac: String,
     broadcast_ip: Option<String>,
@@ -168,7 +167,6 @@ async fn probe_df_payload(host: &str, payload: u16, timeout_ms: u64) -> (bool, O
     (false, None, note)
 }
 
-#[tauri::command]
 pub async fn native_pmtud(
     host: String,
     max_mtu: Option<u16>,

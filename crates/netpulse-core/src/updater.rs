@@ -262,12 +262,17 @@ pub fn compute_file_sha256(path: &Path) -> Result<String, String> {
 
 pub fn extract_asset_version(file_name: &str) -> Option<String> {
     let lower = file_name.trim().to_ascii_lowercase();
-    let rest = lower.strip_prefix("netpulse-v")?;
+    let rest = lower
+        .strip_prefix("netpulse-cli-v")
+        .or_else(|| lower.strip_prefix("netpulse-v"))?;
     for suffix in [
         "-windows-x64-setup.exe",
         "-windows-x64.exe",
         "-windows-x64.zip",
         "-macos-arm64.zip",
+        "-macos-arm64.tar.gz",
+        "-linux-x86_64-musl.tar.gz",
+        "-linux-aarch64-musl.tar.gz",
         "-linux-x86_64.tar.gz",
         "-linux-amd64.deb",
         "-android.apk",
@@ -435,10 +440,29 @@ pub fn select_platform_asset_for_os(
         _ => &["-linux-x86_64.tar.gz"],
     };
     for suffix in suffixes {
-        if let Some(found) = assets
-            .iter()
-            .find(|a| a.name.to_ascii_lowercase().ends_with(suffix))
-        {
+        if let Some(found) = assets.iter().find(|a| {
+            let lower = a.name.to_ascii_lowercase();
+            !lower.starts_with("netpulse-cli-") && lower.ends_with(suffix)
+        }) {
+            return Some(found.clone());
+        }
+    }
+    None
+}
+
+pub fn select_cli_asset_for(assets: &[UpdateAsset], os: &str, arch: &str) -> Option<UpdateAsset> {
+    let suffixes: &[&str] = match (os, arch) {
+        ("linux", "aarch64") => &["-linux-aarch64-musl.tar.gz"],
+        ("linux", _) => &["-linux-x86_64-musl.tar.gz"],
+        ("macos", _) => &["-macos-arm64.tar.gz"],
+        ("windows", _) => &["-windows-x64.zip"],
+        _ => &[],
+    };
+    for suffix in suffixes {
+        if let Some(found) = assets.iter().find(|a| {
+            let lower = a.name.to_ascii_lowercase();
+            lower.starts_with("netpulse-cli-") && lower.ends_with(suffix)
+        }) {
             return Some(found.clone());
         }
     }
@@ -636,7 +660,171 @@ pub fn extract_exe_from_zip(zip_path: &Path, dest_path: &Path) -> Result<(), Str
     Err("更新压缩包内未找到 netpulse.exe".to_string())
 }
 
-#[tauri::command]
+pub async fn updater_check_cli(
+    proxy_mode: Option<String>,
+    proxy_url: Option<String>,
+    channel: Option<String>,
+) -> Result<UpdateCheckInfo, String> {
+    let current = env!("CARGO_PKG_VERSION").to_string();
+    let include_pre = should_include_prereleases(&current, channel.as_deref());
+    let channel_used = if include_pre {
+        "prerelease".to_string()
+    } else {
+        "stable".to_string()
+    };
+
+    let (client, route_label) = build_configured_client(
+        proxy_mode.as_deref().unwrap_or("system"),
+        proxy_url.as_deref(),
+        Duration::from_secs(20),
+        false,
+        true,
+    )
+    .await?;
+
+    let api_url = if include_pre {
+        RELEASES_LIST_API_URL
+    } else {
+        RELEASES_LATEST_API_URL
+    };
+
+    let res = client
+        .get(api_url)
+        .header("Accept", "application/vnd.github+json")
+        .header("X-GitHub-Api-Version", "2022-11-28")
+        .send()
+        .await
+        .map_err(|e| format!("无法连接 GitHub 检查 CLI 更新：{e}"))?;
+
+    if !res.status().is_success() {
+        return Err(format!("GitHub API 返回状态码 HTTP {}", res.status().as_u16()));
+    }
+    let json: serde_json::Value = res
+        .json()
+        .await
+        .map_err(|e| format!("解析 Release JSON 失败：{e}"))?;
+
+    let releases: Vec<ParsedRelease> = if include_pre {
+        json.as_array()
+            .map(|arr| arr.iter().filter_map(parse_release_value).collect())
+            .unwrap_or_default()
+    } else {
+        parse_release_value(&json).into_iter().collect()
+    };
+
+    let mut eligible: Vec<&ParsedRelease> = releases
+        .iter()
+        .filter(|r| !r.is_draft && (include_pre || !r.is_prerelease))
+        .collect();
+    if eligible.is_empty() {
+        return Err("GitHub Releases 列表为空，未找到可用版本".to_string());
+    }
+    eligible.sort_by(|a, b| compare_semver(&b.version, &a.version));
+
+    let os = std::env::consts::OS;
+    let arch = std::env::consts::ARCH;
+    let newest = eligible[0];
+    let (chosen, matched_asset, missing_asset_note) =
+        if let Some(asset) = select_cli_asset_for(&newest.assets, os, arch) {
+            (newest.clone(), Some(asset), None)
+        } else if let Some((cand, asset)) = eligible[1..]
+            .iter()
+            .find_map(|c| select_cli_asset_for(&c.assets, os, arch).map(|a| (*c, a)))
+        {
+            let note = format!(
+                "最新发布的 v{} 暂未包含 {}/{} CLI 包，已匹配最近可用版本 v{}。",
+                newest.version, os, arch, cand.version
+            );
+            (cand.clone(), Some(asset), Some(note))
+        } else {
+            let note = format!(
+                "发现版本 v{}，但暂未附带 {}/{} CLI 安装包。",
+                newest.version, os, arch
+            );
+            (newest.clone(), None, Some(note))
+        };
+
+    let has_update = compare_semver(&current, &chosen.version) == Ordering::Less;
+    Ok(UpdateCheckInfo {
+        current_version: current,
+        latest_version: Some(chosen.version),
+        tag_name: Some(chosen.tag_name),
+        is_prerelease: chosen.is_prerelease,
+        channel_used,
+        release_url: chosen.html_url,
+        release_notes: chosen.release_notes,
+        has_update,
+        asset: matched_asset,
+        missing_asset_note,
+        checksums_url: chosen.checksums_url,
+        route_label,
+    })
+}
+
+pub fn updater_apply_cli_self_update(
+    file_path: &str,
+    expected_sha256: &str,
+) -> Result<ApplyResult, String> {
+    let pkg_path = PathBuf::from(file_path.trim());
+    if !pkg_path.is_file() {
+        return Err("已校验的 CLI 更新包不存在".to_string());
+    }
+    let actual_sha = compute_file_sha256(&pkg_path)?;
+    if actual_sha != expected_sha256.trim().to_ascii_lowercase() {
+        let _ = fs::remove_file(&pkg_path);
+        return Err("安装前二次 SHA-256 校验失败，已自动删除并中止！".to_string());
+    }
+
+    let current_exe = std::env::current_exe().map_err(|e| format!("定位当前程序路径失败：{e}"))?;
+    let name_lower = pkg_path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+
+    let dir = resolve_updates_dir()?;
+    let stage = dir.join(format!("cli_stage_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&stage);
+    fs::create_dir_all(&stage).map_err(|e| format!("创建临时解压目录失败：{e}"))?;
+
+    let extracted_bin = if name_lower.ends_with(".zip") {
+        let dst = stage.join("netpulse.exe");
+        extract_exe_from_zip(&pkg_path, &dst)?;
+        dst
+    } else if name_lower.ends_with(".tar.gz") {
+        let status = std::process::Command::new("tar")
+            .args(["-xzf"])
+            .arg(&pkg_path)
+            .arg("-C")
+            .arg(&stage)
+            .status()
+            .map_err(|e| format!("调用 tar 解压失败：{e}"))?;
+        if !status.success() {
+            let _ = fs::remove_dir_all(&stage);
+            return Err("解压 CLI .tar.gz 更新包失败".to_string());
+        }
+        let bin = stage.join("netpulse");
+        if !bin.is_file() {
+            let _ = fs::remove_dir_all(&stage);
+            return Err("CLI 压缩包内未找到 netpulse 可执行文件".to_string());
+        }
+        bin
+    } else {
+        let _ = fs::remove_dir_all(&stage);
+        return Err(format!("不支持的 CLI 更新包格式：{name_lower}"));
+    };
+
+    let swap_res = swap_binary_in_place(&extracted_bin, &current_exe);
+    let _ = fs::remove_dir_all(&stage);
+    let _old_backup = swap_res?;
+    let _ = fs::remove_file(&pkg_path);
+
+    Ok(ApplyResult {
+        status: "updated".to_string(),
+        message: format!("已完成 SHA-256 复验并原地替换 {}，下次运行即为新版本。", current_exe.display()),
+    })
+}
+
 pub async fn updater_check(
     proxy_mode: Option<String>,
     proxy_url: Option<String>,
@@ -727,7 +915,6 @@ pub async fn updater_check(
     })
 }
 
-#[tauri::command]
 pub async fn updater_download_and_verify(
     version: String,
     asset: UpdateAsset,
@@ -860,7 +1047,7 @@ pub async fn updater_download_and_verify(
 
 #[cfg(target_os = "macos")]
 async fn apply_macos_bundle_update(
-    app: &tauri::AppHandle,
+    on_exit: Box<dyn FnOnce() + Send>,
     pkg_path: &Path,
     current_exe: &Path,
 ) -> Result<ApplyResult, String> {
@@ -938,10 +1125,9 @@ async fn apply_macos_bundle_update(
             let _ = fs::remove_file(pkg_path);
             let _ = fs::remove_dir_all(&stage);
             let _ = fs::remove_dir_all(&old_bundle);
-            let handle = app.clone();
             tokio::spawn(async move {
                 tokio::time::sleep(Duration::from_millis(350)).await;
-                handle.exit(0);
+                on_exit();
             });
             return Ok(ApplyResult {
                 status: "restarting".to_string(),
@@ -960,7 +1146,7 @@ async fn apply_macos_bundle_update(
 
 #[cfg(target_os = "linux")]
 async fn apply_linux_tar_update(
-    app: &tauri::AppHandle,
+    on_exit: Box<dyn FnOnce() + Send>,
     pkg_path: &Path,
     current_exe: &Path,
 ) -> Result<ApplyResult, String> {
@@ -1019,10 +1205,9 @@ async fn apply_linux_tar_update(
     }
 
     let _ = fs::remove_file(pkg_path);
-    let handle = app.clone();
     tokio::spawn(async move {
         tokio::time::sleep(Duration::from_millis(250)).await;
-        handle.exit(0);
+        on_exit();
     });
     Ok(ApplyResult {
         status: "restarting".to_string(),
@@ -1030,9 +1215,8 @@ async fn apply_linux_tar_update(
     })
 }
 
-#[tauri::command]
 pub async fn updater_apply_and_restart(
-    app: tauri::AppHandle,
+    on_exit: Box<dyn FnOnce() + Send>,
     file_path: String,
     expected_sha256: String,
 ) -> Result<ApplyResult, String> {
@@ -1059,10 +1243,9 @@ pub async fn updater_apply_and_restart(
         std::process::Command::new(&pkg_path)
             .spawn()
             .map_err(|e| format!("启动安装向导失败：{e}"))?;
-        let handle = app.clone();
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(400)).await;
-            handle.exit(0);
+            on_exit();
         });
         return Ok(ApplyResult {
             status: "restarting".to_string(),
@@ -1110,10 +1293,9 @@ pub async fn updater_apply_and_restart(
         }
 
         let _ = fs::remove_file(&pkg_path);
-        let handle = app.clone();
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(250)).await;
-            handle.exit(0);
+            on_exit();
         });
         return Ok(ApplyResult {
             status: "restarting".to_string(),
@@ -1124,13 +1306,13 @@ pub async fn updater_apply_and_restart(
     // macOS: atomic `.app` bundle replacement + relaunch
     #[cfg(target_os = "macos")]
     if name_lower.ends_with(".zip") {
-        return apply_macos_bundle_update(&app, &pkg_path, &current_exe).await;
+        return apply_macos_bundle_update(on_exit, &pkg_path, &current_exe).await;
     }
 
     // Linux: portable `.tar.gz` atomic swap or `.deb` apt install hint
     #[cfg(target_os = "linux")]
     if name_lower.ends_with(".tar.gz") {
-        return apply_linux_tar_update(&app, &pkg_path, &current_exe).await;
+        return apply_linux_tar_update(on_exit, &pkg_path, &current_exe).await;
     }
     #[cfg(target_os = "linux")]
     if name_lower.ends_with(".deb") {
@@ -1145,7 +1327,7 @@ pub async fn updater_apply_and_restart(
     }
 
     // Suppress unused variable warnings on mobile/fallback cfg branches.
-    let _ = (&app, &current_exe, &name_lower);
+    let _ = (&on_exit, &current_exe, &name_lower);
 
     if cfg!(target_os = "android") {
         return Ok(ApplyResult {
@@ -1171,7 +1353,6 @@ pub async fn updater_apply_and_restart(
     })
 }
 
-#[tauri::command]
 pub fn updater_open_cache_dir() -> Result<String, String> {
     let dir = resolve_updates_dir()?;
     #[cfg(target_os = "windows")]
@@ -1183,7 +1364,6 @@ pub fn updater_open_cache_dir() -> Result<String, String> {
     Ok(dir.display().to_string())
 }
 
-#[tauri::command]
 pub fn updater_cleanup_cache() -> Result<usize, String> {
     Ok(cleanup_stale_artifacts(None, env!("CARGO_PKG_VERSION")))
 }

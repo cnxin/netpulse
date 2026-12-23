@@ -137,7 +137,6 @@ pub async fn build_configured_client(
     Ok((client, route_label))
 }
 
-#[tauri::command]
 pub async fn native_http_request(req: NativeHttpRequest) -> Result<NativeHttpResponse, String> {
     let url = req.url.trim();
     if !(url.starts_with("http://") || url.starts_with("https://")) {

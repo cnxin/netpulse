@@ -4,7 +4,6 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
-use tauri::ipc::Channel;
 use tokio::net::{lookup_host, UdpSocket};
 use tokio::task::JoinHandle;
 
@@ -186,7 +185,6 @@ fn reflector_status_from(rt: &ReflectorRuntime) -> TwampReflectorStatus {
     }
 }
 
-#[tauri::command]
 pub async fn native_twamp_reflector_start(port: Option<u16>) -> Result<TwampReflectorStatus, String> {
     let bind_port = port.unwrap_or(8620);
     if let Ok(mut rt) = reflector_state().lock() {
@@ -240,7 +238,6 @@ pub async fn native_twamp_reflector_start(port: Option<u16>) -> Result<TwampRefl
     Ok(reflector_status_from(&rt))
 }
 
-#[tauri::command]
 pub fn native_twamp_reflector_stop() -> Result<TwampReflectorStatus, String> {
     let mut rt = reflector_state()
         .lock()
@@ -252,7 +249,6 @@ pub fn native_twamp_reflector_stop() -> Result<TwampReflectorStatus, String> {
     Ok(reflector_status_from(&rt))
 }
 
-#[tauri::command]
 pub fn native_twamp_reflector_status() -> Result<TwampReflectorStatus, String> {
     let rt = reflector_state()
         .lock()
@@ -260,7 +256,6 @@ pub fn native_twamp_reflector_status() -> Result<TwampReflectorStatus, String> {
     Ok(reflector_status_from(&rt))
 }
 
-#[tauri::command]
 pub fn native_twamp_probe_cancel() {
     TWAMP_PROBE_CANCEL.store(true, Ordering::SeqCst);
 }
@@ -270,15 +265,17 @@ fn is_probe_cancelled(session_id: u64) -> bool {
         || TWAMP_PROBE_SEQ.load(Ordering::SeqCst) != session_id
 }
 
-#[tauri::command]
-pub async fn native_twamp_probe_stream(
+pub async fn native_twamp_probe_stream<F>(
     host: String,
     port: u16,
     count: Option<u16>,
     interval_ms: Option<u64>,
     timeout_ms: Option<u64>,
-    on_event: Channel<TwampStreamEvent>,
-) -> Result<TwampProbeSummary, String> {
+    on_event: F,
+) -> Result<TwampProbeSummary, String>
+where
+    F: Fn(TwampStreamEvent) + Send + Sync,
+{
     let clean_host = validate_host(&host)?;
     if port == 0 {
         return Err("反射端端口必须在 1–65535 之间".to_string());
@@ -336,7 +333,7 @@ pub async fn native_twamp_probe_stream(
                 ttl: None,
                 note: format!("发送失败：{e}"),
             };
-            let _ = on_event.send(TwampStreamEvent::Sample(sample.clone()));
+            on_event(TwampStreamEvent::Sample(sample.clone()));
             samples.push(sample);
             continue;
         }
@@ -397,7 +394,7 @@ pub async fn native_twamp_probe_stream(
             }
         };
 
-        let _ = on_event.send(TwampStreamEvent::Sample(sample.clone()));
+        on_event(TwampStreamEvent::Sample(sample.clone()));
         samples.push(sample);
 
         if seq + 1 < total {
@@ -449,7 +446,7 @@ pub async fn native_twamp_probe_stream(
         samples,
     };
 
-    let _ = on_event.send(TwampStreamEvent::Done(summary.clone()));
+    on_event(TwampStreamEvent::Done(summary.clone()));
     Ok(summary)
 }
 

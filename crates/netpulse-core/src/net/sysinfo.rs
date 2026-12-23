@@ -644,7 +644,6 @@ pub fn resolve_primary_subnet(
     (None, None)
 }
 
-#[tauri::command]
 pub async fn native_system_info() -> Result<SystemNetInfo, String> {
     let hostname = if cfg!(target_os = "ios") {
         "iOS Device".to_string()

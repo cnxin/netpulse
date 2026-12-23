@@ -1,10 +1,16 @@
 use std::collections::HashMap;
-use std::time::{Duration, Instant};
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+use std::time::Duration;
+use std::time::Instant;
 
 use serde::Serialize;
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 use tokio::process::Command;
 
-use super::{configure_hidden_command, decode_os_bytes};
+#[cfg(any(target_os = "windows", target_os = "linux"))]
+use super::configure_hidden_command;
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
+use super::decode_os_bytes;
 use crate::offline::lookup_oui_vendor;
 
 #[derive(Debug, Clone, Serialize)]
@@ -842,9 +848,31 @@ pub async fn native_wifi_scan() -> Result<WifiAnalysisResult, String> {
                 )
             }
         }
+        #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "linux")))]
+        {
+            let empty = WifiCurrentLink {
+                interface: None,
+                mac_address: None,
+                country_code: None,
+                ssid: None,
+                bssid: None,
+                phy_mode: None,
+                security: None,
+                channel: None,
+                band: None,
+                width_mhz: None,
+                rssi_dbm: None,
+                noise_dbm: None,
+                snr_db: None,
+                signal_pct: None,
+                tx_rate_mbps: None,
+                mcs_index: None,
+                connected: false,
+            };
+            (empty, Vec::new(), None)
+        }
     };
 
-    let _ = configure_hidden_command;
     networks.sort_by(|a, b| b.is_current.cmp(&a.is_current).then_with(|| b.rssi_dbm.cmp(&a.rssi_dbm)));
     let (channels_2g, channels_5g, recommended_2g, recommended_5g) = analyze_channels(&networks);
 

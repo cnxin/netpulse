@@ -336,10 +336,13 @@ export interface UpdateCheckInfo {
   currentVersion: string;
   latestVersion: string | null;
   tagName: string | null;
+  isPrerelease: boolean;
+  channelUsed: 'prerelease' | 'stable';
   releaseUrl: string;
   releaseNotes: string;
   hasUpdate: boolean;
   asset: UpdateAsset | null;
+  missingAssetNote: string | null;
   checksumsUrl: string | null;
   routeLabel: string;
 }
@@ -612,8 +615,8 @@ export const nativeBridge = {
   fileServerExtend: (mins = 30) => invoke<FileServerStatus>('native_fileserver_extend', { mins }),
   fileServerStatus: () => invoke<FileServerStatus>('native_fileserver_status'),
   fileServerClearLogs: () => invoke<FileServerStatus>('native_fileserver_clear_logs'),
-  updaterCheck: (proxyMode = 'system', proxyUrl?: string) =>
-    invoke<UpdateCheckInfo>('updater_check', { proxyMode, proxyUrl }),
+  updaterCheck: (proxyMode = 'system', proxyUrl?: string, channel: 'auto' | 'prerelease' | 'stable' = 'auto') =>
+    invoke<UpdateCheckInfo>('updater_check', { proxyMode, proxyUrl, channel }),
   updaterDownloadAndVerify: (params: {
     version: string;
     asset: UpdateAsset;

@@ -1,17 +1,18 @@
-//! Arke-inspired native Rust self-updater for NetPulse v3.0.
+//! Arke-inspired native Rust self-updater for NetPulse v3.0 (all 5 platforms).
 //!
 //! Key security & reliability properties:
 //! - Strict official HTTPS host allowlist for metadata & SHA-256 digests (`api.github.com`).
+//! - Pre-release aware channel selection (`auto` follows prereleases when running an alpha/beta/rc
+//!   build, and follows stable releases on stable builds; users can also override explicitly).
+//! - Full SemVer 2.0.0 §11 numeric prerelease ordering (`alpha.10 > alpha.9 > alpha.4`).
 //! - Uses GitHub Releases API server-computed `digest: "sha256:..."` (with optional `SHA256SUMS.txt`
 //!   cross-check) so HTTPS accelerator mirrors work even when `release-assets.githubusercontent.com`
 //!   is DNS-blocked.
-//! - Stores downloads in `%LOCALAPPDATA%\NetPulse\updates` (Windows) / platform cache dir (never `%TEMP%`,
-//!   never receives browser `Zone.Identifier` Mark of the Web).
-//! - On Windows single-exe Tauri builds: performs **in-process atomic rename-swap** (`netpulse.exe` ->
-//!   `netpulse.exe.old`, new binary -> `netpulse.exe`), launches new binary with `--after-update <pid>`,
-//!   verifies startup health, and rolls back in-process while the old window is still open on any failure.
-//! - Automatically deletes `.old` binaries, completed installers (`<= current_version`), and stale temp
-//!   files on startup.
+//! - True in-place atomic swap + health check + rollback across desktop platforms:
+//!   * Windows: single-exe (or portable `.zip`) atomic rename swap + `--after-update <pid>`.
+//!   * macOS: `.app` bundle extraction via `ditto`, quarantine removal, atomic `.app` swap + relaunch.
+//!   * Linux: portable `.tar.gz` binary atomic rename swap (or `.deb` apt install hint when root-owned).
+//!   * Android / iOS: accurate check + SHA-256 verification + OS-appropriate browser/sideload guidance.
 
 use std::cmp::Ordering;
 use std::fs::{self, File};
@@ -26,8 +27,9 @@ use sha2::{Digest, Sha256};
 use crate::net::http_proxy::build_configured_client;
 
 pub const AFTER_UPDATE_ARG: &str = "--after-update";
-pub const RELEASES_API_URL: &str = "https://api.github.com/repos/cnxin/netpulse/releases/latest";
-pub const RELEASES_PAGE_URL: &str = "https://github.com/cnxin/netpulse/releases/latest";
+pub const RELEASES_LATEST_API_URL: &str = "https://api.github.com/repos/cnxin/netpulse/releases/latest";
+pub const RELEASES_LIST_API_URL: &str = "https://api.github.com/repos/cnxin/netpulse/releases?per_page=20";
+pub const RELEASES_PAGE_URL: &str = "https://github.com/cnxin/netpulse/releases";
 const MAX_ASSET_BYTES: u64 = 250 * 1024 * 1024;
 
 const ALLOWED_OFFICIAL_HOSTS: &[&str] = &[
@@ -53,10 +55,13 @@ pub struct UpdateCheckInfo {
     pub current_version: String,
     pub latest_version: Option<String>,
     pub tag_name: Option<String>,
+    pub is_prerelease: bool,
+    pub channel_used: String, // "prerelease" | "stable"
     pub release_url: String,
     pub release_notes: String,
     pub has_update: bool,
     pub asset: Option<UpdateAsset>,
+    pub missing_asset_note: Option<String>,
     pub checksums_url: Option<String>,
     pub route_label: String,
 }
@@ -77,6 +82,18 @@ pub struct VerifiedDownload {
 pub struct ApplyResult {
     pub status: String, // restarting | opened_folder | error
     pub message: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct ParsedRelease {
+    pub version: String,
+    pub tag_name: String,
+    pub is_prerelease: bool,
+    pub is_draft: bool,
+    pub html_url: String,
+    pub release_notes: String,
+    pub assets: Vec<UpdateAsset>,
+    pub checksums_url: Option<String>,
 }
 
 pub fn is_allowed_official_url(raw: &str) -> bool {
@@ -103,7 +120,10 @@ pub fn is_valid_mirror_prefix(raw: &str) -> bool {
     let Ok(url) = reqwest::Url::parse(&probe) else {
         return false;
     };
-    url.scheme() == "https" && url.host_str().is_some() && url.username().is_empty() && url.password().is_none()
+    url.scheme() == "https"
+        && url.host_str().is_some()
+        && url.username().is_empty()
+        && url.password().is_none()
 }
 
 pub fn build_mirrored_url(official_url: &str, mirror_prefix: &str) -> Result<String, String> {
@@ -152,6 +172,24 @@ fn parse_semver(raw: &str) -> ([u64; 3], String) {
     (nums, pre)
 }
 
+/// SemVer 2.0.0 §11 compliant prerelease identifier comparator (`alpha.10 > alpha.9 > alpha.4`).
+fn compare_prerelease(a: &str, b: &str) -> Ordering {
+    let parts_a: Vec<&str> = a.split('.').collect();
+    let parts_b: Vec<&str> = b.split('.').collect();
+    for (pa, pb) in parts_a.iter().zip(parts_b.iter()) {
+        let ord = match (pa.parse::<u64>(), pb.parse::<u64>()) {
+            (Ok(na), Ok(nb)) => na.cmp(&nb),
+            (Ok(_), Err(_)) => Ordering::Less,
+            (Err(_), Ok(_)) => Ordering::Greater,
+            (Err(_), Err(_)) => pa.cmp(pb),
+        };
+        if ord != Ordering::Equal {
+            return ord;
+        }
+    }
+    parts_a.len().cmp(&parts_b.len())
+}
+
 pub fn compare_semver(a: &str, b: &str) -> Ordering {
     let (ca, pa) = parse_semver(a);
     let (cb, pb) = parse_semver(b);
@@ -159,8 +197,16 @@ pub fn compare_semver(a: &str, b: &str) -> Ordering {
         (true, true) => Ordering::Equal,
         (true, false) => Ordering::Greater,
         (false, true) => Ordering::Less,
-        (false, false) => pa.cmp(&pb),
+        (false, false) => compare_prerelease(&pa, &pb),
     })
+}
+
+pub fn should_include_prereleases(current_version: &str, channel: Option<&str>) -> bool {
+    match channel.unwrap_or("auto").trim().to_ascii_lowercase().as_str() {
+        "prerelease" | "alpha" | "beta" => true,
+        "stable" => false,
+        _ => current_version.contains('-'),
+    }
 }
 
 pub fn resolve_updates_dir() -> Result<PathBuf, String> {
@@ -179,6 +225,17 @@ pub fn resolve_updates_dir() -> Result<PathBuf, String> {
                 .join("Library")
                 .join("Caches")
                 .join("com.cnxin.netpulse")
+                .join("updates");
+            let _ = fs::create_dir_all(&p);
+            return Ok(p);
+        }
+    }
+    #[cfg(target_os = "linux")]
+    if let Ok(home) = std::env::var("HOME") {
+        if !home.trim().is_empty() {
+            let p = PathBuf::from(home.trim())
+                .join(".cache")
+                .join("netpulse")
                 .join("updates");
             let _ = fs::create_dir_all(&p);
             return Ok(p);
@@ -207,11 +264,14 @@ pub fn extract_asset_version(file_name: &str) -> Option<String> {
     let lower = file_name.trim().to_ascii_lowercase();
     let rest = lower.strip_prefix("netpulse-v")?;
     for suffix in [
+        "-windows-x64-setup.exe",
         "-windows-x64.exe",
         "-windows-x64.zip",
         "-macos-arm64.zip",
         "-linux-x86_64.tar.gz",
+        "-linux-amd64.deb",
         "-android.apk",
+        "-ios-unsigned.ipa",
     ] {
         if let Some(ver) = rest.strip_suffix(suffix) {
             if !ver.is_empty() {
@@ -222,56 +282,75 @@ pub fn extract_asset_version(file_name: &str) -> Option<String> {
     None
 }
 
-/// Handles `--after-update <old_pid>` at startup and removes lingering `.old*` binaries.
+/// Handles `--after-update <old_pid>` at startup and removes lingering `.old*` binaries/bundles.
 pub fn handle_startup_args(args: &[String]) {
-    if let Some(pos) = args.iter().position(|a| a == AFTER_UPDATE_ARG) {
-        if let Some(pid_str) = args.get(pos + 1) {
-            if let Ok(old_pid) = pid_str.parse::<u32>() {
-                wait_for_pid_exit(old_pid, Duration::from_secs(12));
-            }
-        }
+    let after_update = args.iter().position(|a| a == AFTER_UPDATE_ARG).is_some();
+    if after_update {
+        // Give the exiting previous process a clean window to close file handles before deleting `.old`.
+        std::thread::sleep(Duration::from_millis(650));
     }
     if let Ok(exe) = std::env::current_exe() {
         delete_old_siblings(&exe);
-    }
-}
-
-#[allow(unused_variables)]
-fn wait_for_pid_exit(pid: u32, max_wait: Duration) {
-    let deadline = std::time::Instant::now() + max_wait;
-    while std::time::Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(200));
-        // Best-effort quick pause to let previous process exit & release handles.
-        if std::time::Instant::now() + Duration::from_secs(10) < deadline {
-            break;
+        if after_update {
+            // Second pass in background after 2.5s in case antivirus briefly scanned the old binary.
+            let exe_bg = exe.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(2500));
+                delete_old_siblings(&exe_bg);
+            });
         }
     }
 }
 
-/// Removes `<exe>.old` and `<exe>.old1..99` left by prior in-place swaps (Arke pattern).
+/// Removes `<exe>.old*` / `<exe>.new` (and macOS `NetPulse.app.old`) left by prior in-place swaps.
 pub fn delete_old_siblings(exe: &Path) {
-    let (Some(dir), Some(base_name)) = (exe.parent(), exe.file_name().and_then(|s| s.to_str()))
-    else {
-        return;
-    };
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        let Some(name_str) = name.to_str() else {
-            continue;
-        };
-        if let Some(rest) = name_str.strip_prefix(base_name) {
-            if rest == ".old"
-                || rest
-                    .strip_prefix(".old")
-                    .is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
-                || rest == ".new"
-            {
-                let _ = fs::remove_file(entry.path());
+    if let (Some(dir), Some(base_name)) = (exe.parent(), exe.file_name().and_then(|s| s.to_str())) {
+        if let Ok(entries) = fs::read_dir(dir) {
+            for entry in entries.flatten() {
+                let name = entry.file_name();
+                let Some(name_str) = name.to_str() else {
+                    continue;
+                };
+                if let Some(rest) = name_str.strip_prefix(base_name) {
+                    if rest == ".old"
+                        || rest
+                            .strip_prefix(".old")
+                            .is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
+                        || rest == ".new"
+                    {
+                        let _ = fs::remove_file(entry.path());
+                    }
+                }
             }
         }
+    }
+
+    // macOS: also clean up lingering `<AppName>.app.old` sibling bundle.
+    if let Some(bundle) = find_macos_app_bundle(exe) {
+        let mut old_bundle = bundle.as_os_str().to_os_string();
+        old_bundle.push(".old");
+        let old_path = PathBuf::from(old_bundle);
+        if old_path.is_dir() {
+            let _ = fs::remove_dir_all(&old_path);
+        }
+    }
+}
+
+/// If `exe` is inside `.../NetPulse.app/Contents/MacOS/<bin>`, returns the `.app` directory path.
+pub fn find_macos_app_bundle(exe: &Path) -> Option<PathBuf> {
+    let macos_dir = exe.parent()?;
+    if macos_dir.file_name()?.to_str()? != "MacOS" {
+        return None;
+    }
+    let contents_dir = macos_dir.parent()?;
+    if contents_dir.file_name()?.to_str()? != "Contents" {
+        return None;
+    }
+    let bundle_dir = contents_dir.parent()?;
+    if bundle_dir.extension()?.to_str()?.eq_ignore_ascii_case("app") {
+        Some(bundle_dir.to_path_buf())
+    } else {
+        None
     }
 }
 
@@ -325,18 +404,35 @@ pub fn cleanup_stale_artifacts(dir_override: Option<&Path>, current_version: &st
     removed
 }
 
-fn select_platform_asset(assets: &[UpdateAsset]) -> Option<UpdateAsset> {
-    let suffixes: &[&str] = if cfg!(target_os = "windows") {
-        // Prefer standalone single-exe (Arke-style in-place swap!), fallback to zip.
-        &["-windows-x64.exe", "-windows-x64.zip"]
-    } else if cfg!(target_os = "macos") {
-        &["-macos-arm64.zip"]
-    } else if cfg!(target_os = "android") {
-        &["-android.apk"]
-    } else if cfg!(target_os = "ios") {
-        &["-ios-unsigned.ipa"]
-    } else {
-        &["-linux-x86_64.tar.gz"]
+fn is_linux_system_install() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(exe) = std::env::current_exe() {
+            let s = exe.to_string_lossy();
+            return s.starts_with("/usr/bin/") || s.starts_with("/usr/local/bin/");
+        }
+    }
+    false
+}
+
+pub fn select_platform_asset_for_os(
+    assets: &[UpdateAsset],
+    os: &str,
+    linux_system_pkg: bool,
+) -> Option<UpdateAsset> {
+    let suffixes: &[&str] = match os {
+        "windows" => &["-windows-x64.exe", "-windows-x64.zip", "-windows-x64-setup.exe"],
+        "macos" => &["-macos-arm64.zip", "-macos.zip"],
+        "android" => &["-android.apk", ".apk"],
+        "ios" => &["-ios-unsigned.ipa", ".ipa"],
+        "linux" => {
+            if linux_system_pkg {
+                &["-linux-amd64.deb", "-linux-x86_64.tar.gz"]
+            } else {
+                &["-linux-x86_64.tar.gz", "-linux-amd64.deb"]
+            }
+        }
+        _ => &["-linux-x86_64.tar.gz"],
     };
     for suffix in suffixes {
         if let Some(found) = assets
@@ -347,6 +443,106 @@ fn select_platform_asset(assets: &[UpdateAsset]) -> Option<UpdateAsset> {
         }
     }
     None
+}
+
+fn select_platform_asset(assets: &[UpdateAsset]) -> Option<UpdateAsset> {
+    select_platform_asset_for_os(assets, std::env::consts::OS, is_linux_system_install())
+}
+
+pub fn parse_release_value(json: &serde_json::Value) -> Option<ParsedRelease> {
+    let tag = json["tag_name"].as_str()?.trim().to_string();
+    if tag.is_empty() {
+        return None;
+    }
+    let version = tag.trim_start_matches(['v', 'V']).to_string();
+    let is_prerelease = json["prerelease"].as_bool().unwrap_or(version.contains('-'));
+    let is_draft = json["draft"].as_bool().unwrap_or(false);
+    let html_url = json["html_url"]
+        .as_str()
+        .filter(|u| is_allowed_official_url(u))
+        .unwrap_or(RELEASES_PAGE_URL)
+        .to_string();
+    let release_notes = json["body"].as_str().unwrap_or("").trim().to_string();
+
+    let mut assets = Vec::new();
+    let mut checksums_url = None;
+    if let Some(arr) = json["assets"].as_array() {
+        for item in arr {
+            let name = item["name"].as_str().unwrap_or("").trim().to_string();
+            let dl_url = item["browser_download_url"]
+                .as_str()
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let size = item["size"].as_u64().unwrap_or(0);
+            if name.is_empty() || !is_allowed_official_url(&dl_url) {
+                continue;
+            }
+            if name.eq_ignore_ascii_case("SHA256SUMS.txt") {
+                checksums_url = Some(dl_url);
+            } else {
+                assets.push(UpdateAsset {
+                    name,
+                    download_url: dl_url,
+                    size_bytes: size,
+                    sha256_digest: parse_api_digest_sha256(item["digest"].as_str()),
+                });
+            }
+        }
+    }
+
+    Some(ParsedRelease {
+        version,
+        tag_name: tag,
+        is_prerelease,
+        is_draft,
+        html_url,
+        release_notes,
+        assets,
+        checksums_url,
+    })
+}
+
+/// Selects the best target release for `(os, include_prereleases)` from a GitHub Releases list.
+/// Returns `(chosen_release, matched_asset, optional_missing_asset_note)`.
+pub fn pick_best_release(
+    releases: &[ParsedRelease],
+    os: &str,
+    linux_system_pkg: bool,
+    include_prereleases: bool,
+) -> Option<(ParsedRelease, Option<UpdateAsset>, Option<String>)> {
+    let mut eligible: Vec<&ParsedRelease> = releases
+        .iter()
+        .filter(|r| !r.is_draft && (include_prereleases || !r.is_prerelease))
+        .collect();
+    if eligible.is_empty() {
+        return None;
+    }
+    // Sort strictly by SemVer descending (so `3.0.0-alpha.10` > `3.0.0-alpha.6` > `2.11.3`).
+    eligible.sort_by(|a, b| compare_semver(&b.version, &a.version));
+
+    let newest_overall = eligible[0];
+    if let Some(asset) = select_platform_asset_for_os(&newest_overall.assets, os, linux_system_pkg) {
+        return Some((newest_overall.clone(), Some(asset), None));
+    }
+
+    // If the very newest release does not yet include an asset for this OS (e.g. iOS IPA delayed
+    // while macOS runner was busy), look for the highest release that DOES ship an asset for this OS.
+    for cand in &eligible[1..] {
+        if let Some(asset) = select_platform_asset_for_os(&cand.assets, os, linux_system_pkg) {
+            let note = format!(
+                "最新发布的 v{} 暂未包含 {} 安装包，已自动匹配最近可用版本 v{}。",
+                newest_overall.version, os, cand.version
+            );
+            return Some(((*cand).clone(), Some(asset), Some(note)));
+        }
+    }
+
+    let note = format!(
+        "发现版本 v{}，但该 Release 暂未附带 {} 平台安装包，请前往 Release 页面查看。",
+        newest_overall.version, os
+    );
+    Some((newest_overall.clone(), None, Some(note)))
 }
 
 /// In-place atomic single-binary swap (Arke technique):
@@ -372,7 +568,6 @@ pub fn swap_binary_in_place(new_binary: &Path, current_exe: &Path) -> Result<Pat
         let _ = fs::set_permissions(&staged, fs::Permissions::from_mode(0o755));
     }
 
-    // Free `.old` slot (move aside if an older process is still mapped to it).
     if old.exists() && fs::remove_file(&old).is_err() {
         for n in 1..100 {
             let mut aside = old.as_os_str().to_os_string();
@@ -445,8 +640,16 @@ pub fn extract_exe_from_zip(zip_path: &Path, dest_path: &Path) -> Result<(), Str
 pub async fn updater_check(
     proxy_mode: Option<String>,
     proxy_url: Option<String>,
+    channel: Option<String>,
 ) -> Result<UpdateCheckInfo, String> {
     let current = env!("CARGO_PKG_VERSION").to_string();
+    let include_pre = should_include_prereleases(&current, channel.as_deref());
+    let channel_used = if include_pre {
+        "prerelease".to_string()
+    } else {
+        "stable".to_string()
+    };
+
     let (client, route_label) = build_configured_client(
         proxy_mode.as_deref().unwrap_or("system"),
         proxy_url.as_deref(),
@@ -456,8 +659,14 @@ pub async fn updater_check(
     )
     .await?;
 
+    let api_url = if include_pre {
+        RELEASES_LIST_API_URL
+    } else {
+        RELEASES_LATEST_API_URL
+    };
+
     let res = client
-        .get(RELEASES_API_URL)
+        .get(api_url)
         .header("Accept", "application/vnd.github+json")
         .header("X-GitHub-Api-Version", "2022-11-28")
         .send()
@@ -472,57 +681,48 @@ pub async fn updater_check(
         .await
         .map_err(|e| format!("解析 Release JSON 失败：{e}"))?;
 
-    let tag = json["tag_name"].as_str().unwrap_or("").trim().to_string();
-    if tag.is_empty() {
-        return Err("未找到 Release 版本标签".to_string());
-    }
-    let clean_ver = tag.trim_start_matches(['v', 'V']).to_string();
-    let html_url = json["html_url"]
-        .as_str()
-        .filter(|u| is_allowed_official_url(u))
-        .unwrap_or(RELEASES_PAGE_URL)
-        .to_string();
-    let notes = json["body"].as_str().unwrap_or("").trim().to_string();
+    let (chosen, matched_asset, missing_asset_note) = if include_pre {
+        let parsed_list: Vec<ParsedRelease> = json
+            .as_array()
+            .map(|arr| arr.iter().filter_map(parse_release_value).collect())
+            .unwrap_or_default();
+        pick_best_release(
+            &parsed_list,
+            std::env::consts::OS,
+            is_linux_system_install(),
+            true,
+        )
+        .ok_or_else(|| "GitHub Releases 列表为空，未找到可用版本".to_string())?
+    } else {
+        let rel = parse_release_value(&json)
+            .ok_or_else(|| "未找到 Release 版本标签".to_string())?;
+        let asset = select_platform_asset(&rel.assets);
+        let note = if asset.is_none() {
+            Some(format!(
+                "发现正式版 v{}，但未匹配到 {} 平台安装包。",
+                rel.version,
+                std::env::consts::OS
+            ))
+        } else {
+            None
+        };
+        (rel, asset, note)
+    };
 
-    let mut assets = Vec::new();
-    let mut checksums_url = None;
-    if let Some(arr) = json["assets"].as_array() {
-        for item in arr {
-            let name = item["name"].as_str().unwrap_or("").trim().to_string();
-            let dl_url = item["browser_download_url"]
-                .as_str()
-                .unwrap_or("")
-                .trim()
-                .to_string();
-            let size = item["size"].as_u64().unwrap_or(0);
-            if name.is_empty() || !is_allowed_official_url(&dl_url) {
-                continue;
-            }
-            if name.eq_ignore_ascii_case("SHA256SUMS.txt") {
-                checksums_url = Some(dl_url);
-            } else {
-                assets.push(UpdateAsset {
-                    name,
-                    download_url: dl_url,
-                    size_bytes: size,
-                    sha256_digest: parse_api_digest_sha256(item["digest"].as_str()),
-                });
-            }
-        }
-    }
-
-    let matched = select_platform_asset(&assets);
-    let has_update = compare_semver(&current, &clean_ver) == Ordering::Less;
+    let has_update = compare_semver(&current, &chosen.version) == Ordering::Less;
 
     Ok(UpdateCheckInfo {
         current_version: current,
-        latest_version: Some(clean_ver),
-        tag_name: Some(tag),
-        release_url: html_url,
-        release_notes: notes,
+        latest_version: Some(chosen.version),
+        tag_name: Some(chosen.tag_name),
+        is_prerelease: chosen.is_prerelease,
+        channel_used,
+        release_url: chosen.html_url,
+        release_notes: chosen.release_notes,
         has_update,
-        asset: matched,
-        checksums_url,
+        asset: matched_asset,
+        missing_asset_note,
+        checksums_url: chosen.checksums_url,
         route_label,
     })
 }
@@ -557,7 +757,6 @@ pub async fn updater_download_and_verify(
         base_route
     };
 
-    // Resolve expected official SHA-256 (prefer official api.github.com digest; cross-check SHA256SUMS.txt when reachable).
     let mut expected_sha = asset.sha256_digest.clone();
     if let Some(ref sum_url) = checksums_url {
         if (!using_mirror || expected_sha.is_none()) && is_allowed_official_url(sum_url) {
@@ -574,12 +773,17 @@ pub async fn updater_download_and_verify(
                             let parts: Vec<&str> = line.split_whitespace().collect();
                             if parts.len() >= 2
                                 && parts[0].len() == 64
-                                && parts[1].trim_start_matches('*').eq_ignore_ascii_case(&target_lower)
+                                && parts[1]
+                                    .trim_start_matches('*')
+                                    .eq_ignore_ascii_case(&target_lower)
                             {
                                 let sum_sha = parts[0].to_ascii_lowercase();
                                 if let Some(ref api_sha) = expected_sha {
                                     if api_sha != &sum_sha {
-                                        return Err("官方 API 摘要与 SHA256SUMS.txt 不一致，已拦截下载！".to_string());
+                                        return Err(
+                                            "官方 API 摘要与 SHA256SUMS.txt 不一致，已拦截下载！"
+                                                .to_string(),
+                                        );
                                     }
                                 }
                                 expected_sha = Some(sum_sha);
@@ -654,6 +858,178 @@ pub async fn updater_download_and_verify(
     })
 }
 
+#[cfg(target_os = "macos")]
+async fn apply_macos_bundle_update(
+    app: &tauri::AppHandle,
+    pkg_path: &Path,
+    current_exe: &Path,
+) -> Result<ApplyResult, String> {
+    let dir = resolve_updates_dir()?;
+    let stage = dir.join(format!("stage_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&stage);
+    fs::create_dir_all(&stage).map_err(|e| format!("创建 macOS 解压临时目录失败：{e}"))?;
+
+    let status = std::process::Command::new("/usr/bin/ditto")
+        .args(["-x", "-k"])
+        .arg(pkg_path)
+        .arg(&stage)
+        .status()
+        .map_err(|e| format!("调用 ditto 解压失败：{e}"))?;
+    if !status.success() {
+        let _ = fs::remove_dir_all(&stage);
+        return Err("解压 macOS .app 更新包失败".to_string());
+    }
+
+    let new_app = fs::read_dir(&stage)
+        .ok()
+        .and_then(|rd| {
+            rd.flatten()
+                .map(|e| e.path())
+                .find(|p| p.is_dir() && p.extension().and_then(|e| e.to_str()) == Some("app"))
+        })
+        .ok_or_else(|| {
+            let _ = fs::remove_dir_all(&stage);
+            "更新压缩包内未找到 .app 应用包".to_string()
+        })?;
+
+    // Strip macOS Gatekeeper quarantine flag so relaunch doesn't prompt unnecessarily.
+    let _ = std::process::Command::new("/usr/bin/xattr")
+        .args(["-dr", "com.apple.quarantine"])
+        .arg(&new_app)
+        .status();
+
+    let bundle_opt = find_macos_app_bundle(current_exe);
+    let can_replace = bundle_opt.as_ref().is_some_and(|b| {
+        let s = b.to_string_lossy();
+        !s.contains("/AppTranslocation/") && !s.starts_with("/Volumes/")
+    });
+
+    if let (Some(current_bundle), true) = (bundle_opt, can_replace) {
+        let mut old_os = current_bundle.as_os_str().to_os_string();
+        old_os.push(".old");
+        let old_bundle = PathBuf::from(old_os);
+        let _ = fs::remove_dir_all(&old_bundle);
+
+        if fs::rename(&current_bundle, &old_bundle).is_ok() {
+            // Move extracted .app into place (ditto across filesystems if rename fails).
+            let moved = fs::rename(&new_app, &current_bundle).is_ok()
+                || std::process::Command::new("/usr/bin/ditto")
+                    .arg(&new_app)
+                    .arg(&current_bundle)
+                    .status()
+                    .is_ok_and(|s| s.success());
+            if !moved {
+                let _ = fs::rename(&old_bundle, &current_bundle);
+                let _ = fs::remove_dir_all(&stage);
+                return Err("替换 NetPulse.app 失败（可能缺少应用程序目录权限），已自动回滚".to_string());
+            }
+
+            let launch = std::process::Command::new("/usr/bin/open")
+                .args(["-n"])
+                .arg(&current_bundle)
+                .status();
+            if launch.is_err() || !launch.as_ref().is_ok_and(|s| s.success()) {
+                let _ = fs::remove_dir_all(&current_bundle);
+                let _ = fs::rename(&old_bundle, &current_bundle);
+                let _ = fs::remove_dir_all(&stage);
+                return Err("启动新版 NetPulse.app 失败，已自动回滚到原版本".to_string());
+            }
+
+            let _ = fs::remove_file(pkg_path);
+            let _ = fs::remove_dir_all(&stage);
+            let _ = fs::remove_dir_all(&old_bundle);
+            let handle = app.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(Duration::from_millis(350)).await;
+                handle.exit(0);
+            });
+            return Ok(ApplyResult {
+                status: "restarting".to_string(),
+                message: "已完成 SHA-256 复验并原地替换 NetPulse.app，新版已启动，即将关闭旧窗口…".to_string(),
+            });
+        }
+    }
+
+    // Fallback (running from DMG, dev mode, or AppTranslocation): reveal extracted .app in Finder.
+    let _ = std::process::Command::new("/usr/bin/open").arg(&stage).spawn();
+    Ok(ApplyResult {
+        status: "opened_folder".to_string(),
+        message: "已复验 SHA-256 并解压 NetPulse.app（当前运行目录不可直接覆盖，请在打开的访达中将其拖入「应用程序」文件夹）。".to_string(),
+    })
+}
+
+#[cfg(target_os = "linux")]
+async fn apply_linux_tar_update(
+    app: &tauri::AppHandle,
+    pkg_path: &Path,
+    current_exe: &Path,
+) -> Result<ApplyResult, String> {
+    let dir = resolve_updates_dir()?;
+    let stage = dir.join(format!("stage_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&stage);
+    fs::create_dir_all(&stage).map_err(|e| format!("创建 Linux 解压目录失败：{e}"))?;
+
+    let status = std::process::Command::new("tar")
+        .args(["-xzf"])
+        .arg(pkg_path)
+        .arg("-C")
+        .arg(&stage)
+        .status()
+        .map_err(|e| format!("调用 tar 解压失败：{e}"))?;
+    if !status.success() {
+        let _ = fs::remove_dir_all(&stage);
+        return Err("解压 Linux .tar.gz 更新包失败".to_string());
+    }
+
+    let extracted = stage.join("netpulse");
+    if !extracted.is_file() {
+        let _ = fs::remove_dir_all(&stage);
+        return Err("更新压缩包内未找到 netpulse 可执行文件".to_string());
+    }
+
+    let old_backup = match swap_binary_in_place(&extracted, current_exe) {
+        Ok(b) => b,
+        Err(e) => {
+            let _ = fs::remove_dir_all(&stage);
+            let _ = updater_open_cache_dir();
+            return Ok(ApplyResult {
+                status: "opened_folder".to_string(),
+                message: format!("{e}；已打开更新包目录，请手动替换或使用 .deb 包安装。"),
+            });
+        }
+    };
+    let _ = fs::remove_dir_all(&stage);
+
+    let cur_pid = std::process::id().to_string();
+    let mut child = match std::process::Command::new(current_exe)
+        .args([AFTER_UPDATE_ARG, &cur_pid])
+        .spawn()
+    {
+        Ok(c) => c,
+        Err(e) => {
+            rollback_binary_swap(current_exe, &old_backup);
+            return Err(format!("启动新版失败（已回滚）：{e}"));
+        }
+    };
+
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    if let Ok(Some(exit_status)) = child.try_wait() {
+        rollback_binary_swap(current_exe, &old_backup);
+        return Err(format!("新版启动后立即退出（{exit_status}），已自动回滚！"));
+    }
+
+    let _ = fs::remove_file(pkg_path);
+    let handle = app.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(250)).await;
+        handle.exit(0);
+    });
+    Ok(ApplyResult {
+        status: "restarting".to_string(),
+        message: "已完成 SHA-256 复验并原地替换重启，即将关闭旧窗口…".to_string(),
+    })
+}
+
 #[tauri::command]
 pub async fn updater_apply_and_restart(
     app: tauri::AppHandle,
@@ -664,7 +1040,6 @@ pub async fn updater_apply_and_restart(
     if !pkg_path.is_file() {
         return Err("已校验的安装包文件不存在，请重新下载".to_string());
     }
-    // Pre-install TOCTOU SHA-256 re-verification.
     let actual_sha = compute_file_sha256(&pkg_path)?;
     if actual_sha != expected_sha256.trim().to_ascii_lowercase() {
         let _ = fs::remove_file(&pkg_path);
@@ -678,8 +1053,25 @@ pub async fn updater_apply_and_restart(
         .unwrap_or("")
         .to_ascii_lowercase();
 
-    // Direct standalone binary swap (Windows `.exe` or portable `.zip` containing `netpulse.exe`, Arke pattern!)
-    if cfg!(target_os = "windows") && (name_lower.ends_with(".exe") || name_lower.ends_with(".zip")) {
+    // Windows: standalone single-exe or portable `.zip` atomic swap (or NSIS setup launch)
+    #[cfg(target_os = "windows")]
+    if name_lower.ends_with("-setup.exe") {
+        std::process::Command::new(&pkg_path)
+            .spawn()
+            .map_err(|e| format!("启动安装向导失败：{e}"))?;
+        let handle = app.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            handle.exit(0);
+        });
+        return Ok(ApplyResult {
+            status: "restarting".to_string(),
+            message: "已复验 SHA-256 并启动 NSIS 安装程序，即将关闭当前窗口…".to_string(),
+        });
+    }
+
+    #[cfg(target_os = "windows")]
+    if name_lower.ends_with(".exe") || name_lower.ends_with(".zip") {
         let mut temp_extracted: Option<PathBuf> = None;
         let binary_to_swap = if name_lower.ends_with(".zip") {
             let dir = resolve_updates_dir()?;
@@ -709,7 +1101,6 @@ pub async fn updater_apply_and_restart(
             }
         };
 
-        // Health check: confirm new process stays alive for 1.5s before exiting old window.
         tokio::time::sleep(Duration::from_millis(1500)).await;
         if let Ok(Some(exit_status)) = child.try_wait() {
             rollback_binary_swap(&current_exe, &old_backup);
@@ -718,7 +1109,6 @@ pub async fn updater_apply_and_restart(
             ));
         }
 
-        // Success: delete downloaded package immediately and exit cleanly.
         let _ = fs::remove_file(&pkg_path);
         let handle = app.clone();
         tokio::spawn(async move {
@@ -731,17 +1121,49 @@ pub async fn updater_apply_and_restart(
         });
     }
 
-    if cfg!(any(target_os = "android", target_os = "ios")) {
+    // macOS: atomic `.app` bundle replacement + relaunch
+    #[cfg(target_os = "macos")]
+    if name_lower.ends_with(".zip") {
+        return apply_macos_bundle_update(&app, &pkg_path, &current_exe).await;
+    }
+
+    // Linux: portable `.tar.gz` atomic swap or `.deb` apt install hint
+    #[cfg(target_os = "linux")]
+    if name_lower.ends_with(".tar.gz") {
+        return apply_linux_tar_update(&app, &pkg_path, &current_exe).await;
+    }
+    #[cfg(target_os = "linux")]
+    if name_lower.ends_with(".deb") {
+        let _ = updater_open_cache_dir();
         return Ok(ApplyResult {
             status: "opened_folder".to_string(),
             message: format!(
-                "安装包已通过二次 SHA-256 校验（{}），移动端请前往 GitHub Releases 页面直接下载并覆盖安装。",
+                "已复验 SHA-256 并打开更新目录，请在终端执行：sudo apt install {}",
                 pkg_path.display()
             ),
         });
     }
 
-    // Fallback for archive packages (.zip / .tar.gz): open updates folder so user can inspect or extract.
+    // Suppress unused variable warnings on mobile/fallback cfg branches.
+    let _ = (&app, &current_exe, &name_lower);
+
+    if cfg!(target_os = "android") {
+        return Ok(ApplyResult {
+            status: "opened_folder".to_string(),
+            message: format!(
+                "APK 已通过二次 SHA-256 校验（{}）。请点击「在浏览器下载安装 APK」唤起系统安装器直接覆盖升级。",
+                &actual_sha[..16]
+            ),
+        });
+    }
+
+    if cfg!(target_os = "ios") {
+        return Ok(ApplyResult {
+            status: "opened_folder".to_string(),
+            message: "iOS 系统沙盒禁止应用内自安装，请前往 Release 页面下载未签名 IPA 并使用 AltStore / SideStore / 巨魔自签安装。".to_string(),
+        });
+    }
+
     let _ = updater_open_cache_dir();
     Ok(ApplyResult {
         status: "opened_folder".to_string(),
@@ -770,11 +1192,33 @@ pub fn updater_cleanup_cache() -> Result<usize, String> {
 mod tests {
     use super::*;
 
+    fn mk_release(ver: &str, pre: bool, asset_names: &[&str]) -> ParsedRelease {
+        ParsedRelease {
+            version: ver.to_string(),
+            tag_name: format!("v{ver}"),
+            is_prerelease: pre,
+            is_draft: false,
+            html_url: format!("https://github.com/cnxin/netpulse/releases/tag/v{ver}"),
+            release_notes: String::new(),
+            assets: asset_names
+                .iter()
+                .map(|n| UpdateAsset {
+                    name: (*n).to_string(),
+                    download_url: format!(
+                        "https://github.com/cnxin/netpulse/releases/download/v{ver}/{n}"
+                    ),
+                    size_bytes: 1024,
+                    sha256_digest: Some("a".repeat(64)),
+                })
+                .collect(),
+            checksums_url: None,
+        }
+    }
+
     #[test]
-    fn validates_hosts_mirrors_and_semver() {
-        assert!(is_allowed_official_url(
-            "https://api.github.com/repos/cnxin/netpulse/releases/latest"
-        ));
+    fn validates_hosts_mirrors_and_semver_2_0_ordering() {
+        assert!(is_allowed_official_url(RELEASES_LATEST_API_URL));
+        assert!(is_allowed_official_url(RELEASES_LIST_API_URL));
         assert!(!is_allowed_official_url("http://github.com/cnxin/netpulse"));
         assert!(!is_allowed_official_url("https://evil.example.com/a.exe"));
 
@@ -783,9 +1227,91 @@ mod tests {
         assert!(!is_valid_mirror_prefix("http://mirror.example.com/"));
         assert!(!is_valid_mirror_prefix("https://user:pass@mirror.example.com/"));
 
-        assert_eq!(compare_semver("2.11.3", "3.0.0-alpha.1"), Ordering::Less);
-        assert_eq!(compare_semver("3.0.0-alpha.1", "3.0.0"), Ordering::Less);
+        // Numeric prerelease ordering (SemVer 2.0.0 §11)
+        assert_eq!(compare_semver("2.11.3", "3.0.0-alpha.4"), Ordering::Less);
+        assert_eq!(compare_semver("3.0.0-alpha.4", "3.0.0-alpha.6"), Ordering::Less);
+        assert_eq!(compare_semver("3.0.0-alpha.9", "3.0.0-alpha.10"), Ordering::Less);
+        assert_eq!(compare_semver("3.0.0-alpha.10", "3.0.0-beta.1"), Ordering::Less);
+        assert_eq!(compare_semver("3.0.0-beta.1", "3.0.0"), Ordering::Less);
         assert_eq!(compare_semver("v3.0.0+1", "3.0.0"), Ordering::Equal);
+
+        // Auto channel logic
+        assert!(should_include_prereleases("3.0.0-alpha.4", Some("auto")));
+        assert!(!should_include_prereleases("3.0.0", Some("auto")));
+        assert!(should_include_prereleases("3.0.0", Some("prerelease")));
+        assert!(!should_include_prereleases("3.0.0-alpha.4", Some("stable")));
+    }
+
+    #[test]
+    fn picks_best_release_across_all_five_platforms() {
+        let releases = vec![
+            mk_release(
+                "3.0.0-alpha.6",
+                true,
+                &[
+                    "NetPulse-v3.0.0-alpha.6-windows-x64.exe",
+                    "NetPulse-v3.0.0-alpha.6-macos-arm64.zip",
+                    "NetPulse-v3.0.0-alpha.6-linux-x86_64.tar.gz",
+                    "NetPulse-v3.0.0-alpha.6-linux-amd64.deb",
+                    "NetPulse-v3.0.0-alpha.6-android.apk",
+                ],
+            ),
+            mk_release(
+                "3.0.0-alpha.5",
+                true,
+                &[
+                    "NetPulse-v3.0.0-alpha.5-windows-x64.exe",
+                    "NetPulse-v3.0.0-alpha.5-ios-unsigned.ipa",
+                ],
+            ),
+            mk_release(
+                "2.11.3",
+                false,
+                &["NetPulse-v2.11.3-windows-x64.zip", "NetPulse-v2.11.3-android.apk"],
+            ),
+        ];
+
+        // Windows alpha.4 -> discovers alpha.6 .exe
+        let (r_win, a_win, note_win) = pick_best_release(&releases, "windows", false, true).unwrap();
+        assert_eq!(r_win.version, "3.0.0-alpha.6");
+        assert_eq!(a_win.unwrap().name, "NetPulse-v3.0.0-alpha.6-windows-x64.exe");
+        assert!(note_win.is_none());
+
+        // Android alpha.4 -> discovers alpha.6 .apk
+        let (r_and, a_and, _) = pick_best_release(&releases, "android", false, true).unwrap();
+        assert_eq!(r_and.version, "3.0.0-alpha.6");
+        assert_eq!(a_and.unwrap().name, "NetPulse-v3.0.0-alpha.6-android.apk");
+
+        // macOS -> discovers alpha.6 .zip
+        let (r_mac, a_mac, _) = pick_best_release(&releases, "macos", false, true).unwrap();
+        assert_eq!(r_mac.version, "3.0.0-alpha.6");
+        assert_eq!(a_mac.unwrap().name, "NetPulse-v3.0.0-alpha.6-macos-arm64.zip");
+
+        // Linux portable vs system .deb
+        let (_, a_lin_p, _) = pick_best_release(&releases, "linux", false, true).unwrap();
+        assert_eq!(a_lin_p.unwrap().name, "NetPulse-v3.0.0-alpha.6-linux-x86_64.tar.gz");
+        let (_, a_lin_d, _) = pick_best_release(&releases, "linux", true, true).unwrap();
+        assert_eq!(a_lin_d.unwrap().name, "NetPulse-v3.0.0-alpha.6-linux-amd64.deb");
+
+        // iOS: alpha.6 lacks .ipa -> cleanly falls back to alpha.5 with explanatory note!
+        let (r_ios, a_ios, note_ios) = pick_best_release(&releases, "ios", false, true).unwrap();
+        assert_eq!(r_ios.version, "3.0.0-alpha.5");
+        assert_eq!(a_ios.unwrap().name, "NetPulse-v3.0.0-alpha.5-ios-unsigned.ipa");
+        assert!(note_ios.unwrap().contains("3.0.0-alpha.6"));
+
+        // Stable channel ignores prereleases and returns 2.11.3
+        let (r_st, _, _) = pick_best_release(&releases, "windows", false, false).unwrap();
+        assert_eq!(r_st.version, "2.11.3");
+    }
+
+    #[test]
+    fn detects_macos_app_bundle_path() {
+        let p = Path::new("/Applications/NetPulse.app/Contents/MacOS/netpulse");
+        assert_eq!(
+            find_macos_app_bundle(p).as_deref(),
+            Some(Path::new("/Applications/NetPulse.app"))
+        );
+        assert!(find_macos_app_bundle(Path::new("/usr/local/bin/netpulse")).is_none());
     }
 
     #[test]
@@ -799,32 +1325,13 @@ mod tests {
         fs::write(&cur, b"OLD_V3_0_0").unwrap();
         fs::write(&new_bin, b"NEW_V3_0_1").unwrap();
 
-        let old_bak = swap_binary_in_place(&new_bin, &cur).unwrap();
+        let old = swap_binary_in_place(&new_bin, &cur).unwrap();
         assert_eq!(fs::read(&cur).unwrap(), b"NEW_V3_0_1");
-        assert_eq!(fs::read(&old_bak).unwrap(), b"OLD_V3_0_0");
+        assert_eq!(fs::read(&old).unwrap(), b"OLD_V3_0_0");
 
-        rollback_binary_swap(&cur, &old_bak);
+        rollback_binary_swap(&cur, &old);
         assert_eq!(fs::read(&cur).unwrap(), b"OLD_V3_0_0");
-        assert!(!old_bak.exists());
-
-        let _ = fs::remove_dir_all(&tmp);
-    }
-
-    #[test]
-    fn cleans_already_installed_packages_and_keeps_recent_newer() {
-        let tmp = std::env::temp_dir().join(format!("np_v3_clean_{}", std::process::id()));
-        let _ = fs::remove_dir_all(&tmp);
-        fs::create_dir_all(&tmp).unwrap();
-
-        let old_pkg = tmp.join("NetPulse-v3.0.0-alpha.1-windows-x64.exe");
-        let newer_pkg = tmp.join("NetPulse-v3.1.0-windows-x64.exe");
-        fs::write(&old_pkg, b"old").unwrap();
-        fs::write(&newer_pkg, b"new").unwrap();
-
-        let removed = cleanup_stale_artifacts(Some(&tmp), "3.0.0-alpha.1");
-        assert_eq!(removed, 1);
-        assert!(!old_pkg.exists());
-        assert!(newer_pkg.exists());
+        assert!(!old.exists());
 
         let _ = fs::remove_dir_all(&tmp);
     }
@@ -835,18 +1342,43 @@ mod tests {
         let _ = fs::remove_dir_all(&tmp);
         fs::create_dir_all(&tmp).unwrap();
 
-        let zip_path = tmp.join("NetPulse-v3-windows-x64.zip");
+        let zip_path = tmp.join("pkg.zip");
         {
             let f = File::create(&zip_path).unwrap();
-            let mut w = zip::ZipWriter::new(f);
+            let mut zw = zip::ZipWriter::new(f);
             let opts = zip::write::SimpleFileOptions::default();
-            w.start_file("NetPulse/netpulse.exe", opts).unwrap();
-            w.write_all(b"MZ_FAKE_NETPULSE_V3").unwrap();
-            w.finish().unwrap();
+            zw.start_file("netpulse.exe", opts).unwrap();
+            zw.write_all(b"MZ_FAKE_BINARY").unwrap();
+            zw.finish().unwrap();
         }
         let dest = tmp.join("out.exe");
         extract_exe_from_zip(&zip_path, &dest).unwrap();
-        assert_eq!(fs::read(&dest).unwrap(), b"MZ_FAKE_NETPULSE_V3");
+        assert_eq!(fs::read(&dest).unwrap(), b"MZ_FAKE_BINARY");
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn cleans_already_installed_packages_and_keeps_recent_newer() {
+        let tmp = std::env::temp_dir().join(format!("np_v3_clean_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+
+        let same_ver = tmp.join("NetPulse-v3.0.0-alpha.6-windows-x64.exe");
+        let older_deb = tmp.join("NetPulse-v3.0.0-alpha.4-linux-amd64.deb");
+        let older_ipa = tmp.join("NetPulse-v3.0.0-alpha.5-ios-unsigned.ipa");
+        let newer_ver = tmp.join("NetPulse-v3.0.0-alpha.10-windows-x64.exe");
+        fs::write(&same_ver, b"x").unwrap();
+        fs::write(&older_deb, b"x").unwrap();
+        fs::write(&older_ipa, b"x").unwrap();
+        fs::write(&newer_ver, b"x").unwrap();
+
+        let removed = cleanup_stale_artifacts(Some(&tmp), "3.0.0-alpha.6");
+        assert_eq!(removed, 3);
+        assert!(!same_ver.exists());
+        assert!(!older_deb.exists());
+        assert!(!older_ipa.exists());
+        assert!(newer_ver.exists());
 
         let _ = fs::remove_dir_all(&tmp);
     }

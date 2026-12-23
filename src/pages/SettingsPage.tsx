@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import {
   CheckCircle2,
   Download,
+  ExternalLink,
   FolderOpen,
   RefreshCw,
   RotateCw,
@@ -20,10 +21,19 @@ import {
 import { readStorage, writeStorage } from '../utils/format';
 import { Banner, PageHeader, Pill } from '../components/ui';
 
+type UpdateChannel = 'auto' | 'prerelease' | 'stable';
+
 function fmtBytes(n: number): string {
   if (n >= 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(2)} MB`;
   if (n >= 1024) return `${(n / 1024).toFixed(1)} KB`;
   return `${n} B`;
+}
+
+function applyMirrorToUrl(officialUrl: string, mirrorPrefix: string): string {
+  const p = mirrorPrefix.trim();
+  if (!p || !p.startsWith('https://')) return officialUrl;
+  if (p.includes('{url}')) return p.replace('{url}', officialUrl);
+  return p.endsWith('/') ? `${p}${officialUrl}` : `${p}/${officialUrl}`;
 }
 
 export const SettingsPage: React.FC = () => {
@@ -36,6 +46,9 @@ export const SettingsPage: React.FC = () => {
   );
   const [proxyUrl, setProxyUrl] = useState(() => readStorage('np_v3_proxy_url', 'http://127.0.0.1:7890'));
   const [mirrorPrefix, setMirrorPrefix] = useState(() => readStorage('np_v3_mirror_prefix', ''));
+  const [channel, setChannel] = useState<UpdateChannel>(() =>
+    readStorage<UpdateChannel>('np_v3_update_channel', 'auto'),
+  );
 
   const [checking, setChecking] = useState(false);
   const [downloading, setDownloading] = useState(false);
@@ -49,14 +62,21 @@ export const SettingsPage: React.FC = () => {
     void nativeBridge.getRuntimeInfo().then(setRuntime).catch(() => {});
   }, [native]);
 
-  const saveNetPrefs = (nextMode: 'system' | 'direct' | 'http', nextProxy: string, nextMirror: string) => {
+  const saveNetPrefs = (
+    nextMode: 'system' | 'direct' | 'http',
+    nextProxy: string,
+    nextMirror: string,
+    nextChannel: UpdateChannel = channel,
+  ) => {
     setProxyMode(nextMode);
     setProxyUrl(nextProxy);
     setMirrorPrefix(nextMirror);
+    setChannel(nextChannel);
     writeStorage('np_v3_proxy_mode', nextMode);
     writeStorage('np_v3_proxy_url', nextProxy);
     writeStorage('np_v3_mirror_prefix', nextMirror);
-    toast('已保存代理与镜像设置');
+    writeStorage('np_v3_update_channel', nextChannel);
+    toast('已保存更新与网络设置');
   };
 
   const handleCheck = async () => {
@@ -64,9 +84,13 @@ export const SettingsPage: React.FC = () => {
     setError(null);
     setVerified(null);
     try {
-      const info = await nativeBridge.updaterCheck(proxyMode, proxyMode === 'http' ? proxyUrl : undefined);
+      const info = await nativeBridge.updaterCheck(
+        proxyMode,
+        proxyMode === 'http' ? proxyUrl : undefined,
+        channel,
+      );
       setCheckInfo(info);
-      toast(info.hasUpdate ? `发现新版本 v${info.latestVersion}` : '当前已是最新版本');
+      toast(info.hasUpdate ? `发现新版本 v${info.latestVersion}` : `当前已是最新（远端 v${info.latestVersion ?? info.currentVersion}）`);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -88,7 +112,7 @@ export const SettingsPage: React.FC = () => {
         mirrorPrefix: mirrorPrefix.trim() || undefined,
       });
       setVerified(dl);
-      toast('SHA-256 校验通过，可立即原地替换重启');
+      toast('SHA-256 校验通过');
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -119,13 +143,36 @@ export const SettingsPage: React.FC = () => {
     }
   };
 
-  const isMobileOs = runtime?.os === 'android' || runtime?.os === 'ios';
+  const os = runtime?.os ?? '';
+  const isAndroid = os === 'android';
+  const isIos = os === 'ios';
+  const isMobileOs = isAndroid || isIos;
+
+  const platformUpdateSummary = isAndroid
+    ? 'Android 端自动检测新版与预发布版（支持镜像直下 APK 唤起系统安装器 + SHA-256 核验）。'
+    : isIos
+      ? 'iOS 端自动检测新版与预发布版，展示官方 SHA-256 指纹并直达 Release 获取未签名 IPA（供自签安装）。'
+      : os === 'macos'
+        ? 'macOS 采用 ditto 解压、自动清除隔离属性并原地原子替换 NetPulse.app 重启（失败自动回滚）。'
+        : os === 'linux'
+          ? 'Linux 便携版支持原地原子替换重启，系统 .deb 安装版自动复验 SHA-256 并给出 apt 安装命令。'
+          : 'Windows 采用单 exe 原地原子重命名替换（参考 Arke），无需 PowerShell 且不带 Mark of the Web，失败原地回滚。';
+
+  const applyBtnLabel = os === 'macos'
+    ? '立即替换 NetPulse.app 并重启'
+    : os === 'linux' && verified?.fileName.endsWith('.deb')
+      ? '打开目录并查看 apt 安装命令'
+      : '立即原地替换并重启';
+
+  const directAssetUrl = checkInfo?.asset
+    ? applyMirrorToUrl(checkInfo.asset.downloadUrl, mirrorPrefix)
+    : null;
 
   return (
     <div className="stack">
       <PageHeader
         title="设置与原生自更新"
-        subtitle="主题偏好、隐私脱敏、系统代理与 Arke 风格 Rust 原生单文件自更新"
+        subtitle="主题偏好、隐私脱敏、系统代理与五端 Rust 原生应用内更新"
         badge={<Pill tone="accent" mono>{runtime ? `v${runtime.appVersion} (${runtime.os}/${runtime.arch})` : WEB_VERSION}</Pill>}
       />
 
@@ -153,13 +200,13 @@ export const SettingsPage: React.FC = () => {
 
       <div className="card">
         <div className="row-wrap" style={{ justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
-          <div>
-            <div className="row" style={{ gap: 8 }}>
-              <span style={{ fontWeight: 700, fontSize: 15 }}>Rust 原生应用内更新（零 PowerShell）</span>
+          <div style={{ minWidth: 0, flex: '1 1 240px' }}>
+            <div className="row-wrap" style={{ gap: 8 }}>
+              <span style={{ fontWeight: 700, fontSize: 15 }}>Rust 原生应用内更新</span>
               <Pill tone="ok" sq><ShieldCheck size={12} /> SHA-256 强制复验</Pill>
             </div>
             <div style={{ fontSize: 12, color: 'var(--muted)', marginTop: 3 }}>
-              Windows 采用单 exe 原地原子重命名替换（参考 Arke），无需外部脚本且不带浏览器 Mark of the Web，失败原地回滚不闪退。
+              {platformUpdateSummary}
             </div>
           </div>
           {native && (
@@ -172,18 +219,30 @@ export const SettingsPage: React.FC = () => {
 
         {!native ? (
           <Banner tone="accent">
-            当前运行在纯静态 Web 模式，刷新页面即可获取最新网页版；如需原生桌面端请前往{' '}
+            当前运行在纯静态 Web 模式，刷新页面即可获取最新网页版；如需原生客户端请前往{' '}
             <a href={RELEASES_URL} target="_blank" rel="noreferrer">GitHub Releases</a>。
           </Banner>
         ) : (
           <div className="stack" style={{ gap: 12 }}>
             <div className="row-wrap" style={{ gap: 10, alignItems: 'flex-end' }}>
-              <div style={{ width: 160 }}>
+              <div style={{ width: 170 }}>
+                <label className="label">更新通道</label>
+                <select
+                  className="input"
+                  value={channel}
+                  onChange={(e) => saveNetPrefs(proxyMode, proxyUrl, mirrorPrefix, e.target.value as UpdateChannel)}
+                >
+                  <option value="auto">自动（跟随当前分支）</option>
+                  <option value="prerelease">包含预览版 (Alpha/Beta)</option>
+                  <option value="stable">仅正式稳定版</option>
+                </select>
+              </div>
+              <div style={{ width: 150 }}>
                 <label className="label">代理模式</label>
                 <select
                   className="input"
                   value={proxyMode}
-                  onChange={(e) => saveNetPrefs(e.target.value as 'system' | 'direct' | 'http', proxyUrl, mirrorPrefix)}
+                  onChange={(e) => saveNetPrefs(e.target.value as 'system' | 'direct' | 'http', proxyUrl, mirrorPrefix, channel)}
                 >
                   <option value="system">跟随系统代理</option>
                   <option value="direct">直连</option>
@@ -191,7 +250,7 @@ export const SettingsPage: React.FC = () => {
                 </select>
               </div>
               {proxyMode === 'http' && (
-                <div style={{ width: 220 }}>
+                <div style={{ width: 200 }}>
                   <label className="label">代理地址</label>
                   <input
                     className="input mono"
@@ -214,52 +273,98 @@ export const SettingsPage: React.FC = () => {
               <button
                 type="button"
                 className="btn btn-sm"
-                onClick={() => saveNetPrefs(proxyMode, proxyUrl, mirrorPrefix)}
+                onClick={() => saveNetPrefs(proxyMode, proxyUrl, mirrorPrefix, channel)}
               >
-                保存网络设置
+                保存设置
               </button>
             </div>
 
             {error && <Banner tone="err">{error}</Banner>}
 
             {checkInfo && (
-              <div className="card" style={{ background: 'var(--surface2)', margin: 0 }}>
+              <div className="card" style={{ background: 'var(--surface-2)', margin: 0 }}>
                 <div className="row-wrap" style={{ justifyContent: 'space-between', marginBottom: 8 }}>
-                  <div className="row" style={{ gap: 8 }}>
-                    <strong>{checkInfo.hasUpdate ? `发现新版本 v${checkInfo.latestVersion}` : `当前已是最新（v${checkInfo.currentVersion}）`}</strong>
+                  <div className="row-wrap" style={{ gap: 8 }}>
+                    <strong>
+                      {checkInfo.hasUpdate
+                        ? `发现新版本 v${checkInfo.latestVersion}`
+                        : `当前已是最新（本地 v${checkInfo.currentVersion} · 远端 v${checkInfo.latestVersion ?? checkInfo.currentVersion}）`}
+                    </strong>
+                    <Pill tone={checkInfo.channelUsed === 'prerelease' ? 'accent' : 'ok'} sq>
+                      {checkInfo.channelUsed === 'prerelease' ? '预览通道' : '稳定通道'}
+                    </Pill>
                     <Pill sq>{checkInfo.routeLabel}</Pill>
                     {checkInfo.asset && <Pill mono sq>{fmtBytes(checkInfo.asset.sizeBytes)}</Pill>}
                   </div>
                 </div>
+
+                {checkInfo.missingAssetNote && (
+                  <div style={{ marginBottom: 8 }}>
+                    <Banner tone="warn">{checkInfo.missingAssetNote}</Banner>
+                  </div>
+                )}
+
                 {checkInfo.releaseNotes && (
                   <pre className="mono" style={{ fontSize: 12, whiteSpace: 'pre-wrap', maxHeight: 160, overflow: 'auto', margin: '8px 0' }}>
                     {checkInfo.releaseNotes}
                   </pre>
                 )}
+
                 {verified ? (
                   <div className="stack" style={{ gap: 8, marginTop: 8 }}>
                     <Banner tone="ok">
                       <CheckCircle2 size={14} /> 已校验通过：{verified.fileName}（SHA-256: <span className="mono">{verified.sha256Hex.slice(0, 20)}…</span>）
                     </Banner>
                     <div className="row-wrap" style={{ gap: 8 }}>
-                      <button type="button" className="btn btn-cta" onClick={() => void handleApply()} disabled={applying}>
-                        <RotateCw size={14} className={applying ? 'spin' : ''} />
-                        {applying ? '正在原地替换并验证启动…' : '立即原地替换并重启'}
-                      </button>
-                      <button type="button" className="btn btn-sm" onClick={() => void nativeBridge.updaterOpenCacheDir()}>
-                        <FolderOpen size={14} />
-                        打开更新目录
-                      </button>
+                      {!isMobileOs ? (
+                        <>
+                          <button type="button" className="btn btn-cta" onClick={() => void handleApply()} disabled={applying}>
+                            <RotateCw size={14} className={applying ? 'spin' : ''} />
+                            {applying ? '正在替换并验证启动…' : applyBtnLabel}
+                          </button>
+                          <button type="button" className="btn btn-sm" onClick={() => void nativeBridge.updaterOpenCacheDir()}>
+                            <FolderOpen size={14} />
+                            打开更新目录
+                          </button>
+                        </>
+                      ) : (
+                        directAssetUrl && (
+                          <a href={directAssetUrl} target="_blank" rel="noreferrer" className="btn btn-cta">
+                            <ExternalLink size={14} />
+                            {isAndroid ? '在浏览器下载安装 APK' : '前往获取未签名 IPA'}
+                          </a>
+                        )
+                      )}
                     </div>
                   </div>
                 ) : (
-                  checkInfo.hasUpdate && checkInfo.asset && (
+                  checkInfo.hasUpdate && (
                     <div className="row-wrap" style={{ gap: 8, marginTop: 8 }}>
-                      <button type="button" className="btn btn-cta" onClick={() => void handleDownload()} disabled={downloading}>
-                        <Download size={14} />
-                        {downloading ? '下载并校验 SHA-256 中…' : '下载并校验 SHA-256'}
-                      </button>
+                      {isAndroid && directAssetUrl && (
+                        <a href={directAssetUrl} target="_blank" rel="noreferrer" className="btn btn-cta">
+                          <Download size={14} />
+                          在浏览器下载安装 APK
+                        </a>
+                      )}
+                      {isIos && (
+                        <a href={checkInfo.releaseUrl} target="_blank" rel="noreferrer" className="btn btn-cta">
+                          <ExternalLink size={14} />
+                          前往 Release 获取 IPA（自签安装）
+                        </a>
+                      )}
+                      {!isIos && checkInfo.asset && (
+                        <button
+                          type="button"
+                          className={`btn${isAndroid ? ' btn-sm' : ' btn-cta'}`}
+                          onClick={() => void handleDownload()}
+                          disabled={downloading}
+                        >
+                          <Download size={14} />
+                          {downloading ? '下载并校验 SHA-256 中…' : isAndroid ? '应用内预校验 SHA-256' : '下载并校验 SHA-256'}
+                        </button>
+                      )}
                       <a href={checkInfo.releaseUrl} target="_blank" rel="noreferrer" className="btn btn-sm">
+                        <ExternalLink size={13} />
                         在浏览器打开 Release
                       </a>
                     </div>

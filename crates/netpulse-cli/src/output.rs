@@ -132,23 +132,35 @@ impl Printer {
     }
 
     pub fn print_table(&self, headers: &[&str], rows: &[Vec<String>]) {
+        use std::io::Write;
+        let mut out = std::io::stdout().lock();
         if self.mode == OutputMode::Csv {
-            println!(
+            if writeln!(
+                out,
                 "{}",
                 headers
                     .iter()
                     .map(|h| csv_escape(h))
                     .collect::<Vec<_>>()
                     .join(",")
-            );
+            )
+            .is_err()
+            {
+                return;
+            }
             for row in rows {
-                println!(
+                if writeln!(
+                    out,
                     "{}",
                     row.iter()
                         .map(|c| csv_escape(&strip_ansi(c)))
                         .collect::<Vec<_>>()
                         .join(",")
-                );
+                )
+                .is_err()
+                {
+                    return;
+                }
             }
             return;
         }
@@ -168,8 +180,12 @@ impl Printer {
                 .enumerate()
                 .map(|(i, h)| pad_cell(&self.bold(h), widths[i]))
                 .collect();
-            println!(" {} ", hdr.join(" │ "));
-            println!("{}", sep.join("┼"));
+            if writeln!(out, " {} ", hdr.join(" │ ")).is_err() {
+                return;
+            }
+            if writeln!(out, "{}", sep.join("┼")).is_err() {
+                return;
+            }
         }
         for row in rows {
             let line: Vec<String> = (0..cols)
@@ -178,7 +194,9 @@ impl Printer {
                     pad_cell(cell, widths[i])
                 })
                 .collect();
-            println!(" {} ", line.join(" │ "));
+            if writeln!(out, " {} ", line.join(" │ ")).is_err() {
+                return;
+            }
         }
     }
 }

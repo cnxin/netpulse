@@ -1,13 +1,17 @@
+pub mod bench;
+pub mod capture;
 pub mod discovery;
 pub mod file_server;
 pub mod http_proxy;
 pub mod http_timing;
+pub mod icp;
 pub mod ip_matrix;
 pub mod monitor;
 pub mod ping;
 pub mod proxy_check;
 pub mod routes_ports;
 pub mod scanner;
+pub mod snmp;
 pub mod socket_debug;
 pub mod sysinfo;
 pub mod syslog;

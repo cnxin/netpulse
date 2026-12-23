@@ -363,6 +363,133 @@ enum Commands {
         #[arg(long)]
         proxy: Option<String>,
     },
+
+    /// ICP 备案查询（原生无 CORS，支持批量域名与自定义 API）
+    Icp {
+        /// 一个或多个域名
+        domains: Vec<String>,
+        /// 可选自定义 API 模板（支持 {domain} 占位符）
+        #[arg(long)]
+        api: Option<String>,
+        /// 可选自定义接口 Authorization 请求头
+        #[arg(long)]
+        auth: Option<String>,
+    },
+
+    /// SNMP v1 / v2c / v3 (USM) 网络设备巡检、MIB Walk 与 OID GET
+    Snmp {
+        /// 设备 IP 或主机名
+        host: String,
+        /// UDP 端口（默认 161）
+        #[arg(short, long, default_value_t = 161)]
+        port: u16,
+        /// SNMP 协议版本（v1 / v2c / v3）
+        #[arg(short = 'V', long, default_value = "v2c")]
+        snmp_version: String,
+        /// v1/v2c Community 团体字
+        #[arg(short, long, default_value = "public")]
+        community: String,
+        /// v3 USM 用户名
+        #[arg(short = 'u', long)]
+        user: Option<String>,
+        /// v3 安全级别（noAuthNoPriv / authNoPriv / authPriv）
+        #[arg(short = 'l', long, default_value = "authPriv")]
+        sec_level: String,
+        /// v3 认证协议（md5 / sha1 / sha256）
+        #[arg(short = 'a', long, default_value = "sha1")]
+        auth_proto: String,
+        /// v3 认证口令
+        #[arg(short = 'A', long)]
+        auth_pass: Option<String>,
+        /// v3 AES-128 加密口令
+        #[arg(short = 'X', long)]
+        priv_pass: Option<String>,
+        /// 超时（毫秒）
+        #[arg(short, long, default_value_t = 3000)]
+        timeout: u64,
+        #[command(subcommand)]
+        action: SnmpAction,
+    },
+
+    /// 专业双端流量打流与 iperf3 封装（TCP 1–16 多流 / UDP 限速抖动丢包）
+    Bench {
+        #[command(subcommand)]
+        action: BenchAction,
+    },
+
+    /// 零证书本地 HTTP/CONNECT 抓包代理（支持 HAR 1.2 导出）与活跃连接查看
+    Capture {
+        #[command(subcommand)]
+        action: Option<CaptureAction>,
+        /// 代理监听端口（默认 8888）
+        #[arg(short, long, default_value_t = 8888)]
+        port: u16,
+        /// 允许局域网其他设备接入（绑定 0.0.0.0）
+        #[arg(long)]
+        lan: bool,
+        /// 退出时自动导出 HAR 1.2 文件路径
+        #[arg(long)]
+        har_out: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum SnmpAction {
+    /// 一键体检（系统信息 + IF-MIB / 64位 ifXTable 接口流量）
+    Summary,
+    /// 遍历指定 MIB 子树
+    Walk {
+        #[arg(default_value = "1.3.6.1.2.1.1")]
+        oid: String,
+        #[arg(long, default_value_t = 200)]
+        max_rows: usize,
+    },
+    /// 直接获取一个或多个 OID
+    Get { oids: Vec<String> },
+}
+
+#[derive(Subcommand)]
+enum BenchAction {
+    /// 启动本机双端打流服务端（TCP + UDP 同端口）
+    Server {
+        #[arg(short, long, default_value_t = 5209)]
+        port: u16,
+        #[arg(long)]
+        token: Option<String>,
+    },
+    /// 作为客户端向打流服务端发起高并发吞吐压测
+    Client {
+        host: String,
+        #[arg(short, long)]
+        port: Option<u16>,
+        /// 使用 UDP 限速/丢包/抖动模式
+        #[arg(short = 'u', long)]
+        udp: bool,
+        /// 方向：upload / download / bidir
+        #[arg(short = 'd', long, default_value = "upload")]
+        direction: String,
+        /// TCP 并发流数 (1–16)
+        #[arg(short = 'P', long, default_value_t = 4)]
+        streams: usize,
+        /// 测试时长（秒）
+        #[arg(short = 't', long, default_value_t = 10)]
+        duration: u64,
+        /// UDP 目标速率（Mbps）
+        #[arg(short = 'b', long, default_value_t = 100.0)]
+        bitrate: f64,
+        /// 鉴权 Token（可选）
+        #[arg(long)]
+        token: Option<String>,
+        /// 调用本机系统 iperf3 引擎
+        #[arg(long)]
+        iperf3: bool,
+    },
+}
+
+#[derive(Subcommand)]
+enum CaptureAction {
+    /// 查看本机活跃 TCP/UDP 连接及进程
+    Conns,
 }
 
 #[derive(Subcommand)]
@@ -648,6 +775,82 @@ async fn main() {
             mirror,
             proxy,
         }) => commands::cmd_self_update(printer, check, channel, mirror, proxy).await,
+        Some(Commands::Icp { domains, api, auth }) => {
+            commands::cmd_icp(printer, domains, api, auth).await
+        }
+        Some(Commands::Snmp {
+            host,
+            port,
+            snmp_version,
+            community,
+            user,
+            sec_level,
+            auth_proto,
+            auth_pass,
+            priv_pass,
+            timeout,
+            action,
+        }) => {
+            let cfg = netpulse_core::net::snmp::SnmpTargetConfig {
+                host,
+                port: Some(port),
+                version: Some(snmp_version),
+                community: Some(community),
+                v3_username: user,
+                v3_sec_level: Some(sec_level),
+                v3_auth_proto: Some(auth_proto),
+                v3_auth_password: auth_pass,
+                v3_priv_proto: Some("aes128".to_string()),
+                v3_priv_password: priv_pass,
+                v3_context_name: None,
+                timeout_ms: Some(timeout),
+            };
+            match action {
+                SnmpAction::Summary => commands::cmd_snmp_summary(printer, cfg).await,
+                SnmpAction::Walk { oid, max_rows } => {
+                    commands::cmd_snmp_walk(printer, cfg, oid, max_rows).await
+                }
+                SnmpAction::Get { oids } => commands::cmd_snmp_get(printer, cfg, oids).await,
+            }
+        }
+        Some(Commands::Bench { action }) => match action {
+            BenchAction::Server { port, token } => {
+                commands::cmd_bench_server(printer, port, token).await
+            }
+            BenchAction::Client {
+                host,
+                port,
+                udp,
+                direction,
+                streams,
+                duration,
+                bitrate,
+                token,
+                iperf3,
+            } => {
+                let req = netpulse_core::net::bench::BenchRunRequest {
+                    host,
+                    port,
+                    protocol: Some(if udp { "udp" } else { "tcp" }.to_string()),
+                    direction: Some(direction),
+                    streams: Some(streams),
+                    duration_sec: Some(duration),
+                    udp_bitrate_mbps: Some(bitrate),
+                    udp_packet_bytes: None,
+                    token,
+                };
+                commands::cmd_bench_client(printer, req, iperf3).await
+            }
+        },
+        Some(Commands::Capture {
+            action,
+            port,
+            lan,
+            har_out,
+        }) => match action {
+            Some(CaptureAction::Conns) => commands::cmd_capture_conns(printer).await,
+            None => commands::cmd_capture_proxy(printer, port, lan, har_out).await,
+        },
     };
 
     std::process::exit(code);

@@ -10,8 +10,8 @@ use netpulse_core::clock::{
     parse_duration_secs, parse_target_datetime_ms, ClockEngine,
 };
 use netpulse_core::net::{
-    discovery, file_server, http_timing, ip_matrix, ping, proxy_check, routes_ports, scanner,
-    socket_debug, sysinfo, syslog, tls_cert, twamp, wol_pmtud,
+    bench, capture, discovery, file_server, http_timing, icp, ip_matrix, ping, proxy_check,
+    routes_ports, scanner, snmp, socket_debug, sysinfo, syslog, tls_cert, twamp, wol_pmtud,
 };
 use netpulse_core::offline;
 use netpulse_core::updater;
@@ -1852,6 +1852,325 @@ pub async fn cmd_self_update(
         }
         Err(e) => {
             eprintln!("原地替换失败：{e}");
+            EXIT_NET_ERR
+        }
+    }
+}
+
+pub async fn cmd_icp(
+    p: Printer,
+    domains: Vec<String>,
+    api_template: Option<String>,
+    auth_header: Option<String>,
+) -> i32 {
+    if domains.is_empty() {
+        eprintln!("错误：请提供至少一个域名（如 netpulse icp baidu.com）");
+        return EXIT_BAD_ARGS;
+    }
+    p.header(&format!("ICP 备案查询（共 {} 个域名）", domains.len()));
+    let mut records = Vec::new();
+    for dom in domains {
+        match icp::native_icp_lookup(icp::IcpLookupRequest {
+            query: dom.clone(),
+            api_url_template: api_template.clone(),
+            api_key: None,
+            auth_header: auth_header.clone(),
+            timeout_ms: Some(10_000),
+        })
+        .await
+        {
+            Ok(rec) => {
+                if p.mode == OutputMode::Jsonl {
+                    p.print_json(&rec);
+                }
+                records.push(rec);
+            }
+            Err(e) => {
+                eprintln!("查询 {dom} 失败：{e}");
+                return EXIT_NET_ERR;
+            }
+        }
+    }
+
+    if p.mode == OutputMode::Json {
+        p.print_json(&records);
+    } else if p.mode != OutputMode::Jsonl {
+        let rows: Vec<Vec<String>> = records
+            .iter()
+            .map(|r| {
+                vec![
+                    r.domain.clone(),
+                    if r.found { p.green("已备案") } else { p.yellow("未查到") },
+                    r.service_licence
+                        .clone()
+                        .or_else(|| r.main_licence.clone())
+                        .unwrap_or_else(|| "-".into()),
+                    r.unit_name.clone().unwrap_or_else(|| "-".into()),
+                    r.nature_name.clone().unwrap_or_else(|| "-".into()),
+                    r.error.clone().or_else(|| r.service_name.clone()).unwrap_or_else(|| "-".into()),
+                ]
+            })
+            .collect();
+        p.print_table(&["域名", "状态", "备案号", "主办单位", "性质", "说明"], &rows);
+    }
+
+    if records.iter().any(|r| r.found) {
+        EXIT_OK
+    } else {
+        EXIT_DIAG_FAIL
+    }
+}
+
+pub async fn cmd_snmp_summary(p: Printer, cfg: snmp::SnmpTargetConfig) -> i32 {
+    p.header(&format!("SNMP 设备一键体检 -> {}", cfg.host));
+    match snmp::native_snmp_summary(cfg).await {
+        Ok(res) => {
+            if p.mode == OutputMode::Json || p.mode == OutputMode::Jsonl {
+                p.print_json(&res);
+            } else {
+                p.print_kv(&[
+                    ("设备名 (sysName)", res.sys_name.clone().unwrap_or_else(|| "-".into())),
+                    ("目标地址", format!("{} ({}:{})", res.host, res.resolved_ip, res.port)),
+                    ("SNMP 版本", res.version.clone()),
+                    ("系统描述", res.sys_descr.clone().unwrap_or_else(|| "-".into())),
+                    ("运行时长", res.sys_uptime.clone().unwrap_or_else(|| "-".into())),
+                    ("位置", res.sys_location.clone().unwrap_or_else(|| "-".into())),
+                    ("采集耗时", format!("{} ms", res.elapsed_ms)),
+                ]);
+                if !res.interfaces.is_empty() {
+                    println!();
+                    let rows: Vec<Vec<String>> = res
+                        .interfaces
+                        .iter()
+                        .map(|i| {
+                            vec![
+                                i.index.to_string(),
+                                i.name.clone(),
+                                format!("{}/{}", i.admin_status, i.oper_status),
+                                format!("{}M", i.speed_mbps),
+                                i.in_octets.to_string(),
+                                i.out_octets.to_string(),
+                                format!("{}/{}", i.in_errors, i.out_errors),
+                            ]
+                        })
+                        .collect();
+                    p.print_table(&["#", "接口", "Admin/Oper", "速率", "InBytes", "OutBytes", "Err"], &rows);
+                }
+            }
+            EXIT_OK
+        }
+        Err(e) => {
+            eprintln!("错误：{e}");
+            EXIT_NET_ERR
+        }
+    }
+}
+
+pub async fn cmd_snmp_walk(p: Printer, cfg: snmp::SnmpTargetConfig, oid: String, max_rows: usize) -> i32 {
+    p.header(&format!("SNMP Walk -> {} (OID {})", cfg.host, oid));
+    match snmp::native_snmp_walk(cfg, oid, Some(max_rows)).await {
+        Ok(res) => {
+            if p.mode == OutputMode::Json || p.mode == OutputMode::Jsonl {
+                p.print_json(&res);
+            } else {
+                let rows: Vec<Vec<String>> = res
+                    .var_binds
+                    .iter()
+                    .map(|v| vec![v.oid.clone(), v.value_type.clone(), v.value.clone()])
+                    .collect();
+                p.print_table(&["OID", "类型", "值"], &rows);
+            }
+            EXIT_OK
+        }
+        Err(e) => {
+            eprintln!("错误：{e}");
+            EXIT_NET_ERR
+        }
+    }
+}
+
+pub async fn cmd_snmp_get(p: Printer, cfg: snmp::SnmpTargetConfig, oids: Vec<String>) -> i32 {
+    p.header(&format!("SNMP GET -> {} ({} OIDs)", cfg.host, oids.len()));
+    match snmp::native_snmp_get(cfg, oids).await {
+        Ok(res) => {
+            if p.mode == OutputMode::Json || p.mode == OutputMode::Jsonl {
+                p.print_json(&res);
+            } else {
+                let rows: Vec<Vec<String>> = res
+                    .var_binds
+                    .iter()
+                    .map(|v| vec![v.oid.clone(), v.value_type.clone(), v.value.clone()])
+                    .collect();
+                p.print_table(&["OID", "类型", "值"], &rows);
+            }
+            EXIT_OK
+        }
+        Err(e) => {
+            eprintln!("错误：{e}");
+            EXIT_NET_ERR
+        }
+    }
+}
+
+pub async fn cmd_bench_server(p: Printer, port: u16, token: Option<String>) -> i32 {
+    match bench::native_bench_server_start(Some(port), token).await {
+        Ok(st) => {
+            p.header(&format!(
+                "NetPulse 双端打流服务端已启动：TCP+UDP 0.0.0.0:{} (鉴权={})（按 Ctrl+C 停止）",
+                st.port,
+                if st.auth_enabled { "开启" } else { "免鉴权" }
+            ));
+            let _ = tokio::signal::ctrl_c().await;
+            if let Ok(fin) = bench::native_bench_server_stop() {
+                println!(
+                    "\n  服务端已停止：累计会话 {} · Rx {} bytes · Tx {} bytes",
+                    fin.total_sessions, fin.total_bytes_rx, fin.total_bytes_tx
+                );
+            }
+            EXIT_OK
+        }
+        Err(e) => {
+            eprintln!("错误：{e}");
+            EXIT_NET_ERR
+        }
+    }
+}
+
+pub async fn cmd_bench_client(p: Printer, req: bench::BenchRunRequest, use_iperf3: bool) -> i32 {
+    p.header(&format!(
+        "专业双端打流 -> {}:{} (engine={})",
+        req.host,
+        req.port.unwrap_or(if use_iperf3 { 5201 } else { 5209 }),
+        if use_iperf3 { "iperf3" } else { "NetPulse Rust" }
+    ));
+    let res = if use_iperf3 {
+        bench::native_bench_iperf3_run(req).await
+    } else {
+        let printer = p;
+        bench::native_bench_run_stream(req, move |ev| {
+            if let bench::BenchStreamEvent::Interval(iv) = ev {
+                if printer.mode == OutputMode::Jsonl {
+                    printer.print_json(&iv);
+                } else if !printer.is_machine() {
+                    println!(
+                        "  [{:>2}s]  上行 {:>8.2} Mbps  |  下行 {:>8.2} Mbps  |  合计 {}",
+                        iv.second,
+                        iv.upload_mbps,
+                        iv.download_mbps,
+                        printer.green(&format!("{:.2} Mbps", iv.total_mbps))
+                    );
+                }
+            }
+        })
+        .await
+    };
+
+    match res {
+        Ok(sum) => {
+            if p.mode == OutputMode::Json {
+                p.print_json(&sum);
+            } else if !p.is_machine() && !p.quiet {
+                println!();
+                p.print_kv(&[
+                    ("引擎 / 协议", format!("{} · {} ({})", sum.engine, sum.protocol.to_uppercase(), sum.direction)),
+                    ("平均吞吐", p.green(&format!("{:.2} Mbps", sum.avg_mbps))),
+                    ("峰值吞吐", format!("{:.2} Mbps", sum.peak_mbps)),
+                    ("总传输量", format!("{} bytes ({:.2} MB)", sum.total_bytes, sum.total_bytes as f64 / 1e6)),
+                ]);
+                if let Some(loss) = sum.udp_loss_pct {
+                    p.print_kv(&[
+                        ("UDP 丢包率", format!("{loss:.1}%")),
+                        ("UDP 抖动", format!("{:.2} ms", sum.udp_jitter_ms.unwrap_or(0.0))),
+                    ]);
+                }
+            }
+            EXIT_OK
+        }
+        Err(e) => {
+            eprintln!("错误：{e}");
+            EXIT_NET_ERR
+        }
+    }
+}
+
+pub async fn cmd_capture_proxy(
+    p: Printer,
+    port: u16,
+    allow_lan: bool,
+    har_out: Option<String>,
+) -> i32 {
+    match capture::native_capture_start(Some(port), Some(allow_lan)).await {
+        Ok(st) => {
+            p.header(&format!(
+                "本地 HTTP/CONNECT 抓包代理已启动：{}:{}（按 Ctrl+C 停止）",
+                st.bind_addr, st.port
+            ));
+            let mut cursor = 0u64;
+            loop {
+                tokio::select! {
+                    _ = tokio::signal::ctrl_c() => break,
+                    _ = tokio::time::sleep(Duration::from_millis(300)) => {
+                        if let Ok(polled) = capture::native_capture_poll(Some(cursor)) {
+                            for e in polled.entries {
+                                cursor = cursor.max(e.id);
+                                if p.mode == OutputMode::Jsonl || p.mode == OutputMode::Json {
+                                    p.print_json(&e);
+                                } else {
+                                    let st_str = e.status.map(|c| c.to_string()).unwrap_or_else(|| "ERR".into());
+                                    println!(
+                                        "  #{:<4} {:<7} {:<4} {:>5}ms  ↑{:<7} ↓{:<7}  {}",
+                                        e.id, e.method, st_str, e.duration_ms, e.tx_bytes, e.rx_bytes, e.url
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(ref path) = har_out {
+                if let Ok(har) = capture::native_capture_export_har() {
+                    match std::fs::write(path, har) {
+                        Ok(_) => println!("\n  已导出 HAR 1.2 至：{path}"),
+                        Err(e) => eprintln!("\n  写入 HAR 文件失败：{e}"),
+                    }
+                }
+            }
+            let _ = capture::native_capture_stop();
+            EXIT_OK
+        }
+        Err(e) => {
+            eprintln!("错误：{e}");
+            EXIT_NET_ERR
+        }
+    }
+}
+
+pub async fn cmd_capture_conns(p: Printer) -> i32 {
+    p.header("本机活跃网络连接");
+    match capture::native_active_connections().await {
+        Ok(rows) => {
+            if p.mode == OutputMode::Json || p.mode == OutputMode::Jsonl {
+                p.print_json(&rows);
+            } else {
+                let table_rows: Vec<Vec<String>> = rows
+                    .iter()
+                    .map(|c| {
+                        vec![
+                            c.proto.clone(),
+                            c.local_addr.clone(),
+                            c.remote_addr.clone(),
+                            c.state.clone(),
+                            c.pid.map(|v| v.to_string()).unwrap_or_else(|| "-".into()),
+                            if c.process.is_empty() { "-".into() } else { c.process.clone() },
+                        ]
+                    })
+                    .collect();
+                p.print_table(&["协议", "本地地址", "远端地址", "状态", "PID", "进程"], &table_rows);
+            }
+            EXIT_OK
+        }
+        Err(e) => {
+            eprintln!("错误：{e}");
             EXIT_NET_ERR
         }
     }

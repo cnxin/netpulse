@@ -1,7 +1,7 @@
 export const RELEASES_URL = 'https://github.com/cnxin/netpulse/releases/latest';
 export const REPO_URL = 'https://github.com/cnxin/netpulse';
-export const WEB_VERSION = 'v3.0.0-alpha.7';
-export const CLIENT_VERSION = 'v3.0.0-alpha.7';
+export const WEB_VERSION = 'v3.0.0-alpha.8';
+export const CLIENT_VERSION = 'v3.0.0-alpha.8';
 
 export type Tone = 'accent' | 'ok' | 'warn' | 'err' | 'violet';
 export type ModuleId = 'perf' | 'domain' | 'dev' | 'calc' | 'ops';
@@ -463,6 +463,54 @@ export const WEB_TOOLS: WebToolMeta[] = [
     modeLabel: '精准时钟',
     badgeRev: '3.0.0-alpha.7',
     keywords: ['clock', 'world', 'time', 'timezone', 'utc', 'ntp', 'sntp', 'countdown', 'stopwatch', 'cutover', '时钟', '世界时间', '倒计时', '割接', '秒表', '校时'],
+  },
+  {
+    id: 'snmp',
+    title: 'SNMP v1 / v2c / v3 巡检',
+    shortTitle: 'SNMP 巡检',
+    subtitle: '纯 Rust ASN.1 BER + SNMPv3 USM (MD5/SHA-1/SHA-256 + AES-128-CFB)，一键接口与 64 位 ifXTable 流量采集',
+    module: 'ops',
+    tone: 'ok',
+    mode: 'native',
+    modeLabel: 'Rust 原生',
+    badgeRev: '3.0.0-alpha.8',
+    keywords: ['snmp', 'snmpv3', 'usm', 'mib', 'oid', 'walk', 'ifxtable', 'switch', '交换机', '巡检', '接口流量'],
+  },
+  {
+    id: 'bench',
+    title: '专业双端打流与 iperf3',
+    shortTitle: '专业打流',
+    subtitle: '纯 Rust TCP 1–16 并发多流 / UDP 限速与抖动丢包压测，内置服务端模式并支持调用本机 iperf3',
+    module: 'perf',
+    tone: 'ok',
+    mode: 'native',
+    modeLabel: 'Rust 原生',
+    badgeRev: '3.0.0-alpha.8',
+    keywords: ['bench', 'iperf', 'iperf3', 'throughput', 'udp', 'tcp', 'jitter', '打流', '压测', '吞吐', '带宽测试'],
+  },
+  {
+    id: 'capture',
+    title: 'HTTP 本地抓包与活跃连接',
+    shortTitle: '本地抓包',
+    subtitle: '零证书零提权本地 HTTP/1.1 前向代理抓包（HTTPS 透明隧道），支持一键导出 HAR 1.2 与查看系统活跃连接',
+    module: 'dev',
+    tone: 'accent',
+    mode: 'native',
+    modeLabel: 'Rust 原生',
+    badgeRev: '3.0.0-alpha.8',
+    keywords: ['capture', 'proxy', 'http', 'har', 'charles', 'fiddler', 'netstat', '抓包', '代理', '活跃连接'],
+  },
+  {
+    id: 'assets',
+    title: '设备资产台账与配置快照',
+    shortTitle: '资产与快照',
+    subtitle: '本地无凭据设备台账、批量管理口可达巡检、多版本配置快照归档与内联配置 Diff / 安全基线体检',
+    module: 'ops',
+    tone: 'violet',
+    mode: 'hybrid',
+    modeLabel: '本地归档',
+    badgeRev: '3.0.0-alpha.8',
+    keywords: ['asset', 'inventory', 'cmdb', 'snapshot', 'backup', 'diff', 'lint', '资产', '台账', '快照', '配置备份'],
   },
 ];
 

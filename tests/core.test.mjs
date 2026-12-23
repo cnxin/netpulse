@@ -316,7 +316,7 @@ describe('neteng offline helpers (v1.1.0)', () => {
     assert.ok(html.includes('&lt;script&gt;'));
     assert.ok(!html.includes('<script>x</script>'));
     assert.equal(TOOL_MODULES.length, 5);
-    assert.equal(WEB_TOOLS.length, 36);
+    assert.equal(WEB_TOOLS.length, 40);
     for (const id of [
       'lan-scan',
       'port-scan',
@@ -333,6 +333,9 @@ describe('neteng offline helpers (v1.1.0)', () => {
       'syslog',
       'twamp',
       'file-server',
+      'snmp',
+      'bench',
+      'capture',
     ]) {
       assert.ok(WEB_TOOLS.some((t) => t.id === id && t.mode === 'native'), `missing native tool: ${id}`);
     }

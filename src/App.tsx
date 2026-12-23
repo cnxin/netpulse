@@ -44,6 +44,10 @@ const SyslogPage = lazy(() => import('./pages/tools/SyslogPage').then((m) => ({ 
 const TwampPage = lazy(() => import('./pages/tools/TwampPage').then((m) => ({ default: m.TwampPage })));
 const FileServerPage = lazy(() => import('./pages/tools/FileServerPage').then((m) => ({ default: m.FileServerPage })));
 const CutoverClockPage = lazy(() => import('./pages/tools/CutoverClockPage').then((m) => ({ default: m.CutoverClockPage })));
+const SnmpPage = lazy(() => import('./pages/tools/SnmpPage').then((m) => ({ default: m.SnmpPage })));
+const BenchPage = lazy(() => import('./pages/tools/BenchPage').then((m) => ({ default: m.BenchPage })));
+const CapturePage = lazy(() => import('./pages/tools/CapturePage').then((m) => ({ default: m.CapturePage })));
+const AssetsPage = lazy(() => import('./pages/tools/AssetsPage').then((m) => ({ default: m.AssetsPage })));
 
 const RouterView: React.FC = () => {
   const { route } = useApp();
@@ -93,6 +97,10 @@ const RouterView: React.FC = () => {
         case 'twamp': return <TwampPage />;
         case 'file-server': return <FileServerPage />;
         case 'cutover-clock': return <CutoverClockPage />;
+        case 'snmp': return <SnmpPage />;
+        case 'bench': return <BenchPage />;
+        case 'capture': return <CapturePage />;
+        case 'assets': return <AssetsPage />;
         default: return <ToolboxPage />;
       }
     };

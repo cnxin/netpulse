@@ -1,15 +1,19 @@
 use netpulse_core::clock::{self, NtpProbeResult};
 use netpulse_core::net::{
+    bench::{self, BenchRunRequest, BenchServerStatus, BenchStreamEvent, BenchSummary, Iperf3CheckResult},
+    capture::{self, ActiveConnectionRow, CapturePollResult, CaptureStatus},
     discovery::{self, DiscoveryResult},
     file_server::{self, FileServerStatus},
     http_proxy::{self, NativeHttpRequest, NativeHttpResponse},
     http_timing::{self, HttpTimingResult},
+    icp::{self, IcpLookupRequest, IcpRecord},
     ip_matrix::{self, IpMatrixEvent, IpMatrixResult},
     monitor::{self, MonitorSampleResult, MonitorTargetInput, WebhookAlertRequest, WebhookAlertResult},
     ping::{self, PingResult, TcpingResult, TraceStreamEvent, TracerouteResult},
     proxy_check::{self, ProxyTestRequest, ProxyTestResult},
     routes_ports::{self, RoutesAndPortsResult},
     scanner::{self, LanScanResult, PortScanResult},
+    snmp::{self, SnmpDeviceSummary, SnmpQueryResult, SnmpTargetConfig},
     socket_debug::{self, SocketExchangeRequest, SocketExchangeResult},
     sysinfo::{self, SystemNetInfo},
     syslog::{self, SyslogPollResult, SyslogStatus},
@@ -50,6 +54,110 @@ async fn native_ntp_probe(
     timeout_ms: Option<u64>,
 ) -> Result<NtpProbeResult, String> {
     clock::native_ntp_probe(server, timeout_ms).await
+}
+
+#[tauri::command]
+async fn native_icp_lookup(req: IcpLookupRequest) -> Result<IcpRecord, String> {
+    icp::native_icp_lookup(req).await
+}
+
+#[tauri::command]
+async fn native_snmp_get(
+    cfg: SnmpTargetConfig,
+    oids: Vec<String>,
+) -> Result<SnmpQueryResult, String> {
+    snmp::native_snmp_get(cfg, oids).await
+}
+
+#[tauri::command]
+async fn native_snmp_walk(
+    cfg: SnmpTargetConfig,
+    root_oid: String,
+    max_rows: Option<usize>,
+) -> Result<SnmpQueryResult, String> {
+    snmp::native_snmp_walk(cfg, root_oid, max_rows).await
+}
+
+#[tauri::command]
+async fn native_snmp_summary(cfg: SnmpTargetConfig) -> Result<SnmpDeviceSummary, String> {
+    snmp::native_snmp_summary(cfg).await
+}
+
+#[tauri::command]
+async fn native_bench_server_start(
+    port: Option<u16>,
+    token: Option<String>,
+) -> Result<BenchServerStatus, String> {
+    bench::native_bench_server_start(port, token).await
+}
+
+#[tauri::command]
+fn native_bench_server_stop() -> Result<BenchServerStatus, String> {
+    bench::native_bench_server_stop()
+}
+
+#[tauri::command]
+fn native_bench_server_status() -> Result<BenchServerStatus, String> {
+    bench::native_bench_server_status()
+}
+
+#[tauri::command]
+fn native_bench_cancel() {
+    bench::native_bench_cancel();
+}
+
+#[tauri::command]
+async fn native_bench_run_stream(
+    req: BenchRunRequest,
+    on_event: Channel<BenchStreamEvent>,
+) -> Result<BenchSummary, String> {
+    bench::native_bench_run_stream(req, move |ev| {
+        let _ = on_event.send(ev);
+    })
+    .await
+}
+
+#[tauri::command]
+async fn native_bench_iperf3_check() -> Iperf3CheckResult {
+    bench::native_bench_iperf3_check().await
+}
+
+#[tauri::command]
+async fn native_bench_iperf3_run(req: BenchRunRequest) -> Result<BenchSummary, String> {
+    bench::native_bench_iperf3_run(req).await
+}
+
+#[tauri::command]
+async fn native_capture_start(
+    port: Option<u16>,
+    allow_lan: Option<bool>,
+) -> Result<CaptureStatus, String> {
+    capture::native_capture_start(port, allow_lan).await
+}
+
+#[tauri::command]
+fn native_capture_stop() -> Result<CaptureStatus, String> {
+    capture::native_capture_stop()
+}
+
+#[tauri::command]
+fn native_capture_clear() -> Result<CaptureStatus, String> {
+    capture::native_capture_clear()
+}
+
+#[tauri::command]
+fn native_capture_poll(since_id: Option<u64>) -> Result<CapturePollResult, String> {
+    capture::native_capture_poll(since_id)
+}
+
+#[tauri::command]
+fn native_capture_export_har() -> Result<String, String> {
+    capture::native_capture_export_har()
+}
+
+#[tauri::command]
+async fn native_active_connections() -> Result<Vec<ActiveConnectionRow>, String> {
+    capture::native_active_connections().await
 }
 
 #[tauri::command]
@@ -394,6 +502,23 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             get_runtime_info,
             native_ntp_probe,
+            native_icp_lookup,
+            native_snmp_get,
+            native_snmp_walk,
+            native_snmp_summary,
+            native_bench_server_start,
+            native_bench_server_stop,
+            native_bench_server_status,
+            native_bench_cancel,
+            native_bench_run_stream,
+            native_bench_iperf3_check,
+            native_bench_iperf3_run,
+            native_capture_start,
+            native_capture_stop,
+            native_capture_clear,
+            native_capture_poll,
+            native_capture_export_har,
+            native_active_connections,
             native_ping,
             native_tcping,
             native_traceroute,

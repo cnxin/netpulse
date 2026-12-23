@@ -34,6 +34,7 @@ import {
   Rocket,
   Ruler,
   ScrollText,
+  Server,
   Shield,
   ShieldAlert,
   ShieldCheck,
@@ -86,6 +87,10 @@ export const ToolGlyph: React.FC<{ id: string; size?: number }> = ({ id, size = 
     case 'twamp': return <GitCompareArrows {...p} />;
     case 'file-server': return <FolderUp {...p} />;
     case 'cutover-clock': return <Clock {...p} />;
+    case 'snmp': return <Network {...p} />;
+    case 'bench': return <Gauge {...p} />;
+    case 'capture': return <FileSearch {...p} />;
+    case 'assets': return <Server {...p} />;
     default: return <Globe {...p} />;
   }
 };

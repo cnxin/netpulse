@@ -29,6 +29,199 @@ export function nativeNtpProbe(server?: string, timeoutMs = 3000): Promise<Nativ
   return invoke<NativeNtpProbeResult>('native_ntp_probe', { server, timeoutMs });
 }
 
+export interface NativeIcpLookupRequest {
+  query: string;
+  apiUrlTemplate?: string;
+  apiKey?: string;
+  authHeader?: string;
+  timeoutMs?: number;
+}
+
+export interface NativeIcpRecord {
+  query: string;
+  domain: string;
+  found: boolean;
+  unitName: string | null;
+  natureName: string | null;
+  mainLicence: string | null;
+  serviceLicence: string | null;
+  serviceName: string | null;
+  updateTime: string | null;
+  limitAccess: string | null;
+  source: string;
+  error: string | null;
+}
+
+export interface SnmpTargetConfig {
+  host: string;
+  port?: number;
+  version?: 'v1' | 'v2c' | 'v3';
+  community?: string;
+  v3Username?: string;
+  v3SecLevel?: 'noAuthNoPriv' | 'authNoPriv' | 'authPriv';
+  v3AuthProto?: 'md5' | 'sha1' | 'sha256';
+  v3AuthPassword?: string;
+  v3PrivProto?: 'aes128';
+  v3PrivPassword?: string;
+  v3ContextName?: string;
+  timeoutMs?: number;
+}
+
+export interface SnmpVarBind {
+  oid: string;
+  valueType: string;
+  value: string;
+  rawU64: number | null;
+}
+
+export interface SnmpQueryResult {
+  host: string;
+  resolvedIp: string;
+  port: number;
+  version: string;
+  elapsedMs: number;
+  varBinds: SnmpVarBind[];
+  truncated: boolean;
+  note: string | null;
+}
+
+export interface SnmpInterfaceRow {
+  index: number;
+  name: string;
+  alias: string;
+  adminStatus: string;
+  operStatus: string;
+  speedMbps: number;
+  mtu: number | null;
+  mac: string | null;
+  inOctets: number;
+  outOctets: number;
+  inErrors: number;
+  outErrors: number;
+  uses64bit: boolean;
+}
+
+export interface SnmpDeviceSummary {
+  host: string;
+  resolvedIp: string;
+  port: number;
+  version: string;
+  sysName: string | null;
+  sysDescr: string | null;
+  sysUptime: string | null;
+  sysContact: string | null;
+  sysLocation: string | null;
+  sysObjectId: string | null;
+  interfaces: SnmpInterfaceRow[];
+  elapsedMs: number;
+}
+
+export interface BenchServerStatus {
+  running: boolean;
+  port: number;
+  authEnabled: boolean;
+  totalSessions: number;
+  totalBytesRx: number;
+  totalBytesTx: number;
+}
+
+export interface BenchRunRequest {
+  host: string;
+  port?: number;
+  protocol?: 'tcp' | 'udp';
+  direction?: 'upload' | 'download' | 'bidir';
+  streams?: number;
+  durationSec?: number;
+  udpBitrateMbps?: number;
+  udpPacketBytes?: number;
+  token?: string;
+}
+
+export interface BenchIntervalSample {
+  second: number;
+  uploadMbps: number;
+  downloadMbps: number;
+  totalMbps: number;
+  bytesInterval: number;
+  udpLossPct: number | null;
+  udpJitterMs: number | null;
+}
+
+export interface BenchSummary {
+  engine: string;
+  host: string;
+  resolvedIp: string;
+  port: number;
+  protocol: string;
+  direction: string;
+  streams: number;
+  durationMs: number;
+  totalBytes: number;
+  uploadMbps: number;
+  downloadMbps: number;
+  avgMbps: number;
+  peakMbps: number;
+  udpSent: number | null;
+  udpReceived: number | null;
+  udpLost: number | null;
+  udpOutOfOrder: number | null;
+  udpLossPct: number | null;
+  udpJitterMs: number | null;
+  cancelled: boolean;
+  intervals: BenchIntervalSample[];
+}
+
+export type BenchStreamEvent =
+  | { event: 'interval'; data: BenchIntervalSample }
+  | { event: 'done'; data: BenchSummary };
+
+export interface Iperf3CheckResult {
+  available: boolean;
+  versionLine: string | null;
+}
+
+export interface CaptureEntry {
+  id: number;
+  timestampMs: number;
+  method: string;
+  scheme: string;
+  host: string;
+  url: string;
+  status: number | null;
+  statusText: string;
+  durationMs: number;
+  txBytes: number;
+  rxBytes: number;
+  reqHeaders: Record<string, string>;
+  respHeaders: Record<string, string>;
+  respPreview: string;
+  error: string | null;
+}
+
+export interface CaptureStatus {
+  running: boolean;
+  bindAddr: string;
+  port: number;
+  allowLan: boolean;
+  totalCaptured: number;
+  bufferedCount: number;
+  latestId: number;
+}
+
+export interface CapturePollResult {
+  status: CaptureStatus;
+  entries: CaptureEntry[];
+}
+
+export interface ActiveConnectionRow {
+  proto: string;
+  localAddr: string;
+  remoteAddr: string;
+  state: string;
+  pid: number | null;
+  process: string;
+}
+
 export interface NativePingResult {
   ok: boolean;
   status: 'ok' | 'timeout' | 'unreachable' | 'error';
@@ -647,4 +840,28 @@ export const nativeBridge = {
   updaterOpenCacheDir: () => invoke<string>('updater_open_cache_dir'),
   updaterCleanupCache: () => invoke<number>('updater_cleanup_cache'),
   ntpProbe: (server?: string, timeoutMs = 3000) => nativeNtpProbe(server, timeoutMs),
+  icpLookup: (req: NativeIcpLookupRequest) => invoke<NativeIcpRecord>('native_icp_lookup', { req }),
+  snmpGet: (cfg: SnmpTargetConfig, oids: string[]) => invoke<SnmpQueryResult>('native_snmp_get', { cfg, oids }),
+  snmpWalk: (cfg: SnmpTargetConfig, rootOid: string, maxRows = 200) =>
+    invoke<SnmpQueryResult>('native_snmp_walk', { cfg, rootOid, maxRows }),
+  snmpSummary: (cfg: SnmpTargetConfig) => invoke<SnmpDeviceSummary>('native_snmp_summary', { cfg }),
+  benchServerStart: (port = 5209, token?: string) =>
+    invoke<BenchServerStatus>('native_bench_server_start', { port, token }),
+  benchServerStop: () => invoke<BenchServerStatus>('native_bench_server_stop'),
+  benchServerStatus: () => invoke<BenchServerStatus>('native_bench_server_status'),
+  benchCancel: () => invoke<void>('native_bench_cancel'),
+  benchRunStream: (req: BenchRunRequest, onEvent?: (ev: BenchStreamEvent) => void) => {
+    const channel = new Channel<BenchStreamEvent>();
+    if (onEvent) channel.onmessage = onEvent;
+    return invoke<BenchSummary>('native_bench_run_stream', { req, onEvent: channel });
+  },
+  benchIperf3Check: () => invoke<Iperf3CheckResult>('native_bench_iperf3_check'),
+  benchIperf3Run: (req: BenchRunRequest) => invoke<BenchSummary>('native_bench_iperf3_run', { req }),
+  captureStart: (port = 8888, allowLan = false) =>
+    invoke<CaptureStatus>('native_capture_start', { port, allowLan }),
+  captureStop: () => invoke<CaptureStatus>('native_capture_stop'),
+  captureClear: () => invoke<CaptureStatus>('native_capture_clear'),
+  capturePoll: (sinceId?: number) => invoke<CapturePollResult>('native_capture_poll', { sinceId }),
+  captureExportHar: () => invoke<string>('native_capture_export_har'),
+  activeConnections: () => invoke<ActiveConnectionRow[]>('native_active_connections'),
 };

@@ -39,6 +39,11 @@ import {
   TerminalLineTimestamper,
 } from '../src/utils/terminalHelpers.ts';
 import {
+  analyzeMtrHealth,
+  formatMtrMarkdownReport,
+  formatMtrTsv,
+} from '../src/utils/mtrAnalysis.ts';
+import {
   colorrefToRgb,
   CRT_NETWORK_HIGHLIGHT_RULES,
   parseSecureCrtIni,
@@ -639,5 +644,73 @@ describe('terminal safety, quick buttons, highlighter & timestamper (v3.0.0-alph
     assert.equal(sugg[0].source, '历史');
     const vendorSugg = suggestTerminalCommands('show ip bgp', [], []);
     assert.ok(vendorSugg.some((s) => s.command.toLowerCase().startsWith('show ip bgp')));
+  });
+
+  it('analyzes MTR rate-limiting vs persistent loss, latency jumps, and formats reports', () => {
+    const mkHop = (hop, ip, lossPct, avgMs, extra = {}) => ({
+      hop,
+      ip,
+      alternateIps: [],
+      hostname: null,
+      geo: '中国 · 上海',
+      asn: 'AS4134',
+      isp: 'China Telecom',
+      backboneTag: null,
+      sent: 10,
+      recv: Math.round(10 * (1 - lossPct / 100)),
+      lossPct,
+      lastMs: avgMs,
+      avgMs,
+      bestMs: avgMs,
+      worstMs: avgMs,
+      p95Ms: avgMs,
+      stdevMs: 1.2,
+      recentRtts: [avgMs],
+      reached: false,
+      ...extra,
+    });
+
+    // Case 1: Intermediate hop 2 drops 40% ICMP, but hop 3 & destination have 0% loss -> benign rate limiting!
+    const rateLimited = analyzeMtrHealth([
+      mkHop(1, '192.168.1.1', 0, 1.0),
+      mkHop(2, '202.97.1.1', 40, 8.0),
+      mkHop(3, '223.5.5.5', 0, 14.0, { reached: true }),
+    ]);
+    assert.equal(rateLimited.tone, 'accent');
+    assert.equal(rateLimited.culpritHop, null);
+    assert.deepEqual(rateLimited.rateLimitedHops, [2]);
+
+    // Case 2: Persistent real loss starting at hop 2 through destination
+    const realLoss = analyzeMtrHealth([
+      mkHop(1, '192.168.1.1', 0, 1.0),
+      mkHop(2, '202.97.1.1', 20, 18.0, { backboneTag: '电信 163' }),
+      mkHop(3, '223.5.5.5', 20, 24.0, { reached: true }),
+    ]);
+    assert.equal(realLoss.tone, 'err');
+    assert.equal(realLoss.culpritHop, 2);
+
+    // Case 3: Latency jump >= +60ms at hop 3
+    const jump = analyzeMtrHealth([
+      mkHop(1, '192.168.1.1', 0, 1.0),
+      mkHop(2, '202.97.1.1', 0, 12.0),
+      mkHop(3, '1.1.1.1', 0, 165.0, { reached: true }),
+    ]);
+    assert.equal(jump.tone, 'warn');
+    assert.equal(jump.latencyJumpHop, 3);
+
+    // Case 4: Markdown & TSV report with privacy IP masking
+    const md = formatMtrMarkdownReport({
+      host: '223.5.5.5',
+      targetIp: '223.5.5.5',
+      engine: 'Win32 IcmpSendEcho',
+      round: 10,
+      hops: [mkHop(1, '202.97.1.1', 0, 10.5, { alternateIps: ['202.97.1.2'], reached: true })],
+      diagnosis: rateLimited,
+      privacy: true,
+    });
+    assert.ok(md.includes('NetPulse MTR 路由诊断报告'));
+    assert.ok(!md.includes('202.97.1.1'));
+    const tsv = formatMtrTsv([mkHop(1, '202.97.1.1', 0, 10.5)], false);
+    assert.ok(tsv.includes('202.97.1.1'));
   });
 });

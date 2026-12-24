@@ -1,24 +1,126 @@
-import React from 'react';
-import { Activity, ArrowRight, CheckCircle2, Download, Globe, RefreshCw, Shield, WifiOff } from 'lucide-react';
-import { CLIENT_VERSION, RELEASES_URL, WEB_TOOLS } from '../data/tools';
+import React, { useMemo, useState } from 'react';
+import {
+  Activity,
+  ArrowLeft,
+  ArrowRight,
+  Check,
+  CheckCircle2,
+  Download,
+  Globe,
+  Pin,
+  RefreshCw,
+  RotateCcw,
+  Search,
+  Shield,
+  WifiOff,
+  X,
+} from 'lucide-react';
+import { CLIENT_VERSION, RELEASES_URL, TOOL_MODULES, WEB_TOOLS, findTool, type WebToolMeta } from '../data/tools';
 import { useApp } from '../context/AppContext';
 import { locationText } from '../utils/network';
 import { isTauriNative } from '../services/nativeBridge';
 import { maskSensitive } from '../utils/format';
 import { Copyable, Pill, ToolGlyph } from '../components/ui';
 
-const WEB_QUICK_IDS = ['dns', 'site-check', 'codec', 'subnet', 'ip-geo', 'regex', 'api-debug', 'har'];
-const NATIVE_QUICK_IDS = ['lan-scan', 'port-scan', 'tls-cert', 'http-timing', 'sys-info', 'socket-debug', 'monitor', 'config-lint'];
+interface PinnedCardEntry {
+  id: string;
+  path: string;
+  title: string;
+  shortTitle: string;
+  subtitle: string;
+  tone: WebToolMeta['tone'];
+  mode: WebToolMeta['mode'];
+  modeLabel: string;
+  isProbe?: boolean;
+}
+
+const PROBE_ENTRY: PinnedCardEntry = {
+  id: 'probe',
+  path: '/probe',
+  title: '连通诊断 (Ping / TCPing / MTR)',
+  shortTitle: '连通诊断 / MTR',
+  subtitle: '实时 ICMP Ping、任意端口 TCPing 与 WinMTR 级持续多跳路由分析',
+  tone: 'accent',
+  mode: 'native',
+  modeLabel: '本地直连',
+  isProbe: true,
+};
+
+function resolvePinnedEntry(id: string): PinnedCardEntry | null {
+  if (id === 'probe') return PROBE_ENTRY;
+  const t = findTool(id);
+  if (!t) return null;
+  return {
+    id: t.id,
+    path: `/tools/${t.id}`,
+    title: t.title,
+    shortTitle: t.shortTitle,
+    subtitle: t.subtitle,
+    tone: t.tone,
+    mode: t.mode,
+    modeLabel: t.modeLabel,
+  };
+}
 
 export const OverviewPage: React.FC = () => {
-  const { privacy, navigate, overview, overviewLoading: loading, refreshOverview: refresh } = useApp();
+  const {
+    privacy,
+    navigate,
+    toast,
+    overview,
+    overviewLoading: loading,
+    refreshOverview: refresh,
+    pinnedToolIds,
+    isToolPinned,
+    togglePinTool,
+    setPinnedToolIds,
+    resetPinnedToolIds,
+  } = useApp();
   const native = isTauriNative();
   const { ipv4, ipv6, geo, sysInfo, updatedAt } = overview;
 
+  const [pinModalOpen, setPinModalOpen] = useState(false);
+  const [pinSearch, setPinSearch] = useState('');
+
   const dualStack = Boolean(ipv4 && ipv6);
   const online = Boolean(ipv4 || ipv6);
-  const quickIds = native ? NATIVE_QUICK_IDS : WEB_QUICK_IDS;
-  const quickTools = quickIds.map((id) => WEB_TOOLS.find((t) => t.id === id)!).filter(Boolean);
+
+  const quickTools = useMemo(
+    () => pinnedToolIds.map(resolvePinnedEntry).filter((x): x is PinnedCardEntry => Boolean(x)),
+    [pinnedToolIds],
+  );
+
+  const movePinned = (idx: number, delta: -1 | 1) => {
+    const target = idx + delta;
+    if (target < 0 || target >= pinnedToolIds.length) return;
+    const next = [...pinnedToolIds];
+    const [item] = next.splice(idx, 1);
+    next.splice(target, 0, item);
+    setPinnedToolIds(next);
+  };
+
+  const filteredModules = useMemo(() => {
+    const q = pinSearch.trim().toLowerCase();
+    return TOOL_MODULES.map((m) => ({
+      module: m,
+      tools: WEB_TOOLS.filter((t) => {
+        if (t.module !== m.id) return false;
+        if (!q) return true;
+        return (
+          t.title.toLowerCase().includes(q) ||
+          t.shortTitle.toLowerCase().includes(q) ||
+          t.subtitle.toLowerCase().includes(q) ||
+          t.keywords.some((k) => k.toLowerCase().includes(q))
+        );
+      }),
+    })).filter((g) => g.tools.length > 0);
+  }, [pinSearch]);
+
+  const showProbeInSearch = useMemo(() => {
+    const q = pinSearch.trim().toLowerCase();
+    if (!q) return true;
+    return '连通诊断 ping tcping mtr traceroute 路由追踪'.includes(q);
+  }, [pinSearch]);
 
   return (
     <div className="stack">
@@ -154,36 +256,247 @@ export const OverviewPage: React.FC = () => {
       <div className="section-header">
         <div>
           <h2 className="section-title">常用工具直达</h2>
-          <div className="section-sub">{native ? '按 Ctrl / ⌘ + K 可快速搜工具、IP、域名或端口' : '点击即可打开，支持复制 URL 单独分享某个工具'}</div>
+          <div className="section-sub">
+            {native
+              ? '支持自定义固定工具与顺序 · 按 Ctrl / ⌘ + K 可快速搜工具、IP、域名或端口'
+              : '支持自定义固定常用工具，点击即可打开'}
+          </div>
         </div>
-        <button type="button" className="btn btn-sm" onClick={() => navigate('/toolbox')}>
-          查看全部 {WEB_TOOLS.length} 个工具
-          <ArrowRight size={13} />
-        </button>
+        <div className="row-wrap" style={{ gap: 6 }}>
+          <button type="button" className="btn btn-sm" onClick={() => setPinModalOpen(true)}>
+            <Pin size={13} />
+            自定义固定 ({quickTools.length})
+          </button>
+          <button type="button" className="btn btn-sm" onClick={() => navigate('/toolbox')}>
+            查看全部 {WEB_TOOLS.length} 个工具
+            <ArrowRight size={13} />
+          </button>
+        </div>
       </div>
 
-      <div className="grid-4">
-        {quickTools.map((t) => (
-          <a
-            key={t.id}
-            href={`#/tools/${t.id}`}
-            className="tool-card"
-            onClick={(e) => {
-              e.preventDefault();
-              navigate(`/tools/${t.id}`);
+      {quickTools.length === 0 ? (
+        <div className="card">
+          <div className="empty-state">
+            尚未固定任何工具，点击右上角「自定义固定」挑选你的高频工具。
+          </div>
+        </div>
+      ) : (
+        <div className="grid-4">
+          {quickTools.map((t) => (
+            <a
+              key={t.id}
+              href={`#${t.path}`}
+              className="tool-card"
+              onClick={(e) => {
+                e.preventDefault();
+                navigate(t.path);
+              }}
+            >
+              <div className="row" style={{ justifyContent: 'space-between' }}>
+                <span className={`tool-icon ${t.tone}`}>
+                  {t.isProbe ? <Activity size={18} /> : <ToolGlyph id={t.id} size={18} />}
+                </span>
+                <Pill tone={t.mode === 'native' ? 'accent' : t.mode === 'offline' ? 'ok' : 'neutral'} sq>{t.modeLabel}</Pill>
+              </div>
+              <div className="tool-card-title">{t.title}</div>
+              <div className="tool-card-sub">{t.subtitle}</div>
+            </a>
+          ))}
+        </div>
+      )}
+
+      {pinModalOpen && (
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 90,
+            background: 'rgba(15, 23, 42, 0.55)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: 16,
+          }}
+          onClick={() => setPinModalOpen(false)}
+        >
+          <div
+            className="card"
+            style={{
+              width: 720,
+              maxWidth: '100%',
+              maxHeight: '84vh',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 12,
+              overflow: 'hidden',
             }}
+            onClick={(e) => e.stopPropagation()}
           >
-            <div className="row" style={{ justifyContent: 'space-between' }}>
-              <span className={`tool-icon ${t.tone}`}>
-                <ToolGlyph id={t.id} size={18} />
-              </span>
-              <Pill tone={t.mode === 'native' ? 'accent' : t.mode === 'offline' ? 'ok' : 'neutral'} sq>{t.modeLabel}</Pill>
+            <div className="row-wrap" style={{ justifyContent: 'space-between' }}>
+              <div>
+                <strong style={{ fontSize: 15 }}>自定义首页固定工具</strong>
+                <div style={{ fontSize: 12, color: 'var(--muted)' }}>
+                  勾选高频工具固定到首页「网络概览」，支持调整展示顺序（自动保存在本机）
+                </div>
+              </div>
+              <div className="row-wrap" style={{ gap: 6 }}>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-ghost"
+                  onClick={() => {
+                    resetPinnedToolIds();
+                    toast('已恢复默认固定工具');
+                  }}
+                >
+                  <RotateCcw size={13} />
+                  恢复默认
+                </button>
+                <button type="button" className="btn btn-sm btn-primary" onClick={() => setPinModalOpen(false)}>
+                  <Check size={13} />
+                  完成
+                </button>
+              </div>
             </div>
-            <div className="tool-card-title">{t.title}</div>
-            <div className="tool-card-sub">{t.subtitle}</div>
-          </a>
-        ))}
-      </div>
+
+            {quickTools.length > 0 && (
+              <div style={{ background: 'var(--surface-2)', border: '1px solid var(--border)', borderRadius: 10, padding: 10 }}>
+                <div className="stat-label" style={{ marginBottom: 6 }}>已固定顺序 ({quickTools.length}) · 点左右箭头调序</div>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                  {quickTools.map((item, idx) => (
+                    <span
+                      key={item.id}
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 4,
+                        padding: '3px 7px',
+                        borderRadius: 8,
+                        border: '1px solid var(--border-strong)',
+                        background: 'var(--surface)',
+                        fontSize: 12,
+                        fontWeight: 600,
+                      }}
+                    >
+                      <span>{item.shortTitle}</span>
+                      <button
+                        type="button"
+                        aria-label="左移"
+                        disabled={idx === 0}
+                        onClick={() => movePinned(idx, -1)}
+                        style={{ border: 0, background: 'transparent', padding: 1, cursor: idx === 0 ? 'default' : 'pointer', opacity: idx === 0 ? 0.3 : 0.8, color: 'var(--ink-2)' }}
+                      >
+                        <ArrowLeft size={11} />
+                      </button>
+                      <button
+                        type="button"
+                        aria-label="右移"
+                        disabled={idx === quickTools.length - 1}
+                        onClick={() => movePinned(idx, 1)}
+                        style={{ border: 0, background: 'transparent', padding: 1, cursor: idx === quickTools.length - 1 ? 'default' : 'pointer', opacity: idx === quickTools.length - 1 ? 0.3 : 0.8, color: 'var(--ink-2)' }}
+                      >
+                        <ArrowRight size={11} />
+                      </button>
+                      <button
+                        type="button"
+                        aria-label="取消固定"
+                        onClick={() => togglePinTool(item.id)}
+                        style={{ border: 0, background: 'transparent', padding: 1, cursor: 'pointer', color: 'var(--muted)' }}
+                      >
+                        <X size={11} />
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <div style={{ position: 'relative' }}>
+              <Search size={14} style={{ position: 'absolute', left: 11, top: 10, color: 'var(--muted)', pointerEvents: 'none' }} />
+              <input
+                className="input input-sm"
+                style={{ width: '100%', paddingLeft: 32 }}
+                value={pinSearch}
+                onChange={(e) => setPinSearch(e.target.value)}
+                placeholder="筛选要固定的工具名称或关键词..."
+              />
+            </div>
+
+            <div style={{ overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 12, paddingRight: 4 }}>
+              {showProbeInSearch && (
+                <div>
+                  <div className="stat-label" style={{ marginBottom: 6 }}>核心诊断</div>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(190px, 1fr))', gap: 6 }}>
+                    <button
+                      type="button"
+                      onClick={() => togglePinTool('probe')}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 8,
+                        padding: '8px 10px',
+                        borderRadius: 9,
+                        border: `1px solid ${isToolPinned('probe') ? 'var(--accent)' : 'var(--border)'}`,
+                        background: isToolPinned('probe') ? 'var(--accent-soft)' : 'var(--surface)',
+                        color: isToolPinned('probe') ? 'var(--accent)' : 'var(--ink)',
+                        fontSize: 12.5,
+                        fontWeight: 600,
+                        textAlign: 'left',
+                        cursor: 'pointer',
+                      }}
+                    >
+                      <span className="row" style={{ gap: 6, minWidth: 0 }}>
+                        <Activity size={14} />
+                        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>连通诊断 / MTR</span>
+                      </span>
+                      {isToolPinned('probe') ? <Check size={14} /> : <Pin size={12} style={{ opacity: 0.45 }} />}
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {filteredModules.map(({ module: mod, tools }) => (
+                <div key={mod.id}>
+                  <div className="stat-label" style={{ marginBottom: 6 }}>{mod.title} ({tools.length})</div>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(190px, 1fr))', gap: 6 }}>
+                    {tools.map((t) => {
+                      const pinned = isToolPinned(t.id);
+                      return (
+                        <button
+                          key={t.id}
+                          type="button"
+                          onClick={() => togglePinTool(t.id)}
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            justifyContent: 'space-between',
+                            gap: 8,
+                            padding: '8px 10px',
+                            borderRadius: 9,
+                            border: `1px solid ${pinned ? 'var(--accent)' : 'var(--border)'}`,
+                            background: pinned ? 'var(--accent-soft)' : 'var(--surface)',
+                            color: pinned ? 'var(--accent)' : 'var(--ink)',
+                            fontSize: 12.5,
+                            fontWeight: pinned ? 600 : 500,
+                            textAlign: 'left',
+                            cursor: 'pointer',
+                          }}
+                        >
+                          <span className="row" style={{ gap: 6, minWidth: 0 }}>
+                            <ToolGlyph id={t.id} size={14} />
+                            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{t.shortTitle}</span>
+                          </span>
+                          {pinned ? <Check size={14} /> : <Pin size={12} style={{ opacity: 0.45 }} />}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
 
       {!native && (
         <div className="card" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 14, flexWrap: 'wrap' }}>

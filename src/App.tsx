@@ -1,5 +1,5 @@
 import React, { Suspense, lazy } from 'react';
-import { AppProvider, useApp } from './context/AppContext';
+import { AppProvider, tabKeyForPath, useApp } from './context/AppContext';
 import { ClockProvider } from './context/ClockContext';
 import { Layout } from './components/Layout';
 import { OverviewPage } from './pages/OverviewPage';
@@ -51,70 +51,91 @@ const AssetsPage = lazy(() => import('./pages/tools/AssetsPage').then((m) => ({ 
 const WifiInfoPage = lazy(() => import('./pages/tools/WifiInfoPage').then((m) => ({ default: m.WifiInfoPage })));
 const TerminalPage = lazy(() => import('./pages/tools/TerminalPage').then((m) => ({ default: m.TerminalPage })));
 
-const RouterView: React.FC = () => {
-  const { route } = useApp();
-  const p = route.path;
-
+function renderPathPage(p: string): React.ReactNode {
   if (p === '/probe') return <ProbePage />;
   if (p === '/toolbox') return <ToolboxPage />;
   if (p === '/settings') return <SettingsPage />;
   if (p === '/desktop') return <DesktopPage />;
   if (p.startsWith('/tools/')) {
     const id = p.split('/')[2];
-    const renderTool = () => {
-      switch (id) {
-        case 'dns': return <DnsPage />;
-        case 'site-check': return <SiteCheckPage />;
-        case 'speedtest': return <SpeedtestPage />;
-        case 'ip-geo': return <IpGeoPage />;
-        case 'whois': return <WhoisPage />;
-        case 'icp': return <IcpPage />;
-        case 'api-debug': return <ApiDebugPage />;
-        case 'har': return <HarPage />;
-        case 'regex': return <RegexPage />;
-        case 'ws-debug': return <WsDebugPage />;
-        case 'reference': return <ReferencePage />;
-        case 'codec': return <CodecPage />;
-        case 'subnet': return <SubnetPage />;
-        case 'converter': return <ConverterPage />;
-        case 'bandwidth': return <BandwidthPage />;
-        case 'config-diff': return <ConfigDiffPage />;
-        case 'config-lint': return <ConfigLintPage />;
-        case 'vendor-cli': return <VendorCliPage />;
-        case 'ops-calc': return <OpsCalcPage />;
-        case 'optical': return <OpticalPage />;
-        case 'lan-scan': return <LanScanPage />;
-        case 'port-scan': return <PortScanPage />;
-        case 'sys-info': return <SysInfoPage />;
-        case 'tls-cert': return <TlsCertPage />;
-        case 'http-timing': return <HttpTimingPage />;
-        case 'proxy-test': return <ProxyTestPage />;
-        case 'monitor': return <MonitorPage />;
-        case 'socket-debug': return <SocketDebugPage />;
-        case 'pmtud': return <PmtudPage />;
-        case 'wol': return <WolPage />;
-        case 'service-discovery': return <DiscoveryPage />;
-        case 'ip-matrix': return <IpMatrixPage />;
-        case 'syslog': return <SyslogPage />;
-        case 'twamp': return <TwampPage />;
-        case 'file-server': return <FileServerPage />;
-        case 'cutover-clock': return <CutoverClockPage />;
-        case 'snmp': return <SnmpPage />;
-        case 'bench': return <BenchPage />;
-        case 'capture': return <CapturePage />;
-        case 'assets': return <AssetsPage />;
-        case 'wifi-info': return <WifiInfoPage />;
-        case 'terminal': return <TerminalPage />;
-        default: return <ToolboxPage />;
-      }
-    };
-    return (
-      <Suspense fallback={<div className="card"><div className="empty-state">加载工具模块中...</div></div>}>
-        {renderTool()}
-      </Suspense>
-    );
+    switch (id) {
+      case 'dns': return <DnsPage />;
+      case 'site-check': return <SiteCheckPage />;
+      case 'speedtest': return <SpeedtestPage />;
+      case 'ip-geo': return <IpGeoPage />;
+      case 'whois': return <WhoisPage />;
+      case 'icp': return <IcpPage />;
+      case 'api-debug': return <ApiDebugPage />;
+      case 'har': return <HarPage />;
+      case 'regex': return <RegexPage />;
+      case 'ws-debug': return <WsDebugPage />;
+      case 'reference': return <ReferencePage />;
+      case 'codec': return <CodecPage />;
+      case 'subnet': return <SubnetPage />;
+      case 'converter': return <ConverterPage />;
+      case 'bandwidth': return <BandwidthPage />;
+      case 'config-diff': return <ConfigDiffPage />;
+      case 'config-lint': return <ConfigLintPage />;
+      case 'vendor-cli': return <VendorCliPage />;
+      case 'ops-calc': return <OpsCalcPage />;
+      case 'optical': return <OpticalPage />;
+      case 'lan-scan': return <LanScanPage />;
+      case 'port-scan': return <PortScanPage />;
+      case 'sys-info': return <SysInfoPage />;
+      case 'tls-cert': return <TlsCertPage />;
+      case 'http-timing': return <HttpTimingPage />;
+      case 'proxy-test': return <ProxyTestPage />;
+      case 'monitor': return <MonitorPage />;
+      case 'socket-debug': return <SocketDebugPage />;
+      case 'pmtud': return <PmtudPage />;
+      case 'wol': return <WolPage />;
+      case 'service-discovery': return <DiscoveryPage />;
+      case 'ip-matrix': return <IpMatrixPage />;
+      case 'syslog': return <SyslogPage />;
+      case 'twamp': return <TwampPage />;
+      case 'file-server': return <FileServerPage />;
+      case 'cutover-clock': return <CutoverClockPage />;
+      case 'snmp': return <SnmpPage />;
+      case 'bench': return <BenchPage />;
+      case 'capture': return <CapturePage />;
+      case 'assets': return <AssetsPage />;
+      case 'wifi-info': return <WifiInfoPage />;
+      case 'terminal': return <TerminalPage />;
+      default: return <ToolboxPage />;
+    }
   }
   return <OverviewPage />;
+}
+
+const RouterView: React.FC = () => {
+  const { route, openTabs } = useApp();
+  const activeKey = tabKeyForPath(route.path);
+
+  // Render every open workbench tab in Keep-Alive mode so switching tools preserves
+  // live Terminal sessions, MTR rounds, Bench runs, scans, and unsaved form drafts.
+  const tabsToRender = openTabs.some((t) => t.key === activeKey)
+    ? openTabs
+    : [...openTabs, { key: activeKey, path: activeKey, title: activeKey }];
+
+  return (
+    <>
+      {tabsToRender.map((tab) => {
+        const isActive = tab.key === activeKey;
+        return (
+          <div
+            key={tab.key}
+            className={`workbench-pane${isActive ? ' active' : ''}`}
+            style={{ display: isActive ? 'block' : 'none' }}
+            aria-hidden={!isActive}
+          >
+            <Suspense fallback={<div className="card"><div className="empty-state">加载工具模块中...</div></div>}>
+              {renderPathPage(tab.path)}
+            </Suspense>
+          </div>
+        );
+      })}
+    </>
+  );
 };
 
 export const App: React.FC = () => (

@@ -1,6 +1,9 @@
 use netpulse_core::clock::{self, NtpProbeResult};
 use netpulse_core::net::{
-    bench::{self, BenchRunRequest, BenchServerStatus, BenchStreamEvent, BenchSummary, Iperf3CheckResult},
+    bench::{
+        self, BenchRunRequest, BenchServerStatus, BenchStreamEvent, BenchSummary,
+        Iperf3CheckResult, Iperf3ServerStatus, NdrRunRequest, NdrStreamEvent, NdrSummary,
+    },
     capture::{self, ActiveConnectionRow, CapturePollResult, CaptureStatus},
     discovery::{self, DiscoveryResult},
     file_server::{self, FileServerStatus},
@@ -9,6 +12,7 @@ use netpulse_core::net::{
     icp::{self, IcpLookupRequest, IcpRecord},
     ip_matrix::{self, IpMatrixEvent, IpMatrixResult},
     monitor::{self, MonitorSampleResult, MonitorTargetInput, WebhookAlertRequest, WebhookAlertResult},
+    mtr::{self, MtrFinalResult, MtrRunRequest, MtrStreamEvent},
     ping::{self, PingResult, TcpingResult, TraceStreamEvent, TracerouteResult},
     proxy_check::{self, ProxyTestRequest, ProxyTestResult},
     routes_ports::{self, RoutesAndPortsResult},
@@ -125,13 +129,71 @@ async fn native_bench_run_stream(
 }
 
 #[tauri::command]
-async fn native_bench_iperf3_check() -> Iperf3CheckResult {
-    bench::native_bench_iperf3_check().await
+async fn native_bench_iperf3_check(custom_path: Option<String>) -> Iperf3CheckResult {
+    bench::native_bench_iperf3_check(custom_path).await
+}
+
+#[tauri::command]
+fn native_bench_iperf3_open_dir() -> Result<String, String> {
+    bench::native_bench_iperf3_open_dir()
+}
+
+#[tauri::command]
+async fn native_bench_iperf3_install(
+    proxy_mode: Option<String>,
+    proxy_url: Option<String>,
+    mirror_prefix: Option<String>,
+    on_event: Channel<DownloadProgressEvent>,
+) -> Result<Iperf3CheckResult, String> {
+    bench::native_bench_iperf3_install(proxy_mode, proxy_url, mirror_prefix, move |ev| {
+        let _ = on_event.send(ev);
+    })
+    .await
 }
 
 #[tauri::command]
 async fn native_bench_iperf3_run(req: BenchRunRequest) -> Result<BenchSummary, String> {
     bench::native_bench_iperf3_run(req).await
+}
+
+#[tauri::command]
+async fn native_bench_iperf3_run_stream(
+    req: BenchRunRequest,
+    on_event: Channel<BenchStreamEvent>,
+) -> Result<BenchSummary, String> {
+    bench::native_bench_iperf3_run_stream(req, move |ev| {
+        let _ = on_event.send(ev);
+    })
+    .await
+}
+
+#[tauri::command]
+fn native_bench_iperf3_server_start(
+    port: Option<u16>,
+    custom_path: Option<String>,
+) -> Result<Iperf3ServerStatus, String> {
+    bench::native_bench_iperf3_server_start(port, custom_path)
+}
+
+#[tauri::command]
+fn native_bench_iperf3_server_stop() -> Result<Iperf3ServerStatus, String> {
+    bench::native_bench_iperf3_server_stop()
+}
+
+#[tauri::command]
+fn native_bench_iperf3_server_status() -> Result<Iperf3ServerStatus, String> {
+    bench::native_bench_iperf3_server_status()
+}
+
+#[tauri::command]
+async fn native_bench_ndr_stream(
+    req: NdrRunRequest,
+    on_event: Channel<NdrStreamEvent>,
+) -> Result<NdrSummary, String> {
+    bench::native_bench_ndr_stream(req, move |ev| {
+        let _ = on_event.send(ev);
+    })
+    .await
 }
 
 #[tauri::command]
@@ -360,6 +422,22 @@ async fn native_traceroute_stream(
 #[tauri::command]
 fn native_traceroute_cancel() {
     ping::native_traceroute_cancel();
+}
+
+#[tauri::command]
+async fn native_mtr_stream(
+    req: MtrRunRequest,
+    on_event: Channel<MtrStreamEvent>,
+) -> Result<MtrFinalResult, String> {
+    mtr::native_mtr_stream(req, move |ev| {
+        let _ = on_event.send(ev);
+    })
+    .await
+}
+
+#[tauri::command]
+fn native_mtr_cancel() {
+    mtr::native_mtr_cancel();
 }
 
 #[tauri::command]
@@ -677,7 +755,14 @@ pub fn run() {
             native_bench_cancel,
             native_bench_run_stream,
             native_bench_iperf3_check,
+            native_bench_iperf3_open_dir,
+            native_bench_iperf3_install,
             native_bench_iperf3_run,
+            native_bench_iperf3_run_stream,
+            native_bench_iperf3_server_start,
+            native_bench_iperf3_server_stop,
+            native_bench_iperf3_server_status,
+            native_bench_ndr_stream,
             native_capture_start,
             native_capture_stop,
             native_capture_clear,
@@ -712,6 +797,8 @@ pub fn run() {
             native_traceroute,
             native_traceroute_stream,
             native_traceroute_cancel,
+            native_mtr_stream,
+            native_mtr_cancel,
             native_port_scan,
             native_lan_scan,
             native_system_info,

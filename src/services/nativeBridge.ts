@@ -135,6 +135,10 @@ export interface BenchRunRequest {
   udpBitrateMbps?: number;
   udpPacketBytes?: number;
   token?: string;
+  dscp?: number;
+  windowKb?: number;
+  mss?: number;
+  customIperf3Path?: string;
 }
 
 export interface BenchIntervalSample {
@@ -178,7 +182,53 @@ export type BenchStreamEvent =
 export interface Iperf3CheckResult {
   available: boolean;
   versionLine: string | null;
+  binaryPath: string | null;
+  source: 'custom' | 'managed' | 'system' | 'missing';
+  toolsDir: string;
+  canAutoInstall: boolean;
 }
+
+export interface Iperf3ServerStatus {
+  running: boolean;
+  port: number;
+  pid: number | null;
+  binaryPath: string | null;
+}
+
+export interface NdrRunRequest {
+  host: string;
+  port?: number;
+  minMbps?: number;
+  maxMbps?: number;
+  steps?: number;
+  stepDurationSec?: number;
+  maxLossPct?: number;
+  udpPacketBytes?: number;
+  token?: string;
+}
+
+export interface NdrStepResult {
+  step: number;
+  targetMbps: number;
+  achievedMbps: number;
+  lossPct: number;
+  jitterMs: number | null;
+  passed: boolean;
+}
+
+export interface NdrSummary {
+  host: string;
+  resolvedIp: string;
+  port: number;
+  maxLossPctThreshold: number;
+  ndrMbps: number;
+  cancelled: boolean;
+  steps: NdrStepResult[];
+}
+
+export type NdrStreamEvent =
+  | { event: 'step'; data: NdrStepResult }
+  | { event: 'done'; data: NdrSummary };
 
 export interface CaptureEntry {
   id: number;
@@ -380,6 +430,87 @@ export type TraceStreamEvent =
   | { event: 'probing'; data: { hop: number } }
   | { event: 'hop'; data: NativeTraceHop }
   | { event: 'done'; data: { host: string; elapsedMs: number; cancelled: boolean; reached: boolean; rawNote: string | null } };
+
+export interface MtrRunRequest {
+  host: string;
+  maxHops?: number;
+  intervalMs?: number;
+  timeoutMs?: number;
+  payloadBytes?: number;
+  rounds?: number;
+  preferIpv6?: boolean;
+  lookupGeo?: boolean;
+  lookupRdns?: boolean;
+}
+
+export interface MtrHopSnapshot {
+  hop: number;
+  ip: string | null;
+  alternateIps: string[];
+  hostname: string | null;
+  geo: string | null;
+  asn: string | null;
+  isp: string | null;
+  backboneTag: string | null;
+  sent: number;
+  recv: number;
+  lossPct: number;
+  lastMs: number | null;
+  avgMs: number | null;
+  bestMs: number | null;
+  worstMs: number | null;
+  p95Ms: number | null;
+  stdevMs: number | null;
+  recentRtts: Array<number | null>;
+  reached: boolean;
+}
+
+export type MtrStreamEvent =
+  | {
+      event: 'started';
+      data: {
+        host: string;
+        targetIp: string;
+        isIpv6: boolean;
+        engine: string;
+        maxHops: number;
+        continuous: boolean;
+      };
+    }
+  | {
+      event: 'round';
+      data: {
+        round: number;
+        totalRounds: number | null;
+        reached: boolean;
+        discoveredHops: number;
+        elapsedMs: number;
+        hops: MtrHopSnapshot[];
+      };
+    }
+  | {
+      event: 'done';
+      data: {
+        host: string;
+        targetIp: string;
+        rounds: number;
+        reached: boolean;
+        cancelled: boolean;
+        elapsedMs: number;
+        hops: MtrHopSnapshot[];
+      };
+    };
+
+export interface MtrFinalResult {
+  host: string;
+  targetIp: string;
+  engine: string;
+  rounds: number;
+  reached: boolean;
+  cancelled: boolean;
+  elapsedMs: number;
+  hops: MtrHopSnapshot[];
+}
 
 export interface OpenPortEntry {
   port: number;
@@ -862,6 +993,12 @@ export const nativeBridge = {
     });
   },
   tracerouteCancel: () => invoke<void>('native_traceroute_cancel'),
+  mtrStream: (req: MtrRunRequest, onEvent?: (ev: MtrStreamEvent) => void) => {
+    const channel = new Channel<MtrStreamEvent>();
+    if (onEvent) channel.onmessage = onEvent;
+    return invoke<MtrFinalResult>('native_mtr_stream', { req, onEvent: channel });
+  },
+  mtrCancel: () => invoke<void>('native_mtr_cancel'),
   portScan: (host: string, ports: number[], timeoutMs = 800, concurrency = 96) =>
     invoke<NativePortScanResult>('native_port_scan', { host, ports, timeoutMs, concurrency }),
   lanScan: (cidr: string, timeoutMs = 350, concurrency = 96) =>
@@ -987,8 +1124,32 @@ export const nativeBridge = {
     if (onEvent) channel.onmessage = onEvent;
     return invoke<BenchSummary>('native_bench_run_stream', { req, onEvent: channel });
   },
-  benchIperf3Check: () => invoke<Iperf3CheckResult>('native_bench_iperf3_check'),
+  benchIperf3Check: (customPath?: string) =>
+    invoke<Iperf3CheckResult>('native_bench_iperf3_check', { customPath }),
+  benchIperf3OpenDir: () => invoke<string>('native_bench_iperf3_open_dir'),
+  benchIperf3Install: (
+    params: { proxyMode?: string; proxyUrl?: string; mirrorPrefix?: string },
+    onProgress?: (ev: DownloadProgressEvent) => void,
+  ) => {
+    const channel = new Channel<DownloadProgressEvent>();
+    if (onProgress) channel.onmessage = onProgress;
+    return invoke<Iperf3CheckResult>('native_bench_iperf3_install', { ...params, onEvent: channel });
+  },
   benchIperf3Run: (req: BenchRunRequest) => invoke<BenchSummary>('native_bench_iperf3_run', { req }),
+  benchIperf3RunStream: (req: BenchRunRequest, onEvent?: (ev: BenchStreamEvent) => void) => {
+    const channel = new Channel<BenchStreamEvent>();
+    if (onEvent) channel.onmessage = onEvent;
+    return invoke<BenchSummary>('native_bench_iperf3_run_stream', { req, onEvent: channel });
+  },
+  benchIperf3ServerStart: (port = 5201, customPath?: string) =>
+    invoke<Iperf3ServerStatus>('native_bench_iperf3_server_start', { port, customPath }),
+  benchIperf3ServerStop: () => invoke<Iperf3ServerStatus>('native_bench_iperf3_server_stop'),
+  benchIperf3ServerStatus: () => invoke<Iperf3ServerStatus>('native_bench_iperf3_server_status'),
+  benchNdrStream: (req: NdrRunRequest, onEvent?: (ev: NdrStreamEvent) => void) => {
+    const channel = new Channel<NdrStreamEvent>();
+    if (onEvent) channel.onmessage = onEvent;
+    return invoke<NdrSummary>('native_bench_ndr_stream', { req, onEvent: channel });
+  },
   captureStart: (port = 8888, allowLan = false) =>
     invoke<CaptureStatus>('native_capture_start', { port, allowLan }),
   captureStop: () => invoke<CaptureStatus>('native_capture_stop'),

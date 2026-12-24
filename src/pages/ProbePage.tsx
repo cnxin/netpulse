@@ -15,9 +15,14 @@ import { useApp } from '../context/AppContext';
 import {
   isTauriNative,
   nativeBridge,
-  type NativeTraceHop,
-  type TraceStreamEvent,
+  type MtrHopSnapshot,
+  type MtrStreamEvent,
 } from '../services/nativeBridge';
+import {
+  analyzeMtrHealth,
+  formatMtrMarkdownReport,
+  formatMtrTsv,
+} from '../utils/mtrAnalysis';
 import {
   checkAgentHealth,
   DEFAULT_AGENT_URL,
@@ -39,6 +44,7 @@ import {
   formatMs,
   isLocalhostName,
   isValidHost,
+  maskSensitive,
   parseHostPort,
 } from '../utils/format';
 import { Banner, CopyButton, LatencyChart, PageHeader, Pill, StatBox } from '../components/ui';
@@ -59,19 +65,45 @@ interface SampleRow {
   note: string;
 }
 
-interface TraceMeta {
+interface MtrMeta {
   host: string;
   targetIp: string | null;
+  engine: string | null;
+  isIpv6: boolean;
+  continuous: boolean;
+  round: number;
+  totalRounds: number | null;
   elapsedMs: number | null;
   reached: boolean;
   cancelled: boolean;
-  rawNote: string | null;
 }
 
 const PRESET_PORTS = [443, 80, 8443, 8080, 22, 3306, 6379];
 
+const HopSparkline: React.FC<{ values: Array<number | null>; maxMs: number }> = ({ values, maxMs }) => {
+  if (values.length === 0) return <span style={{ color: 'var(--muted)' }}>—</span>;
+  const w = 78;
+  const h = 20;
+  const step = w / Math.max(values.length, 1);
+  const ceil = Math.max(20, maxMs);
+  return (
+    <svg width={w} height={h} viewBox={`0 0 ${w} ${h}`} style={{ display: 'block', overflow: 'visible' }} aria-hidden="true">
+      {values.map((v, i) => {
+        const x = i * step + 0.6;
+        const bw = Math.max(1.8, step - 1.2);
+        if (v == null) {
+          return <rect key={i} x={x} y={h - 4} width={bw} height={4} rx={1} fill="var(--err)" opacity={0.85} />;
+        }
+        const bh = Math.max(3, Math.min(h, (v / ceil) * h));
+        const color = v >= 150 ? 'var(--warn)' : 'var(--accent)';
+        return <rect key={i} x={x} y={h - bh} width={bw} height={bh} rx={1} fill={color} opacity={0.88} />;
+      })}
+    </svg>
+  );
+};
+
 export const ProbePage: React.FC = () => {
-  const { route } = useApp();
+  const { route, privacy, setTabActivity } = useApp();
   const isNative = isTauriNative();
   const [execMode, setExecMode] = useState<ExecMode>(() => (isNative ? 'native' : 'browser'));
   const [engineMenuOpen, setEngineMenuOpen] = useState(false);
@@ -81,18 +113,23 @@ export const ProbePage: React.FC = () => {
   const [browserProto, setBrowserProto] = useState<BrowserProto>('https');
   const [count, setCount] = useState<number>(6); // 0 = continuous
   const [intervalMs, setIntervalMs] = useState<number>(1000);
-  const [timeoutMs, setTimeoutMs] = useState<number>(2500);
+  const [timeoutMs, setTimeoutMs] = useState<number>(1500);
   const [traceMaxHops, setTraceMaxHops] = useState<number>(20);
+  const [mtrContinuous, setMtrContinuous] = useState<boolean>(true);
+  const [mtrPayloadBytes, setMtrPayloadBytes] = useState<number>(56);
+  const [mtrLookupGeo, setMtrLookupGeo] = useState<boolean>(true);
+  const [mtrLookupRdns, setMtrLookupRdns] = useState<boolean>(false);
+  const [mtrPreferIpv6, setMtrPreferIpv6] = useState<boolean>(false);
+  const [selectedHopNum, setSelectedHopNum] = useState<number | null>(null);
   const [bustCache, setBustCache] = useState<boolean>(true);
   const [showParams, setShowParams] = useState(false);
   const [running, setRunning] = useState(false);
 
   const [samples, setSamples] = useState<SampleRow[]>([]);
 
-  // Live streaming traceroute state
-  const [traceHops, setTraceHops] = useState<NativeTraceHop[]>([]);
-  const [traceProbingHop, setTraceProbingHop] = useState<number | null>(null);
-  const [traceMeta, setTraceMeta] = useState<TraceMeta | null>(null);
+  // Live concurrent MTR / Fast Trace state
+  const [mtrHops, setMtrHops] = useState<MtrHopSnapshot[]>([]);
+  const [mtrMeta, setMtrMeta] = useState<MtrMeta | null>(null);
   const [traceError, setTraceError] = useState<string | null>(null);
 
   const [agentCfg, setAgentCfg] = useState<AgentConfig>(() => loadAgentConfig());
@@ -126,10 +163,27 @@ export const ProbePage: React.FC = () => {
       stopRef.current = true;
       if (timerRef.current) window.clearTimeout(timerRef.current);
       if (isNative) {
+        void nativeBridge.mtrCancel().catch(() => {});
         void nativeBridge.tracerouteCancel().catch(() => {});
       }
+      setTabActivity('/probe', null);
     };
-  }, [isNative]);
+  }, [isNative, setTabActivity]);
+
+  // Publish live activity to Workbench Tab Bar while Ping / TCPing / MTR runs in background
+  useEffect(() => {
+    if (!running) {
+      setTabActivity('/probe', null);
+      return;
+    }
+    const label =
+      kind === 'traceroute'
+        ? `MTR #${mtrMeta?.round ?? 1}`
+        : kind === 'tcping'
+          ? 'TCPing'
+          : 'Ping';
+    setTabActivity('/probe', { active: true, label, tone: 'accent' });
+  }, [running, kind, mtrMeta?.round, setTabActivity]);
 
   const parsed = useMemo(() => parseHostPort(target), [target]);
   const effectivePort = useMemo(() => {
@@ -182,8 +236,7 @@ export const ProbePage: React.FC = () => {
       timerRef.current = null;
     }
     if (execMode === 'native' && kind === 'traceroute') {
-      void nativeBridge.tracerouteCancel().catch(() => {});
-      setTraceProbingHop(null);
+      void nativeBridge.mtrCancel().catch(() => {});
     }
     setRunning(false);
   };
@@ -238,77 +291,101 @@ export const ProbePage: React.FC = () => {
     setRunning(true);
     setTraceError(null);
 
-    // True Hop-by-Hop Streaming Traceroute via Tauri v2 Channel
+    // True Concurrent Real-Time MTR / Fast Traceroute via Tauri v2 Channel
     if (execMode === 'native' && kind === 'traceroute') {
-      setTraceHops([]);
-      setTraceProbingHop(1);
-      setTraceMeta({
+      setMtrHops([]);
+      setSelectedHopNum(null);
+      setMtrMeta({
         host: parsed.host,
         targetIp: null,
+        engine: null,
+        isIpv6: mtrPreferIpv6,
+        continuous: mtrContinuous,
+        round: 0,
+        totalRounds: mtrContinuous ? null : 3,
         elapsedMs: null,
         reached: false,
         cancelled: false,
-        rawNote: null,
       });
 
-      const handleEvent = (ev: TraceStreamEvent) => {
+      const handleMtrEvent = (ev: MtrStreamEvent) => {
         if (ev.event === 'started') {
-          setTraceMeta((prev) => ({
+          setMtrMeta((prev) => ({
             host: ev.data.host,
             targetIp: ev.data.targetIp,
+            engine: ev.data.engine,
+            isIpv6: ev.data.isIpv6,
+            continuous: ev.data.continuous,
+            round: prev?.round ?? 0,
+            totalRounds: ev.data.continuous ? null : 3,
             elapsedMs: prev?.elapsedMs ?? null,
             reached: false,
             cancelled: false,
-            rawNote: null,
           }));
-        } else if (ev.event === 'probing') {
-          setTraceProbingHop(ev.data.hop);
-        } else if (ev.event === 'hop') {
-          setTraceHops((prev) => {
-            const idx = prev.findIndex((h) => h.hop === ev.data.hop);
-            if (idx >= 0) {
-              const next = [...prev];
-              next[idx] = ev.data;
-              return next;
-            }
-            return [...prev, ev.data].sort((a, b) => a.hop - b.hop);
-          });
-        } else if (ev.event === 'done') {
-          setTraceProbingHop(null);
-          setTraceMeta((prev) => ({
-            host: ev.data.host,
+        } else if (ev.event === 'round') {
+          setMtrHops(ev.data.hops);
+          setMtrMeta((prev) => ({
+            host: prev?.host ?? parsed.host,
             targetIp: prev?.targetIp ?? null,
+            engine: prev?.engine ?? null,
+            isIpv6: prev?.isIpv6 ?? mtrPreferIpv6,
+            continuous: prev?.continuous ?? mtrContinuous,
+            round: ev.data.round,
+            totalRounds: ev.data.totalRounds,
+            elapsedMs: ev.data.elapsedMs,
+            reached: ev.data.reached,
+            cancelled: false,
+          }));
+        } else if (ev.event === 'done') {
+          setMtrHops(ev.data.hops);
+          setMtrMeta((prev) => ({
+            host: ev.data.host,
+            targetIp: ev.data.targetIp,
+            engine: prev?.engine ?? null,
+            isIpv6: prev?.isIpv6 ?? mtrPreferIpv6,
+            continuous: prev?.continuous ?? mtrContinuous,
+            round: ev.data.rounds,
+            totalRounds: prev?.totalRounds ?? null,
             elapsedMs: ev.data.elapsedMs,
             reached: ev.data.reached,
             cancelled: ev.data.cancelled,
-            rawNote: ev.data.rawNote,
           }));
         }
       };
 
       try {
-        const finalRes = await nativeBridge.tracerouteStream(
-          parsed.host,
-          traceMaxHops,
-          Math.min(timeoutMs, 3000),
-          handleEvent,
+        const finalRes = await nativeBridge.mtrStream(
+          {
+            host: parsed.host,
+            maxHops: traceMaxHops,
+            intervalMs,
+            timeoutMs: Math.min(timeoutMs, 3500),
+            payloadBytes: mtrPayloadBytes,
+            rounds: mtrContinuous ? 0 : 3,
+            preferIpv6: mtrPreferIpv6,
+            lookupGeo: mtrLookupGeo,
+            lookupRdns: mtrLookupRdns,
+          },
+          handleMtrEvent,
         );
-        // Ensure final snapshot is reconciled even if last channel frame raced.
-        setTraceHops((prev) => (prev.length >= finalRes.hops.length ? prev : finalRes.hops));
-        setTraceMeta((prev) => ({
+        setMtrHops(finalRes.hops);
+        setMtrMeta((prev) => ({
           host: finalRes.host,
-          targetIp: prev?.targetIp ?? null,
+          targetIp: finalRes.targetIp,
+          engine: finalRes.engine,
+          isIpv6: prev?.isIpv6 ?? mtrPreferIpv6,
+          continuous: prev?.continuous ?? mtrContinuous,
+          round: finalRes.rounds,
+          totalRounds: prev?.totalRounds ?? null,
           elapsedMs: finalRes.elapsedMs,
-          reached: prev?.reached || finalRes.hops.some((h) => h.reached),
-          cancelled: prev?.cancelled ?? stopRef.current,
-          rawNote: prev?.rawNote ?? finalRes.rawNote,
+          reached: finalRes.reached,
+          cancelled: finalRes.cancelled,
         }));
       } catch (err) {
         if (!stopRef.current) {
           setTraceError(err instanceof Error ? err.message : String(err));
         }
       } finally {
-        setTraceProbingHop(null);
         setRunning(false);
       }
       return;
@@ -449,15 +526,31 @@ export const ProbePage: React.FC = () => {
     return [header, ...rows].join('\n');
   }, [samples]);
 
-  const traceTsv = useMemo(() => {
-    if (traceHops.length === 0) return '';
-    const header = '跳数\t节点IP\tRTT采样(ms)\t平均(ms)\t状态';
-    const rows = traceHops.map(
-      (h) =>
-        `${h.hop}\t${h.ip ?? '*'}\t${h.rttsMs.map((v) => v.toFixed(1)).join(', ') || '*'}\t${formatMs(h.avgMs)}\t${h.reached ? '抵达终点' : h.timedOut ? '超时' : '正常'}`,
-    );
-    return [header, ...rows].join('\n');
-  }, [traceHops]);
+  const mtrDiagnosis = useMemo(() => analyzeMtrHealth(mtrHops), [mtrHops]);
+  const traceTsv = useMemo(() => (mtrHops.length > 0 ? formatMtrTsv(mtrHops, privacy) : ''), [mtrHops, privacy]);
+  const traceMarkdown = useMemo(
+    () =>
+      mtrHops.length > 0
+        ? formatMtrMarkdownReport({
+            host: mtrMeta?.host || parsed.host,
+            targetIp: mtrMeta?.targetIp ?? null,
+            engine: mtrMeta?.engine ?? null,
+            round: mtrMeta?.round ?? 1,
+            hops: mtrHops,
+            diagnosis: mtrDiagnosis,
+            privacy,
+          })
+        : '',
+    [mtrHops, mtrMeta, parsed.host, mtrDiagnosis, privacy],
+  );
+  const maxHopWorstMs = useMemo(
+    () => Math.max(25, ...mtrHops.map((h) => h.worstMs ?? h.avgMs ?? 0)),
+    [mtrHops],
+  );
+  const selectedHop = useMemo(
+    () => (selectedHopNum != null ? mtrHops.find((h) => h.hop === selectedHopNum) ?? null : null),
+    [mtrHops, selectedHopNum],
+  );
 
   const cliHost = parsed.host || '223.5.5.5';
   const cliCount = count === 0 ? 4 : count;
@@ -507,7 +600,7 @@ export const ProbePage: React.FC = () => {
 
   const paramSummary =
     kind === 'traceroute'
-      ? `${traceMaxHops} 跳 · ${(timeoutMs / 1000).toFixed(1)}s`
+      ? `${mtrContinuous ? '持续MTR' : '快速3轮'} · ${traceMaxHops}跳 · ${mtrPayloadBytes}B`
       : `${count === 0 ? '持续' : `${count}次`} · ${(intervalMs / 1000).toFixed(1)}s`;
 
   const engineOptions: Array<{ id: ExecMode; title: string; sub: string; tag: string }> = [
@@ -597,7 +690,7 @@ export const ProbePage: React.FC = () => {
                 setKind('traceroute');
               }}
             >
-              路由追踪
+              路由追踪 / MTR
             </button>
           )}
         </div>
@@ -667,7 +760,7 @@ export const ProbePage: React.FC = () => {
               onClick={running ? stop : () => void start()}
             >
               {running ? <Square size={14} /> : <Play size={14} />}
-              {running ? '停止' : kind === 'traceroute' ? '开始追踪' : '开始探测'}
+              {running ? '停止' : kind === 'traceroute' ? (mtrContinuous ? '启动 MTR' : '快速追踪') : '开始探测'}
             </button>
           )}
         </div>
@@ -715,9 +808,36 @@ export const ProbePage: React.FC = () => {
 
         {/* Collapsible Parameter Drawer */}
         {showParams && (
-          <div className={`cmd-drawer${kind === 'traceroute' ? '' : ' cmd-drawer-3'}`}>
+          <div className="cmd-drawer cmd-drawer-3">
             {kind === 'traceroute' ? (
               <>
+                <div>
+                  <label className="label">探测模式</label>
+                  <select
+                    className="select"
+                    value={mtrContinuous ? 'mtr' : 'fast'}
+                    onChange={(e) => setMtrContinuous(e.target.value === 'mtr')}
+                  >
+                    <option value="mtr">持续实时 MTR（WinMTR 模式）</option>
+                    <option value="fast">快速路由追踪（并发 3 轮）</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="label">每轮间隔</label>
+                  <select className="select" value={intervalMs} onChange={(e) => setIntervalMs(Number(e.target.value))}>
+                    <option value={500}>0.5 秒（高频）</option>
+                    <option value={1000}>1.0 秒（标准）</option>
+                    <option value={2000}>2.0 秒（低负载）</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="label">ICMP 包大小</label>
+                  <select className="select" value={mtrPayloadBytes} onChange={(e) => setMtrPayloadBytes(Number(e.target.value))}>
+                    <option value={56}>56 B（标准 64B 帧）</option>
+                    <option value={512}>512 B（中包）</option>
+                    <option value={1400}>1400 B（大包查分片丢包）</option>
+                  </select>
+                </div>
                 <div>
                   <label className="label">最大跳数</label>
                   <select className="select" value={traceMaxHops} onChange={(e) => setTraceMaxHops(Number(e.target.value))}>
@@ -733,6 +853,22 @@ export const ProbePage: React.FC = () => {
                     <option value={1500}>1.5 秒</option>
                     <option value={2500}>2.5 秒</option>
                   </select>
+                </div>
+                <div style={{ display: 'flex', flexDirection: 'column', justifyContent: 'flex-end', gap: 6 }}>
+                  <label className="row" style={{ fontSize: 12, color: 'var(--ink-2)', cursor: 'pointer' }}>
+                    <input type="checkbox" checked={mtrLookupGeo} onChange={(e) => setMtrLookupGeo(e.target.checked)} />
+                    查询归属地与 ASN / 骨干网
+                  </label>
+                  <div className="row-wrap" style={{ gap: 12 }}>
+                    <label className="row" style={{ fontSize: 12, color: 'var(--ink-2)', cursor: 'pointer' }}>
+                      <input type="checkbox" checked={mtrLookupRdns} onChange={(e) => setMtrLookupRdns(e.target.checked)} />
+                      反查 rDNS
+                    </label>
+                    <label className="row" style={{ fontSize: 12, color: 'var(--ink-2)', cursor: 'pointer' }}>
+                      <input type="checkbox" checked={mtrPreferIpv6} onChange={(e) => setMtrPreferIpv6(e.target.checked)} />
+                      优先 IPv6
+                    </label>
+                  </div>
                 </div>
               </>
             ) : (
@@ -902,64 +1038,116 @@ export const ProbePage: React.FC = () => {
         </div>
       ) : execMode === 'native' && kind === 'traceroute' ? (
         <div className="stack">
-          {traceError && <Banner tone="err">{traceError}</Banner>}
+          {/* Quick Mode Bar */}
+          <div className="row-wrap" style={{ justifyContent: 'space-between', gap: 8 }}>
+            <div className="row-wrap" style={{ gap: 6 }}>
+              <button
+                type="button"
+                className={`btn btn-sm${mtrContinuous ? ' btn-primary' : ' btn-ghost'}`}
+                disabled={running}
+                onClick={() => setMtrContinuous(true)}
+              >
+                持续实时 MTR
+              </button>
+              <button
+                type="button"
+                className={`btn btn-sm${!mtrContinuous ? ' btn-primary' : ' btn-ghost'}`}
+                disabled={running}
+                onClick={() => setMtrContinuous(false)}
+              >
+                快速追踪 (3 轮)
+              </button>
+              <label className="row" style={{ fontSize: 12, color: 'var(--ink-2)', cursor: 'pointer', marginLeft: 4 }}>
+                <input type="checkbox" checked={mtrLookupGeo} onChange={(e) => setMtrLookupGeo(e.target.checked)} disabled={running} />
+                归属地/ASN
+              </label>
+              <label className="row" style={{ fontSize: 12, color: 'var(--ink-2)', cursor: 'pointer' }}>
+                <input type="checkbox" checked={mtrLookupRdns} onChange={(e) => setMtrLookupRdns(e.target.checked)} disabled={running} />
+                rDNS
+              </label>
+            </div>
+            {mtrMeta?.engine && <Pill sq>{mtrMeta.engine}</Pill>}
+          </div>
 
-          {(traceMeta || traceHops.length > 0) && (
+          {traceError && <Banner tone="err">{traceError}</Banner>}
+          {mtrDiagnosis && (
+            <Banner tone={mtrDiagnosis.tone}>
+              <strong>{mtrDiagnosis.headline}</strong>
+              <span style={{ marginLeft: 6, opacity: 0.92 }}>{mtrDiagnosis.detail}</span>
+            </Banner>
+          )}
+
+          {(mtrMeta || mtrHops.length > 0) && (
             <div className="kpi-4">
               <StatBox
-                label="目标主机"
-                value={<span style={{ fontSize: 14 }}>{traceMeta?.host || parsed.host}</span>}
+                label="目标主机 / 解析 IP"
+                value={
+                  <span style={{ fontSize: 13 }}>
+                    {mtrMeta?.targetIp ? maskSensitive(mtrMeta.targetIp, privacy) : mtrMeta?.host || parsed.host}
+                  </span>
+                }
               />
               <StatBox
-                label="已捕获跳数"
-                value={String(traceHops.length)}
+                label="已探测轮数"
+                value={
+                  mtrMeta?.totalRounds
+                    ? `${mtrMeta.round} / ${mtrMeta.totalRounds} 轮`
+                    : `第 ${mtrMeta?.round ?? 0} 轮`
+                }
                 tone="accent"
               />
               <StatBox
-                label="有效响应跳"
-                value={String(traceHops.filter((h) => !h.timedOut).length)}
+                label="路径跳数 / 有效"
+                value={`${mtrHops.length} 跳 (${mtrHops.filter((h) => h.ip != null).length} 响应)`}
                 tone="ok"
               />
               <StatBox
-                label="状态 / 耗时"
-                value={
-                  running
-                    ? `探测 #${traceProbingHop ?? traceHops.length + 1}`
-                    : traceMeta?.elapsedMs != null
-                      ? `${(traceMeta.elapsedMs / 1000).toFixed(1)} s`
-                      : '—'
-                }
-                tone={traceMeta?.reached ? 'ok' : undefined}
+                label="终点丢包 / 均值"
+                value={(() => {
+                  const lastResp = [...mtrHops].reverse().find((h) => h.ip != null);
+                  if (!lastResp) return running ? '首轮探测中…' : '—';
+                  return `${lastResp.lossPct.toFixed(1)}% · ${lastResp.avgMs != null ? `${lastResp.avgMs.toFixed(1)} ms` : '—'}`;
+                })()}
+                tone={(() => {
+                  const lastResp = [...mtrHops].reverse().find((h) => h.ip != null);
+                  if (!lastResp) return undefined;
+                  return lastResp.lossPct >= 5 ? 'err' : lastResp.lossPct > 0 ? 'warn' : 'ok';
+                })()}
               />
             </div>
           )}
 
           <div className="card card-tight">
             <div className="row-wrap" style={{ justifyContent: 'space-between', padding: '12px 16px', borderBottom: '1px solid var(--border)' }}>
-              <div className="row" style={{ gap: 8 }}>
-                <strong style={{ fontSize: 13.5 }}>逐跳路由轨迹</strong>
+              <div className="row-wrap" style={{ gap: 8 }}>
+                <strong style={{ fontSize: 13.5 }}>实时 MTR 逐跳统计表</strong>
                 {running ? (
                   <Pill tone="accent">
                     <span className="pulse-dot" />
-                    正在探测第 #{traceProbingHop ?? traceHops.length + 1} 跳…
+                    {mtrMeta?.round ? `持续刷新中 · 第 ${mtrMeta.round} 轮` : '全跳并发首轮探测中…'}
                   </Pill>
-                ) : traceMeta?.reached ? (
+                ) : mtrMeta?.reached ? (
                   <Pill tone="ok">✓ 已抵达目标</Pill>
-                ) : traceMeta?.cancelled ? (
-                  <Pill tone="warn">已手动停止</Pill>
+                ) : mtrMeta?.cancelled ? (
+                  <Pill tone="warn">已暂停 / 停止</Pill>
                 ) : null}
+                {mtrHops.length > 0 && (
+                  <span style={{ fontSize: 11.5, color: 'var(--muted)' }}>点击任意跳可下钻查看 ECMP 与单跳波形</span>
+                )}
               </div>
-              <div className="row" style={{ gap: 6 }}>
-                {traceHops.length > 0 && (
+              <div className="row-wrap" style={{ gap: 6 }}>
+                {mtrHops.length > 0 && (
                   <>
-                    <CopyButton text={traceTsv} label="复制 TSV" toastMsg="已复制路由追踪结果" />
+                    <CopyButton text={traceMarkdown} label="复制 Markdown 报告" toastMsg="已复制 MTR Markdown 诊断报告" />
+                    <CopyButton text={traceTsv} label="复制 TSV" toastMsg="已复制 MTR 表格 TSV" />
                     {!running && (
                       <button
                         type="button"
                         className="btn btn-sm btn-sq"
                         onClick={() => {
-                          setTraceHops([]);
-                          setTraceMeta(null);
+                          setMtrHops([]);
+                          setMtrMeta(null);
+                          setSelectedHopNum(null);
                         }}
                       >
                         <Trash2 size={13} />
@@ -971,11 +1159,16 @@ export const ProbePage: React.FC = () => {
               </div>
             </div>
 
-            {traceHops.length === 0 && !running ? (
+            {mtrHops.length === 0 && !running ? (
               <div className="empty-state">
-                {traceMeta?.rawNote
-                  ? `未解析到有效跳数：${traceMeta.rawNote}`
-                  : '输入目标 IP 或域名，点击「开始追踪」逐跳实时查看路由轨迹'}
+                输入目标 IP 或域名，点击「{mtrContinuous ? '启动 MTR' : '快速追踪'}」并发探测完整链路、实时丢包率、P95 抖动与归属地 ASN
+              </div>
+            ) : mtrHops.length === 0 && running ? (
+              <div className="empty-state">
+                <span className="row" style={{ justifyContent: 'center', gap: 8 }}>
+                  <span className="pulse-dot" />
+                  正在并发探测第 1–{traceMaxHops} 跳（约 1–2 秒出首轮完整路径）…
+                </span>
               </div>
             ) : (
               <>
@@ -983,79 +1176,203 @@ export const ProbePage: React.FC = () => {
                   <table className="np-table">
                     <thead>
                       <tr>
-                        <th style={{ width: 64 }}>跳数</th>
-                        <th>节点 IP</th>
-                        <th>RTT 采样</th>
-                        <th className="num">平均延迟</th>
-                        <th>状态</th>
+                        <th style={{ width: 46 }}>#</th>
+                        <th>节点 IP / rDNS</th>
+                        <th>归属地 / ASN</th>
+                        <th className="num">丢包%</th>
+                        <th className="num">已发</th>
+                        <th className="num">最近</th>
+                        <th className="num">平均</th>
+                        <th className="num">最快</th>
+                        <th className="num">最慢</th>
+                        <th className="num">P95</th>
+                        <th className="num">抖动</th>
+                        <th style={{ width: 88 }}>趋势</th>
                       </tr>
                     </thead>
                     <tbody>
-                      {traceHops.map((h) => (
-                        <tr key={h.hop} className="hop-enter">
-                          <td className="mono" style={{ color: 'var(--muted)' }}>#{h.hop}</td>
-                          <td className="mono" style={{ fontWeight: 700 }}>{h.ip ?? '*'}</td>
-                          <td className="mono" style={{ fontSize: 12, color: 'var(--ink-2)' }}>
-                            {h.rttsMs.length > 0 ? h.rttsMs.map((v) => `${v.toFixed(1)} ms`).join(' / ') : '* *'}
-                          </td>
-                          <td className="num" style={{ fontWeight: 700 }}>{h.avgMs != null ? `${formatMs(h.avgMs)} ms` : '—'}</td>
-                          <td>
-                            {h.reached ? (
-                              <Pill tone="ok" sq>✓ 抵达终点</Pill>
-                            ) : h.timedOut ? (
-                              <Pill tone="warn" sq>超时 / 隐藏</Pill>
-                            ) : (
-                              <Pill tone="ok" sq>正常</Pill>
-                            )}
-                          </td>
-                        </tr>
-                      ))}
-                      {running && traceProbingHop != null && (
-                        <tr style={{ background: 'var(--surface-2)' }}>
-                          <td className="mono" style={{ color: 'var(--accent)', fontWeight: 700 }}>#{traceProbingHop}</td>
-                          <td colSpan={4} style={{ color: 'var(--muted)' }}>
-                            <span className="row" style={{ gap: 8 }}>
-                              <span className="pulse-dot" />
-                              等待第 {traceProbingHop} 跳 ICMP 回包…
-                            </span>
-                          </td>
-                        </tr>
-                      )}
+                      {mtrHops.map((h) => {
+                        const isCulprit = mtrDiagnosis?.culpritHop === h.hop;
+                        const isRateLimited = mtrDiagnosis?.rateLimitedHops.includes(h.hop) ?? false;
+                        const isJump = mtrDiagnosis?.latencyJumpHop === h.hop;
+                        const isSelected = selectedHopNum === h.hop;
+                        const ipText = h.ip ? maskSensitive(h.ip, privacy) : '*';
+                        const lossColor =
+                          h.ip == null
+                            ? 'var(--muted)'
+                            : isCulprit || (h.lossPct >= 5 && !isRateLimited)
+                              ? 'var(--err)'
+                              : isRateLimited
+                                ? 'var(--accent)'
+                                : h.lossPct > 0
+                                  ? 'var(--warn)'
+                                  : 'var(--ok)';
+                        return (
+                          <tr
+                            key={h.hop}
+                            onClick={() => setSelectedHopNum((cur) => (cur === h.hop ? null : h.hop))}
+                            style={{
+                              cursor: 'pointer',
+                              background: isSelected
+                                ? 'var(--accent-soft)'
+                                : isCulprit
+                                  ? 'var(--err-soft)'
+                                  : isJump
+                                    ? 'var(--warn-soft)'
+                                    : undefined,
+                            }}
+                          >
+                            <td className="mono" style={{ color: h.reached ? 'var(--ok)' : 'var(--muted)', fontWeight: 700 }}>
+                              {h.hop}
+                            </td>
+                            <td>
+                              <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
+                                <span className="mono" style={{ fontWeight: 700, color: h.ip ? 'var(--ink)' : 'var(--muted)' }}>
+                                  {ipText}
+                                </span>
+                                {h.reached && <Pill tone="ok" sq>终点</Pill>}
+                                {h.alternateIps.length > 0 && (
+                                  <Pill tone="violet" sq>+{h.alternateIps.length} ECMP</Pill>
+                                )}
+                                {isCulprit && <Pill tone="err" sq>瓶颈起点</Pill>}
+                                {isJump && !isCulprit && <Pill tone="warn" sq>延迟跃升</Pill>}
+                              </div>
+                              {h.hostname && (
+                                <div className="mono" style={{ fontSize: 11, color: 'var(--muted)', marginTop: 2 }}>
+                                  {h.hostname}
+                                </div>
+                              )}
+                            </td>
+                            <td style={{ fontSize: 12, color: 'var(--ink-2)', maxWidth: 210 }}>
+                              <div className="row" style={{ gap: 5, flexWrap: 'wrap' }}>
+                                {h.backboneTag && <Pill tone="accent" sq>{h.backboneTag}</Pill>}
+                                {h.asn && <span className="mono" style={{ fontSize: 11, color: 'var(--muted)' }}>{h.asn}</span>}
+                              </div>
+                              {h.geo && (
+                                <div style={{ marginTop: 2, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                  {privacy && !h.geo.includes('内网') && !h.geo.includes('回环') && !h.geo.includes('代理')
+                                    ? '已脱敏'
+                                    : h.geo}
+                                </div>
+                              )}
+                            </td>
+                            <td className="num mono" style={{ fontWeight: 700, color: lossColor }}>
+                              {h.lossPct.toFixed(1)}%
+                              {isRateLimited && (
+                                <div style={{ fontSize: 10, fontWeight: 500, color: 'var(--muted)' }}>限速</div>
+                              )}
+                            </td>
+                            <td className="num mono" style={{ color: 'var(--muted)' }}>{h.sent}</td>
+                            <td className="num mono">{formatMs(h.lastMs)}</td>
+                            <td className="num mono" style={{ fontWeight: 700 }}>{formatMs(h.avgMs)}</td>
+                            <td className="num mono" style={{ color: 'var(--ok)' }}>{formatMs(h.bestMs)}</td>
+                            <td className="num mono" style={{ color: (h.worstMs ?? 0) >= 150 ? 'var(--warn)' : undefined }}>
+                              {formatMs(h.worstMs)}
+                            </td>
+                            <td className="num mono">{formatMs(h.p95Ms)}</td>
+                            <td className="num mono" style={{ color: (h.stdevMs ?? 0) >= 20 ? 'var(--warn)' : 'var(--muted)' }}>
+                              {formatMs(h.stdevMs)}
+                            </td>
+                            <td>
+                              <HopSparkline values={h.recentRtts} maxMs={maxHopWorstMs} />
+                            </td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
 
+                {selectedHop && (
+                  <div
+                    style={{
+                      padding: '12px 16px',
+                      borderTop: '1px solid var(--border)',
+                      background: 'var(--surface-2)',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 8,
+                    }}
+                  >
+                    <div className="row-wrap" style={{ justifyContent: 'space-between' }}>
+                      <div className="row-wrap" style={{ gap: 8 }}>
+                        <strong className="mono" style={{ fontSize: 13 }}>
+                          第 #{selectedHop.hop} 跳详情 · {selectedHop.ip ? maskSensitive(selectedHop.ip, privacy) : '*'}
+                        </strong>
+                        {selectedHop.backboneTag && <Pill tone="accent" sq>{selectedHop.backboneTag}</Pill>}
+                        {selectedHop.asn && <Pill sq mono>{selectedHop.asn}</Pill>}
+                        {selectedHop.isp && <span style={{ fontSize: 12, color: 'var(--muted)' }}>{selectedHop.isp}</span>}
+                      </div>
+                      <button type="button" className="btn btn-sm btn-ghost" onClick={() => setSelectedHopNum(null)}>
+                        收起详情
+                      </button>
+                    </div>
+                    {selectedHop.alternateIps.length > 0 && (
+                      <div style={{ fontSize: 12, color: 'var(--ink-2)' }}>
+                        <strong>ECMP 负载均衡节点：</strong>
+                        <span className="mono">
+                          {selectedHop.alternateIps.map((ip) => maskSensitive(ip, privacy)).join(' , ')}
+                        </span>
+                      </div>
+                    )}
+                    <div style={{ display: 'flex', alignItems: 'flex-end', gap: 4, height: 64, padding: '6px 8px', background: 'var(--surface)', borderRadius: 8, border: '1px solid var(--border)' }}>
+                      {selectedHop.recentRtts.map((v, i) => {
+                        const ceil = Math.max(20, selectedHop.worstMs ?? 50);
+                        if (v == null) {
+                          return (
+                            <div
+                              key={i}
+                              title={`样本 #${i + 1}: 丢包超时`}
+                              style={{ flex: 1, height: 8, background: 'var(--err)', borderRadius: 3, minWidth: 6 }}
+                            />
+                          );
+                        }
+                        const hPx = Math.max(6, Math.round((v / ceil) * 50));
+                        return (
+                          <div
+                            key={i}
+                            title={`样本 #${i + 1}: ${v.toFixed(2)} ms`}
+                            style={{
+                              flex: 1,
+                              height: hPx,
+                              background: v >= 150 ? 'var(--warn)' : 'var(--accent)',
+                              borderRadius: '3px 3px 0 0',
+                              minWidth: 6,
+                            }}
+                          />
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
                 <div className="mobile-log-list">
-                  {traceHops.map((h) => (
-                    <div key={h.hop} className="mobile-log-row hop-enter">
-                      <div className="mobile-log-top">
-                        <div className="mobile-log-meta">
-                          <span className="mono" style={{ color: 'var(--muted)', fontSize: 12 }}>#{h.hop}</span>
-                          <span className="mono" style={{ fontWeight: 700, fontSize: 13 }}>{h.ip ?? '*'}</span>
-                          {h.reached ? (
-                            <Pill tone="ok" sq>✓ 终点</Pill>
-                          ) : (
-                            <Pill tone={h.timedOut ? 'warn' : 'ok'} sq>{h.timedOut ? '超时' : '正常'}</Pill>
-                          )}
+                  {mtrHops.map((h) => {
+                    const isCulprit = mtrDiagnosis?.culpritHop === h.hop;
+                    const isRateLimited = mtrDiagnosis?.rateLimitedHops.includes(h.hop) ?? false;
+                    return (
+                      <div key={h.hop} className="mobile-log-row hop-enter">
+                        <div className="mobile-log-top">
+                          <div className="mobile-log-meta">
+                            <span className="mono" style={{ color: 'var(--muted)', fontSize: 12 }}>#{h.hop}</span>
+                            <span className="mono" style={{ fontWeight: 700, fontSize: 13 }}>
+                              {h.ip ? maskSensitive(h.ip, privacy) : '*'}
+                            </span>
+                            {h.reached && <Pill tone="ok" sq>终点</Pill>}
+                            {h.backboneTag && <Pill tone="accent" sq>{h.backboneTag}</Pill>}
+                            {isCulprit && <Pill tone="err" sq>瓶颈</Pill>}
+                          </div>
+                          <span className="mono mobile-log-rtt">
+                            {h.avgMs != null ? `${formatMs(h.avgMs)} ms` : '—'}
+                          </span>
                         </div>
-                        <span className="mono mobile-log-rtt">{h.avgMs != null ? `${formatMs(h.avgMs)} ms` : '—'}</span>
-                      </div>
-                      <div className="mobile-log-sub mono">
-                        {h.rttsMs.length > 0 ? `采样：${h.rttsMs.map((v) => `${v.toFixed(1)} ms`).join(' / ')}` : '* * 节点未返回 ICMP 超时报文'}
-                      </div>
-                    </div>
-                  ))}
-                  {running && traceProbingHop != null && (
-                    <div className="mobile-log-row" style={{ background: 'var(--surface-2)' }}>
-                      <div className="mobile-log-top">
-                        <div className="mobile-log-meta">
-                          <span className="mono" style={{ color: 'var(--accent)', fontWeight: 700, fontSize: 12 }}>#{traceProbingHop}</span>
-                          <span className="pulse-dot" />
-                          <span style={{ fontSize: 12.5, color: 'var(--muted)' }}>等待第 {traceProbingHop} 跳回包…</span>
+                        <div className="mobile-log-sub mono">
+                          丢包 {h.lossPct.toFixed(0)}%{isRateLimited ? '(限速)' : ''} · 发{h.sent} · 最小{formatMs(h.bestMs)} / P95 {formatMs(h.p95Ms)} / 抖动±{formatMs(h.stdevMs)}
+                          {h.geo && !privacy ? ` · ${h.geo}` : ''}
                         </div>
                       </div>
-                    </div>
-                  )}
+                    );
+                  })}
                 </div>
               </>
             )}

@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Activity, CornerDownLeft, Download, Home, LayoutGrid, Search } from 'lucide-react';
 import { CODEC_TABS, WEB_TOOLS } from '../data/tools';
 import { useApp } from '../context/AppContext';
+import { isTauriNative } from '../services/nativeBridge';
 import { ToolGlyph } from './ui';
 
 interface PaletteAction {
@@ -107,11 +108,18 @@ export const CommandPalette: React.FC = () => {
       }
     }
 
+    const native = isTauriNative();
     const pages: PaletteAction[] = [
-      { key: 'p-home', title: '概览与 IPv6', subtitle: '公网双栈检测与常用工具入口', icon: <Home size={16} />, run: () => navigate('/') },
-      { key: 'p-probe', title: '连通诊断（Ping / TCPing）', subtitle: '浏览器直连探测 / 本机伴侣真 ICMP·TCPing / 命令生成', icon: <Activity size={16} />, run: () => navigate('/probe') },
-      { key: 'p-toolbox', title: '全部工具箱', subtitle: `按模块浏览 ${WEB_TOOLS.length} 个在线工具`, icon: <LayoutGrid size={16} />, run: () => navigate('/toolbox') },
-      { key: 'p-desktop', title: '客户端专属 & 下载', subtitle: '局域网扫描、Wi-Fi 信道、原生 MTR 与抓包', icon: <Download size={16} />, run: () => navigate('/desktop') },
+      { key: 'p-home', title: native ? '网络概览' : '概览与 IPv6', subtitle: '公网双栈检测、内网网关与常用固定工具', icon: <Home size={16} />, run: () => navigate('/') },
+      { key: 'p-probe', title: '连通诊断（Ping / TCPing / MTR）', subtitle: native ? '本机直连真 ICMP、任意端口 TCPing 与持续实时 MTR' : '浏览器直连探测 / 本机伴侣真 ICMP·TCPing / 命令生成', icon: <Activity size={16} />, run: () => navigate('/probe') },
+      { key: 'p-toolbox', title: '全部工具箱', subtitle: `按模块浏览 ${WEB_TOOLS.length} 个网络与运维工具`, icon: <LayoutGrid size={16} />, run: () => navigate('/toolbox') },
+      {
+        key: 'p-desktop',
+        title: native ? '本机已解锁能力 & 多平台包下载' : '客户端专属 & 下载',
+        subtitle: native ? '查看已解锁底层能力直达入口，以及手机 / Linux / CLI 分发包' : '局域网扫描、Wi-Fi 信道、原生 MTR 与抓包',
+        icon: <Download size={16} />,
+        run: () => navigate('/desktop'),
+      },
     ];
     for (const p of pages) {
       if (!low || p.title.toLowerCase().includes(low) || p.subtitle.toLowerCase().includes(low)) list.push(p);

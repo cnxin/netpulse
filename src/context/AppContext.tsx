@@ -1,5 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
-import { WEB_TOOLS, type WebToolMeta } from '../data/tools';
+import { WEB_TOOLS, findTool, type WebToolMeta } from '../data/tools';
 import { readStorage, writeStorage } from '../utils/format';
 import { detectPublicIp, lookupIpGeo, type PublicIpInfo } from '../utils/network';
 import {
@@ -21,6 +21,89 @@ export interface OverviewSnapshot {
 const SEEN_TOOL_BADGES_KEY = 'np_web_seen_tool_badges';
 const MONITOR_TARGETS_KEY = 'np_v3_monitor_targets';
 const MONITOR_CFG_KEY = 'np_v3_monitor_cfg';
+const PINNED_TOOLS_KEY = 'np_v3_pinned_tools_v1';
+
+export const DEFAULT_NATIVE_PINNED_IDS = [
+  'terminal',
+  'lan-scan',
+  'port-scan',
+  'bench',
+  'tls-cert',
+  'sys-info',
+  'http-timing',
+  'config-lint',
+];
+
+export const DEFAULT_WEB_PINNED_IDS = [
+  'dns',
+  'site-check',
+  'codec',
+  'subnet',
+  'ip-geo',
+  'regex',
+  'api-debug',
+  'har',
+];
+
+export interface WorkbenchTab {
+  key: string;
+  path: string;
+  title: string;
+  iconId?: string;
+  pinned?: boolean;
+}
+
+export interface TabActivity {
+  active: boolean;
+  label?: string;
+  tone?: 'ok' | 'accent' | 'warn' | 'err';
+  confirmCloseMsg?: string;
+}
+
+export function tabKeyForPath(path: string): string {
+  const norm = path && path.startsWith('/') ? path : `/${path || ''}`;
+  if (norm === '' || norm === '/') return '/';
+  if (norm.startsWith('/tools/')) {
+    const id = norm.split('/')[2];
+    return id ? `/tools/${id}` : '/toolbox';
+  }
+  return norm;
+}
+
+function buildWorkbenchTab(path: string): WorkbenchTab {
+  const key = tabKeyForPath(path);
+  if (key === '/') {
+    return { key: '/', path: '/', title: '网络概览', iconId: 'home', pinned: true };
+  }
+  if (key === '/probe') {
+    return { key: '/probe', path: '/probe', title: '连通诊断 / MTR', iconId: 'probe' };
+  }
+  if (key === '/toolbox') {
+    return { key: '/toolbox', path: '/toolbox', title: '工具箱', iconId: 'toolbox' };
+  }
+  if (key === '/settings') {
+    return { key: '/settings', path: '/settings', title: '设置与更新', iconId: 'settings' };
+  }
+  if (key === '/desktop') {
+    return {
+      key: '/desktop',
+      path: '/desktop',
+      title: isTauriNative() ? '能力与下载' : '客户端专属',
+      iconId: 'desktop',
+    };
+  }
+  if (key.startsWith('/tools/')) {
+    const id = key.split('/')[2];
+    const meta = findTool(id);
+    return {
+      key,
+      path: key,
+      title: meta?.shortTitle || meta?.title || id,
+      iconId: id,
+    };
+  }
+  return { key, path: key, title: key };
+}
 
 export interface MonitorConfig {
   intervalSec: number;
@@ -114,6 +197,18 @@ interface AppContextValue {
   overview: OverviewSnapshot;
   overviewLoading: boolean;
   refreshOverview: () => Promise<void>;
+  // Multi-tool Workbench Tabs (Keep-Alive)
+  openTabs: WorkbenchTab[];
+  tabActivities: Record<string, TabActivity>;
+  setTabActivity: (path: string, activity: TabActivity | null) => void;
+  closeTab: (key: string) => void;
+  closeOtherTabs: (keepKey: string) => void;
+  // Home Overview custom pinned tools
+  pinnedToolIds: string[];
+  isToolPinned: (id: string) => boolean;
+  togglePinTool: (id: string) => void;
+  setPinnedToolIds: (ids: string[]) => void;
+  resetPinnedToolIds: () => void;
 }
 
 const AppContext = createContext<AppContextValue | null>(null);
@@ -195,6 +290,100 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [seenToolBadges, setSeenToolBadges] = useState<Record<string, string>>(() =>
     readStorage<Record<string, string>>(SEEN_TOOL_BADGES_KEY, {}),
   );
+
+  // Workbench keep-alive open tabs
+  const [openTabs, setOpenTabs] = useState<WorkbenchTab[]>(() => {
+    const home = buildWorkbenchTab('/');
+    const initialKey = tabKeyForPath(route.path);
+    if (initialKey === '/') return [home];
+    return [home, buildWorkbenchTab(initialKey)];
+  });
+  const openTabsRef = useRef<WorkbenchTab[]>(openTabs);
+  openTabsRef.current = openTabs;
+
+  const [tabActivities, setTabActivities] = useState<Record<string, TabActivity>>({});
+  const tabActivitiesRef = useRef<Record<string, TabActivity>>(tabActivities);
+  tabActivitiesRef.current = tabActivities;
+
+  const setTabActivity = useCallback((path: string, activity: TabActivity | null) => {
+    const key = tabKeyForPath(path);
+    setTabActivities((prev) => {
+      const cur = prev[key];
+      if (!activity || !activity.active) {
+        if (!cur) return prev;
+        const next = { ...prev };
+        delete next[key];
+        return next;
+      }
+      if (
+        cur &&
+        cur.active === activity.active &&
+        cur.label === activity.label &&
+        cur.tone === activity.tone &&
+        cur.confirmCloseMsg === activity.confirmCloseMsg
+      ) {
+        return prev;
+      }
+      return { ...prev, [key]: activity };
+    });
+  }, []);
+
+  // Custom pinned tools on Home Overview
+  const defaultPinnedIds = isTauriNative() ? DEFAULT_NATIVE_PINNED_IDS : DEFAULT_WEB_PINNED_IDS;
+  const [pinnedToolIds, setPinnedToolIdsState] = useState<string[]>(() => {
+    const saved = readStorage<string[] | null>(PINNED_TOOLS_KEY, null);
+    if (Array.isArray(saved) && saved.length > 0) {
+      const valid = saved.filter((id) => id === 'probe' || Boolean(findTool(id)));
+      if (valid.length > 0) return valid;
+    }
+    return defaultPinnedIds;
+  });
+
+  const setPinnedToolIds = useCallback((ids: string[]) => {
+    const deduped: string[] = [];
+    for (const id of ids) {
+      if ((id === 'probe' || Boolean(findTool(id))) && !deduped.includes(id)) {
+        deduped.push(id);
+      }
+    }
+    setPinnedToolIdsState(deduped);
+    writeStorage(PINNED_TOOLS_KEY, deduped);
+  }, []);
+
+  const isToolPinned = useCallback((id: string) => pinnedToolIds.includes(id), [pinnedToolIds]);
+
+  const togglePinTool = useCallback((id: string) => {
+    if (id !== 'probe' && !findTool(id)) return;
+    setPinnedToolIdsState((prev) => {
+      const next = prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id];
+      writeStorage(PINNED_TOOLS_KEY, next);
+      return next;
+    });
+  }, []);
+
+  const resetPinnedToolIds = useCallback(() => {
+    const defaults = isTauriNative() ? DEFAULT_NATIVE_PINNED_IDS : DEFAULT_WEB_PINNED_IDS;
+    setPinnedToolIdsState(defaults);
+    writeStorage(PINNED_TOOLS_KEY, defaults);
+  }, []);
+
+  // Ensure active route is always present in openTabs (max 12 tabs; evict oldest idle tab)
+  useEffect(() => {
+    const key = tabKeyForPath(route.path);
+    setOpenTabs((prev) => {
+      if (prev.some((t) => t.key === key)) return prev;
+      const next = [...prev, buildWorkbenchTab(key)];
+      if (next.length > 12) {
+        const evictIdx = next.findIndex(
+          (t) => !t.pinned && t.key !== key && !tabActivitiesRef.current[t.key]?.active,
+        );
+        if (evictIdx >= 0) {
+          next.splice(evictIdx, 1);
+        }
+      }
+      return next;
+    });
+  }, [route.path]);
 
   // Global background outage monitor (survives route navigation!)
   const [monitorRunning, setMonitorRunning] = useState(false);
@@ -594,6 +783,61 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
   }, [goBackInternal, toast]);
 
+  const closeTab = useCallback((key: string) => {
+    const targetKey = tabKeyForPath(key);
+    if (targetKey === '/') return;
+    const act = tabActivitiesRef.current[targetKey];
+    if (act?.active && act.confirmCloseMsg) {
+      if (!window.confirm(act.confirmCloseMsg)) return;
+    }
+    const prev = openTabsRef.current;
+    const idx = prev.findIndex((t) => t.key === targetKey);
+    if (idx < 0) return;
+    const nextTabs = prev.filter((t) => t.key !== targetKey);
+    openTabsRef.current = nextTabs;
+    setOpenTabs(nextTabs);
+    setTabActivities((cur) => {
+      if (!cur[targetKey]) return cur;
+      const copy = { ...cur };
+      delete copy[targetKey];
+      return copy;
+    });
+    if (tabKeyForPath(routeRef.current.path) === targetKey) {
+      const fallback = nextTabs[Math.max(0, idx - 1)] || nextTabs[0] || buildWorkbenchTab('/');
+      navigate(fallback.path, { root: fallback.path === '/' });
+    }
+  }, [navigate]);
+
+  const closeOtherTabs = useCallback((keepKey: string) => {
+    const keep = tabKeyForPath(keepKey);
+    const prev = openTabsRef.current;
+    const kept = prev.filter(
+      (t) => t.pinned || t.key === keep || Boolean(tabActivitiesRef.current[t.key]?.confirmCloseMsg && tabActivitiesRef.current[t.key]?.active),
+    );
+    openTabsRef.current = kept;
+    setOpenTabs(kept);
+    const activeKey = tabKeyForPath(routeRef.current.path);
+    if (!kept.some((t) => t.key === activeKey)) {
+      navigate(keep, { root: keep === '/' });
+    }
+  }, [navigate]);
+
+  useEffect(() => {
+    const onAltTabKey = (e: KeyboardEvent) => {
+      if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+      if (e.key >= '1' && e.key <= '9') {
+        const idx = Number(e.key) - 1;
+        const tab = openTabsRef.current[idx];
+        if (tab) {
+          e.preventDefault();
+          navigate(tab.path, { root: tab.path === '/' });
+        }
+      }
+    };
+    window.addEventListener('keydown', onAltTabKey);
+    return () => window.removeEventListener('keydown', onAltTabKey);
+  }, [navigate]);
+
   const canGoBack = navStack.length > 0 || !isPeerRootRoute(route.path, route.moduleFilter);
 
   const toggleTheme = useCallback(() => setTheme((t) => {
@@ -642,6 +886,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         overview,
         overviewLoading,
         refreshOverview,
+        openTabs,
+        tabActivities,
+        setTabActivity,
+        closeTab,
+        closeOtherTabs,
+        pinnedToolIds,
+        isToolPinned,
+        togglePinTool,
+        setPinnedToolIds,
+        resetPinnedToolIds,
       }}
     >
       {children}

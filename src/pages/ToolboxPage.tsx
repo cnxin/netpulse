@@ -4,6 +4,7 @@ import {
   Calculator,
   ChevronRight,
   Globe,
+  Pin,
   Radar,
   Search,
   Terminal,
@@ -34,10 +35,13 @@ export const ToolboxPage: React.FC = () => {
   const {
     route,
     navigate,
+    toast,
     hasUnseenToolBadge,
     markToolBadgeSeen,
     toolboxKeyword: kw,
     setToolboxKeyword: setKw,
+    isToolPinned,
+    togglePinTool,
   } = useApp();
   const [recentIds, setRecentIds] = useState<string[]>(() => {
     const saved = readStorage<string[]>(RECENT_TOOLS_KEY, DEFAULT_RECENT_IDS);
@@ -129,25 +133,44 @@ export const ToolboxPage: React.FC = () => {
     </div>
   );
 
-  const renderToolCard = (t: WebToolMeta) => (
-    <a key={t.id} href={`#/tools/${t.id}`} className="tool-sub-card" onClick={(e) => openTool(e, t)}>
-      {hasDot(t) && <span className="tool-update-dot" title="近期已升级（点击进入后消除）" aria-label="近期已升级" />}
-      <div className="row" style={{ justifyContent: 'space-between', gap: 8 }}>
-        <div className="row" style={{ gap: 10, minWidth: 0, flex: 1 }}>
-          <span className={`tool-icon ${t.tone}`}>
-            <ToolGlyph id={t.id} size={17} />
-          </span>
-          <span className="tool-card-title" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-            {t.title}
-          </span>
+  const renderToolCard = (t: WebToolMeta) => {
+    const pinned = isToolPinned(t.id);
+    return (
+      <a key={t.id} href={`#/tools/${t.id}`} className="tool-sub-card" onClick={(e) => openTool(e, t)}>
+        {hasDot(t) && <span className="tool-update-dot" title="近期已升级（点击进入后消除）" aria-label="近期已升级" />}
+        <div className="row" style={{ justifyContent: 'space-between', gap: 8 }}>
+          <div className="row" style={{ gap: 10, minWidth: 0, flex: 1 }}>
+            <span className={`tool-icon ${t.tone}`}>
+              <ToolGlyph id={t.id} size={17} />
+            </span>
+            <span className="tool-card-title" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              {t.title}
+            </span>
+          </div>
+          <div className="row" style={{ gap: 4, flexShrink: 0 }}>
+            <Pill tone={t.mode === 'native' ? 'accent' : t.mode === 'offline' ? 'ok' : 'neutral'} sq>
+              {t.mode === 'offline' ? '纯离线' : t.mode === 'native' ? '本地直连' : '联网'}
+            </Pill>
+            <button
+              type="button"
+              className={`tool-pin-btn${pinned ? ' pinned' : ''}`}
+              title={pinned ? '取消固定到首页概览' : '固定到首页概览'}
+              aria-label={pinned ? '取消固定到首页概览' : '固定到首页概览'}
+              onClick={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                togglePinTool(t.id);
+                toast(pinned ? `已从首页取消固定：${t.shortTitle}` : `已固定到首页概览：${t.shortTitle}`);
+              }}
+            >
+              <Pin size={12} />
+            </button>
+          </div>
         </div>
-        <Pill tone={t.mode === 'native' ? 'accent' : t.mode === 'offline' ? 'ok' : 'neutral'} sq>
-          {t.mode === 'offline' ? '纯离线' : t.mode === 'native' ? '本地直连' : '联网'}
-        </Pill>
-      </div>
-      <div className="tool-sub-desc">{t.subtitle}</div>
-    </a>
-  );
+        <div className="tool-sub-desc">{t.subtitle}</div>
+      </a>
+    );
+  };
 
   // 1. Cross-module instant search results
   if (kw.trim()) {

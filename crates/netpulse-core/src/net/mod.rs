@@ -7,6 +7,7 @@ pub mod http_timing;
 pub mod icp;
 pub mod ip_matrix;
 pub mod monitor;
+pub mod mtr;
 pub mod ping;
 pub mod proxy_check;
 pub mod routes_ports;

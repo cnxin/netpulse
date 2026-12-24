@@ -883,6 +883,7 @@ async fn main() {
                     udp_bitrate_mbps: Some(bitrate),
                     udp_packet_bytes: None,
                     token,
+                    ..Default::default()
                 };
                 commands::cmd_bench_client(printer, req, iperf3).await
             }

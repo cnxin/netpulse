@@ -352,7 +352,11 @@ function sleep(ms: number): Promise<void> {
 
 export const TerminalPage: React.FC = () => {
   const native = isTauriNative();
-  const { toast, navigate } = useApp();
+  const { toast, navigate, route, setTabActivity } = useApp();
+  const isPageVisible = route.path === '/tools/terminal';
+  const isPageVisibleRef = useRef(isPageVisible);
+  isPageVisibleRef.current = isPageVisible;
+  const [hasUnreadOutput, setHasUnreadOutput] = useState(false);
 
   // Persisted preferences
   const initialPrefs = useMemo(() => loadUiPrefs(), []);
@@ -539,15 +543,17 @@ export const TerminalPage: React.FC = () => {
     setTabs((prev) => prev.map((t) => (t.sessionId === sessionId ? updater(t) : t)));
   }, []);
 
-  // Dismiss dropdowns on click outside / Escape
+  // Dismiss dropdowns on click outside / Escape (only when Terminal tab is visible)
   useEffect(() => {
     const onDown = (e: MouseEvent) => {
+      if (!isPageVisibleRef.current) return;
       if (moreMenuOpen && moreMenuRef.current && !moreMenuRef.current.contains(e.target as Node)) {
         setMoreMenuOpen(false);
       }
       if (ctxMenu) setCtxMenu(null);
     };
     const onKey = (e: KeyboardEvent) => {
+      if (!isPageVisibleRef.current) return;
       if (e.key === 'Escape') {
         setMoreMenuOpen(false);
         setCtxMenu(null);
@@ -565,6 +571,58 @@ export const TerminalPage: React.FC = () => {
       window.removeEventListener('keydown', onKey);
     };
   }, [moreMenuOpen, ctxMenu, showSearch, tabs.length]);
+
+  // Refit active xterm panes & clear unread indicator when switching back to Terminal tab
+  useEffect(() => {
+    if (!isPageVisible) return;
+    setHasUnreadOutput(false);
+    const raf = window.requestAnimationFrame(() => {
+      if (activeId) {
+        const api = termApisRef.current.get(activeId);
+        api?.fit();
+        api?.focus();
+      }
+      if (splitMode && secondaryId) {
+        termApisRef.current.get(secondaryId)?.fit();
+      }
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [isPageVisible, activeId, splitMode, secondaryId]);
+
+  // Publish live session count & unread badge to Topbar pill + Workbench tab bar
+  useEffect(() => {
+    const openCount = tabs.filter((t) => t.status === 'open').length;
+    if (openCount > 0) {
+      setTabActivity('/tools/terminal', {
+        active: true,
+        label: hasUnreadOutput ? `${openCount} · 新输出` : `${openCount} 在线`,
+        tone: hasUnreadOutput ? 'accent' : 'ok',
+        confirmCloseMsg: `终端尚有 ${openCount} 个活跃连接，关闭标签将断开全部会话，确定关闭吗？`,
+      });
+    } else {
+      setTabActivity('/tools/terminal', null);
+    }
+  }, [tabs, hasUnreadOutput, setTabActivity]);
+
+  // Close native handles only when the Terminal tab is explicitly closed or window exits
+  useEffect(() => {
+    const sessions = openSessionsRef.current;
+    const onUnload = () => {
+      for (const sid of sessions) {
+        void nativeBridge.termClose(sid).catch(() => {});
+      }
+    };
+    window.addEventListener('beforeunload', onUnload);
+    return () => {
+      window.removeEventListener('beforeunload', onUnload);
+      slowPasteCancelRef.current = true;
+      for (const sid of sessions) {
+        void nativeBridge.termClose(sid).catch(() => {});
+      }
+      sessions.clear();
+      setTabActivity('/tools/terminal', null);
+    };
+  }, [setTabActivity]);
 
   const refreshSerialPorts = useCallback(async () => {
     if (!native) return;
@@ -584,18 +642,6 @@ export const TerminalPage: React.FC = () => {
       void refreshSerialPorts();
     }
   }, [native, protocol, refreshSerialPorts]);
-
-  // Close all open native terminal sessions on page unmount so no orphan handles remain
-  useEffect(() => {
-    const sessions = openSessionsRef.current;
-    return () => {
-      slowPasteCancelRef.current = true;
-      for (const sid of sessions) {
-        void nativeBridge.termClose(sid).catch(() => {});
-      }
-      sessions.clear();
-    };
-  }, []);
 
   const handleBind = useCallback((sessionId: string, api: XtermPaneApi) => {
     termApisRef.current.set(sessionId, api);
@@ -657,6 +703,9 @@ export const TerminalPage: React.FC = () => {
     try {
       const info = await nativeBridge.termOpen(finalReq, (ev) => {
         if (ev.event === 'data') {
+          if (!isPageVisibleRef.current && ev.data.text.trim().length > 0) {
+            setHasUnreadOutput(true);
+          }
           const api = termApisRef.current.get(ev.data.sessionId);
           if (api) {
             api.write(ev.data.text);

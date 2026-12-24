@@ -49,9 +49,9 @@ export const HttpTimingPage: React.FC = () => {
     <div className="stack">
       <PageHeader
         title="HTTP 细分耗时诊断"
-        subtitle="Rust 原生手动拆解 DNS / TCP / TLS / TTFB / 下载全阶段瀑布条与完整重定向链，支持指定解析 IP"
+        subtitle="精确拆解 DNS / TCP / TLS / TTFB / 下载全阶段瀑布条与完整重定向链，支持指定解析 IP"
         back
-        badge={<Pill tone={native ? 'ok' : 'warn'}>{native ? 'Rust 原生' : '仅桌面端可用'}</Pill>}
+        badge={<Pill tone={native ? 'ok' : 'warn'}>{native ? '本地直连' : '仅桌面端可用'}</Pill>}
         actions={<CopyButton text={curlCmd} label="复制 cURL 对比" />}
       />
 

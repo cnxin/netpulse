@@ -194,7 +194,7 @@ export const ApiDebugPage: React.FC = () => {
         title="API 调试台"
         subtitle="轻量 REST 调试工作台，支持 Params / Headers / Body / Auth、本地历史与一键导出 cURL"
         back
-        badge={<Pill tone={isNative ? 'ok' : 'accent'}>{isNative ? 'Rust 原生 · 无 CORS' : 'CORS 直连'}</Pill>}
+        badge={<Pill tone={isNative ? 'ok' : 'accent'}>{isNative ? '本地直连 · 无 CORS' : 'CORS 直连'}</Pill>}
         actions={<CopyButton text={curlCmd} label="复制 cURL" toastMsg="已复制 cURL 命令" />}
       />
 

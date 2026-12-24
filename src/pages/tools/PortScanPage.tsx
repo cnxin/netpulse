@@ -64,9 +64,9 @@ export const PortScanPage: React.FC = () => {
     <div className="stack">
       <PageHeader
         title="TCP 端口扫描与 Banner 探测"
-        subtitle="Rust Tokio 异步并发 TCP Connect 扫描，自动识别常见服务与被动 Banner"
+        subtitle="异步高并发 TCP Connect 扫描，自动识别常见服务与被动 Banner"
         back
-        badge={<Pill tone={native ? 'ok' : 'warn'}>{native ? 'Rust 原生' : '仅客户端可用'}</Pill>}
+        badge={<Pill tone={native ? 'ok' : 'warn'}>{native ? '本地直连' : '仅客户端可用'}</Pill>}
       />
 
       {!native && (

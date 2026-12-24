@@ -8,7 +8,7 @@ import {
   ShieldCheck,
   Trash2,
 } from 'lucide-react';
-import { RELEASES_URL, WEB_VERSION } from '../data/tools';
+import { RELEASES_URL, REPO_URL, WEB_VERSION } from '../data/tools';
 import { useApp } from '../context/AppContext';
 import {
   isTauriNative,
@@ -170,9 +170,9 @@ export const SettingsPage: React.FC = () => {
   return (
     <div className="stack">
       <PageHeader
-        title="设置与原生自更新"
-        subtitle="主题偏好、隐私脱敏、系统代理与五端 Rust 原生应用内更新"
-        badge={<Pill tone="accent" mono>{runtime ? `v${runtime.appVersion} (${runtime.os}/${runtime.arch})` : WEB_VERSION}</Pill>}
+        title="设置与更新"
+        subtitle="主题偏好、隐私脱敏、代理设置与应用内更新"
+        badge={<Pill tone="accent" mono>{runtime ? `v${runtime.appVersion}` : WEB_VERSION}</Pill>}
       />
 
       <div className="card">
@@ -201,7 +201,7 @@ export const SettingsPage: React.FC = () => {
         <div className="row-wrap" style={{ justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
           <div style={{ minWidth: 0, flex: '1 1 240px' }}>
             <div className="row-wrap" style={{ gap: 8 }}>
-              <span style={{ fontWeight: 700, fontSize: 15 }}>Rust 原生应用内更新</span>
+              <span style={{ fontWeight: 700, fontSize: 15 }}>应用内更新</span>
               <Pill tone="ok" sq><ShieldCheck size={12} /> SHA-256 强制复验</Pill>
             </div>
             <div style={{ fontSize: 12, color: 'var(--muted)', marginTop: 3 }}>
@@ -391,6 +391,23 @@ export const SettingsPage: React.FC = () => {
             </div>
           </div>
         )}
+      </div>
+
+      <div className="card">
+        <div className="row-wrap" style={{ justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
+          <div>
+            <div style={{ fontWeight: 700, fontSize: 14 }}>关于 NetPulse</div>
+            <div style={{ fontSize: 12, color: 'var(--muted)', marginTop: 3 }}>
+              {native
+                ? `版本 v${runtime?.appVersion ?? WEB_VERSION.replace(/^v/, '')} · ${runtime ? `${runtime.os}/${runtime.arch}` : '桌面/移动客户端'} · 本地内核 Tauri v2 + Rust · MIT 开源协议`
+                : `版本 ${WEB_VERSION} · 纯静态 Web 模式 · MIT 开源协议`}
+            </div>
+          </div>
+          <a href={REPO_URL} target="_blank" rel="noreferrer" className="btn btn-sm">
+            <ExternalLink size={13} />
+            GitHub 仓库
+          </a>
+        </div>
       </div>
     </div>
   );

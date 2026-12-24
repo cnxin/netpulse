@@ -328,6 +328,45 @@ jobs:
               txt = txt.replace("<application", '<application\n        android:usesCleartextTraffic="true"', 1)
           mf.write_text(txt, encoding="utf-8")
           print(txt)
+
+          # Patch MainActivity.kt to delegate Android system Back to JS peer-tab / double-back-to-home logic
+          main_act = Path("src-tauri/gen/android/app/src/main/java/com/cnxin/netpulse/MainActivity.kt")
+          if main_act.exists():
+              main_act.write_text(
+                  """package com.cnxin.netpulse
+
+          import android.webkit.WebView
+          import androidx.activity.OnBackPressedCallback
+
+          class MainActivity : TauriActivity() {
+            private var backCallbackAdded = false
+
+            override fun onWebViewCreate(webView: WebView) {
+              super.onWebViewCreate(webView)
+              if (backCallbackAdded) return
+              backCallbackAdded = true
+              onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+                override fun handleOnBackPressed() {
+                  webView.evaluateJavascript(
+                    "(function(){try{return window.__netpulseHandleBack?window.__netpulseHandleBack():'fallback';}catch(e){return 'fallback';}})()"
+                  ) { raw ->
+                    val res = raw?.trim()?.trim('"') ?: "fallback"
+                    when (res) {
+                      "handled" -> Unit
+                      "exit" -> moveTaskToBack(true)
+                      else -> {
+                        if (webView.canGoBack()) webView.goBack() else moveTaskToBack(true)
+                      }
+                    }
+                  }
+                }
+              })
+            }
+          }
+          """,
+                  encoding="utf-8",
+              )
+              print("Patched MainActivity.kt successfully")
           PY
 
       - name: Build Tauri Android arm64 APK

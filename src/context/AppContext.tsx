@@ -75,6 +75,12 @@ export interface RouteState {
   moduleFilter?: string;
 }
 
+export interface NavStackEntry {
+  path: string;
+  moduleFilter?: string;
+  scrollY: number;
+}
+
 interface AppContextValue {
   theme: ThemeMode;
   toggleTheme: () => void;
@@ -83,8 +89,11 @@ interface AppContextValue {
   viewMode: ViewMode;
   setViewMode: (m: ViewMode) => void;
   route: RouteState;
-  navigate: (path: string, opts?: { query?: string; moduleFilter?: string }) => void;
+  canGoBack: boolean;
+  navigate: (path: string, opts?: { query?: string; moduleFilter?: string; root?: boolean }) => void;
   goBack: () => void;
+  toolboxKeyword: string;
+  setToolboxKeyword: (kw: string) => void;
   toast: (msg: string) => void;
   toastMsg: string | null;
   paletteOpen: boolean;
@@ -118,6 +127,41 @@ function parseHash(): { path: string; moduleFilter?: string } {
   return { path, moduleFilter };
 }
 
+function routeKeyOf(path: string, moduleFilter?: string): string {
+  return moduleFilter ? `${path}?m=${moduleFilter}` : path;
+}
+
+function hashOf(path: string, moduleFilter?: string): string {
+  return moduleFilter ? `#${path}?m=${encodeURIComponent(moduleFilter)}` : `#${path}`;
+}
+
+function isPeerRootRoute(path: string, moduleFilter?: string): boolean {
+  if (path === '/' || path === '' || path === '/probe' || path === '/settings') return true;
+  if (path === '/toolbox' && !moduleFilter) return true;
+  if (path === '/tools/lan-scan') return true;
+  return false;
+}
+
+function restoreScrollPosition(targetY: number): void {
+  const desired = Math.max(0, Math.round(targetY));
+  if (desired === 0) {
+    window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+    return;
+  }
+  let attempts = 0;
+  const maxAttempts = 14;
+  const step = () => {
+    attempts += 1;
+    window.scrollTo({ top: desired, behavior: 'instant' as ScrollBehavior });
+    const maxScroll = Math.max(0, document.documentElement.scrollHeight - window.innerHeight);
+    if (Math.abs(window.scrollY - desired) <= 2 || (maxScroll >= desired && attempts >= 2) || attempts >= maxAttempts) {
+      return;
+    }
+    window.requestAnimationFrame(step);
+  };
+  window.requestAnimationFrame(step);
+}
+
 export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [theme, setTheme] = useState<ThemeMode>(() => {
     const saved = readStorage<string | null>('np_web_theme', null);
@@ -134,9 +178,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const h = parseHash();
     return { path: h.path, query: '', moduleFilter: h.moduleFilter };
   });
-  const [historyStack, setHistoryStack] = useState<string[]>([]);
+  const [navStack, setNavStack] = useState<NavStackEntry[]>([]);
+  const navStackRef = useRef<NavStackEntry[]>([]);
+  navStackRef.current = navStack;
+  const routeRef = useRef<RouteState>(route);
+  routeRef.current = route;
+  const scrollMapRef = useRef<Map<string, number>>(new Map());
+  const pushedDepthRef = useRef<number>(0);
+  const ignoreNextPopRef = useRef<boolean>(false);
+  const lastBackPressAtRef = useRef<number>(0);
+  const [toolboxKeyword, setToolboxKeyword] = useState('');
   const [toastMsg, setToastMsg] = useState<string | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
+  const paletteOpenRef = useRef(false);
+  paletteOpenRef.current = paletteOpen;
   const [seenToolBadges, setSeenToolBadges] = useState<Record<string, string>>(() =>
     readStorage<Record<string, string>>(SEEN_TOOL_BADGES_KEY, {}),
   );
@@ -365,17 +420,40 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, [privacy]);
 
   useEffect(() => {
-    const onHash = () => {
-      const h = parseHash();
+    if ('scrollRestoration' in window.history) {
+      window.history.scrollRestoration = 'manual';
+    }
+    const h = parseHash();
+    window.history.replaceState({ npRoot: true, path: h.path, moduleFilter: h.moduleFilter }, '', hashOf(h.path, h.moduleFilter));
+
+    const onPopOrHash = () => {
+      if (ignoreNextPopRef.current) {
+        ignoreNextPopRef.current = false;
+        return;
+      }
+      const stack = navStackRef.current;
+      if (stack.length > 0) {
+        const prev = stack[stack.length - 1];
+        const nextStack = stack.slice(0, -1);
+        navStackRef.current = nextStack;
+        setNavStack(nextStack);
+        pushedDepthRef.current = Math.max(0, pushedDepthRef.current - 1);
+        setRoute({ path: prev.path, query: '', moduleFilter: prev.moduleFilter });
+        restoreScrollPosition(prev.scrollY);
+        return;
+      }
+      const next = parseHash();
       setRoute((prev) => ({
-        path: h.path,
-        query: h.path === prev.path ? prev.query : '',
-        moduleFilter: h.moduleFilter,
+        path: next.path,
+        query: next.path === prev.path ? prev.query : '',
+        moduleFilter: next.moduleFilter,
       }));
-      window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+      const savedY = scrollMapRef.current.get(routeKeyOf(next.path, next.moduleFilter)) ?? 0;
+      restoreScrollPosition(savedY);
     };
-    window.addEventListener('hashchange', onHash);
-    return () => window.removeEventListener('hashchange', onHash);
+
+    window.addEventListener('popstate', onPopOrHash);
+    return () => window.removeEventListener('popstate', onPopOrHash);
   }, []);
 
   useEffect(() => {
@@ -403,34 +481,120 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     writeStorage('np_web_view', m);
   }, []);
 
-  const navigate = useCallback((path: string, opts?: { query?: string; moduleFilter?: string }) => {
+  const navigate = useCallback((path: string, opts?: { query?: string; moduleFilter?: string; root?: boolean }) => {
     const norm = path.startsWith('/') ? path : `/${path}`;
-    setHistoryStack((prev) => {
-      const current = `${route.path}${route.moduleFilter ? `?m=${route.moduleFilter}` : ''}`;
-      if (current === `${norm}${opts?.moduleFilter ? `?m=${opts.moduleFilter}` : ''}`) return prev;
-      return [...prev.slice(-19), current];
-    });
-    const hashTarget = opts?.moduleFilter ? `#${norm}?m=${encodeURIComponent(opts.moduleFilter)}` : `#${norm}`;
-    setRoute({ path: norm, query: opts?.query ?? '', moduleFilter: opts?.moduleFilter });
-    if (window.location.hash !== hashTarget) {
-      window.location.hash = hashTarget;
-    }
-    window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
-  }, [route.path, route.moduleFilter]);
+    const cur = routeRef.current;
+    const curKey = routeKeyOf(cur.path, cur.moduleFilter);
+    const nextKey = routeKeyOf(norm, opts?.moduleFilter);
+    const curScrollY = window.scrollY;
+    scrollMapRef.current.set(curKey, curScrollY);
 
-  const goBack = useCallback(() => {
-    if (historyStack.length > 0) {
-      const target = historyStack[historyStack.length - 1];
-      setHistoryStack((prev) => prev.slice(0, -1));
-      window.location.hash = `#${target}`;
+    if (curKey === nextKey) {
+      if (opts?.query) {
+        setRoute({ path: norm, query: opts.query, moduleFilter: opts?.moduleFilter });
+      } else if (opts?.root) {
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      }
       return;
     }
-    if (route.path.startsWith('/tools/')) {
-      navigate('/toolbox');
-    } else {
-      navigate('/');
+
+    const hashTarget = hashOf(norm, opts?.moduleFilter);
+    if (opts?.root) {
+      // Peer top-level tab switch: replace history in-place and clear sub-page stack
+      navStackRef.current = [];
+      setNavStack([]);
+      pushedDepthRef.current = 0;
+      setRoute({ path: norm, query: opts?.query ?? '', moduleFilter: opts?.moduleFilter });
+      window.history.replaceState({ npRoot: true, path: norm, moduleFilter: opts?.moduleFilter }, '', hashTarget);
+      window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+      return;
     }
-  }, [historyStack, route.path, navigate]);
+
+    // Sub-page push: record exact scrollY so goBack() restores the exact browsing spot
+    const entry: NavStackEntry = {
+      path: cur.path,
+      moduleFilter: cur.moduleFilter,
+      scrollY: curScrollY,
+    };
+    const nextStack = [...navStackRef.current.slice(-24), entry];
+    navStackRef.current = nextStack;
+    setNavStack(nextStack);
+    pushedDepthRef.current += 1;
+    setRoute({ path: norm, query: opts?.query ?? '', moduleFilter: opts?.moduleFilter });
+    window.history.pushState(
+      { npSub: true, depth: pushedDepthRef.current, path: norm, moduleFilter: opts?.moduleFilter },
+      '',
+      hashTarget,
+    );
+    window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+  }, []);
+
+  const goBackInternal = useCallback((): 'handled' | 'top-level' => {
+    if (paletteOpenRef.current) {
+      setPaletteOpen(false);
+      return 'handled';
+    }
+    const stack = navStackRef.current;
+    if (stack.length > 0) {
+      const prev = stack[stack.length - 1];
+      const nextStack = stack.slice(0, -1);
+      navStackRef.current = nextStack;
+      setNavStack(nextStack);
+      setRoute({ path: prev.path, query: '', moduleFilter: prev.moduleFilter });
+      const targetHash = hashOf(prev.path, prev.moduleFilter);
+      if (pushedDepthRef.current > 0) {
+        pushedDepthRef.current -= 1;
+        ignoreNextPopRef.current = true;
+        window.history.back();
+      } else {
+        window.history.replaceState({ npRoot: true, path: prev.path, moduleFilter: prev.moduleFilter }, '', targetHash);
+      }
+      restoreScrollPosition(prev.scrollY);
+      return 'handled';
+    }
+    const cur = routeRef.current;
+    if (!isPeerRootRoute(cur.path, cur.moduleFilter)) {
+      const fallbackPath = cur.path.startsWith('/tools/') || cur.path === '/toolbox' ? '/toolbox' : '/';
+      const savedY = scrollMapRef.current.get(routeKeyOf(fallbackPath)) ?? 0;
+      setRoute({ path: fallbackPath, query: '', moduleFilter: undefined });
+      window.history.replaceState({ npRoot: true, path: fallbackPath }, '', hashOf(fallbackPath));
+      restoreScrollPosition(savedY);
+      return 'handled';
+    }
+    return 'top-level';
+  }, []);
+
+  const goBack = useCallback(() => {
+    const res = goBackInternal();
+    if (res === 'top-level' && routeRef.current.path !== '/') {
+      navigate('/', { root: true });
+    }
+  }, [goBackInternal, navigate]);
+
+  // Android native back-gesture hook called by MainActivity.kt OnBackPressedCallback
+  useEffect(() => {
+    const win = window as unknown as { __netpulseHandleBack?: () => 'handled' | 'exit' };
+    win.__netpulseHandleBack = () => {
+      const res = goBackInternal();
+      if (res === 'handled') {
+        lastBackPressAtRef.current = 0;
+        return 'handled';
+      }
+      const now = Date.now();
+      if (now - lastBackPressAtRef.current < 2000) {
+        lastBackPressAtRef.current = 0;
+        return 'exit';
+      }
+      lastBackPressAtRef.current = now;
+      toast('再按一次返回桌面');
+      return 'handled';
+    };
+    return () => {
+      delete win.__netpulseHandleBack;
+    };
+  }, [goBackInternal, toast]);
+
+  const canGoBack = navStack.length > 0 || !isPeerRootRoute(route.path, route.moduleFilter);
 
   const toggleTheme = useCallback(() => setTheme((t) => {
     const next = t === 'light' ? 'dark' : 'light';
@@ -453,8 +617,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         viewMode,
         setViewMode,
         route,
+        canGoBack,
         navigate,
         goBack,
+        toolboxKeyword,
+        setToolboxKeyword,
         toast,
         toastMsg,
         paletteOpen,

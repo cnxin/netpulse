@@ -498,7 +498,7 @@ export const ProbePage: React.FC = () => {
 
   const engineLabel =
     execMode === 'native'
-      ? 'Rust 原生引擎'
+      ? '本机直连引擎'
       : execMode === 'browser'
         ? '浏览器直连'
         : execMode === 'agent'
@@ -512,7 +512,7 @@ export const ProbePage: React.FC = () => {
 
   const engineOptions: Array<{ id: ExecMode; title: string; sub: string; tag: string }> = [
     ...(isNative
-      ? [{ id: 'native' as ExecMode, title: 'Rust 原生引擎', sub: '直发真实 ICMP / 任意端口 TCPing / 逐跳流式路由追踪', tag: '推荐' }]
+      ? [{ id: 'native' as ExecMode, title: '本机直连引擎', sub: '直发真实 ICMP / 任意端口 TCPing / 逐跳流式路由追踪', tag: '推荐' }]
       : []),
     { id: 'browser', title: '浏览器直连', sub: '发起 HTTP(S) / WebSocket 应用层探测', tag: '免配置' },
     ...(!isNative
@@ -527,7 +527,7 @@ export const ProbePage: React.FC = () => {
         title="连通诊断"
         subtitle={
           execMode === 'native'
-            ? 'Rust 原生引擎直发 ICMP Ping、任意端口 TCPing 与逐跳流式路由追踪'
+            ? '直发真实 ICMP Ping、任意端口 TCPing 与逐跳流式路由追踪'
             : '所有探测均在本机发起，可右上随时切换探测执行引擎'
         }
         actions={
@@ -783,7 +783,7 @@ export const ProbePage: React.FC = () => {
         <Banner tone={badPortWarning || mixedContentWarning ? 'warn' : 'accent'}>
           {badPortWarning ? (
             <>
-              端口 <strong className="mono">{effectivePort}</strong> 属于浏览器禁用端口，请切换到右上角的 <strong>{isNative ? 'Rust 原生引擎' : '本机伴侣桥接'}</strong> 执行真 TCPing。
+              端口 <strong className="mono">{effectivePort}</strong> 属于浏览器禁用端口，请切换到右上角的 <strong>{isNative ? '本机直连引擎' : '本机伴侣桥接'}</strong> 执行真 TCPing。
             </>
           ) : mixedContentWarning ? (
             <>

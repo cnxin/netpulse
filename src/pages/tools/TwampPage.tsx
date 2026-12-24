@@ -137,7 +137,7 @@ export const TwampPage: React.FC = () => {
         title="TWAMP-Light 探测 (RFC 5357)"
         subtitle="原生 UDP 双向 SLA 延迟与 RFC 3550 抖动探测（自动扣除反射端处理耗时），内置可选本机反射端"
         back
-        badge={<Pill tone={native ? 'ok' : 'warn'}>{native ? 'Rust 原生' : '仅客户端可用'}</Pill>}
+        badge={<Pill tone={native ? 'ok' : 'warn'}>{native ? '本地直连' : '仅客户端可用'}</Pill>}
       />
 
       {!native && (

@@ -164,7 +164,7 @@ export const LanScanPage: React.FC = () => {
     ? activeNic.clampedFrom
       ? `本机网卡真实网段 ${activeNic.clampedFrom}（掩码 ${activeNic.mask}）过大，已定位至所属 /22 段`
       : `已自动匹配本机真实掩码 ${activeNic.mask} → 网段 ${activeNic.realCidr}（${activeNic.hosts} 台主机）`
-    : 'Rust Tokio 高并发子网扫描 + OS ARP 邻居表合并 + 离线 OUI 厂商识别';
+    : '高并发子网扫描 + OS ARP 邻居表合并 + 离线 OUI 厂商识别';
 
   return (
     <div className="stack">
@@ -172,7 +172,7 @@ export const LanScanPage: React.FC = () => {
         title="局域网设备扫描"
         subtitle={subtitle}
         back
-        badge={<Pill tone={native ? 'ok' : 'warn'}>{native ? 'Rust 原生' : '仅客户端可用'}</Pill>}
+        badge={<Pill tone={native ? 'ok' : 'warn'}>{native ? '本地直连' : '仅客户端可用'}</Pill>}
       />
 
       {!native && (

@@ -231,7 +231,7 @@ export const IpMatrixPage: React.FC = () => {
         title="IP 资产矩阵与 Diff"
         subtitle="支持 CIDR / IP 区间 / CSV 清单并发探测管理口，16×16 热力图与历史快照变更对比"
         back
-        badge={<Pill tone={native ? 'ok' : 'warn'}>{native ? 'Rust 原生' : '仅客户端可用'}</Pill>}
+        badge={<Pill tone={native ? 'ok' : 'warn'}>{native ? '本地直连' : '仅客户端可用'}</Pill>}
       />
 
       {!native && (

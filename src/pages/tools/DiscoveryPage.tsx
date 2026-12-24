@@ -60,9 +60,9 @@ export const DiscoveryPage: React.FC = () => {
     <div className="stack">
       <PageHeader
         title="mDNS / SSDP 服务发现"
-        subtitle="Rust 原生 UDP 组播并发探测 Bonjour (224.0.0.251:5353) 与 UPnP/SSDP (239.255.255.250:1900)"
+        subtitle="UDP 组播并发探测 Bonjour (224.0.0.251:5353) 与 UPnP/SSDP (239.255.255.250:1900)"
         back
-        badge={<Pill tone={native ? 'ok' : 'warn'}>{native ? 'Rust 原生' : '仅客户端可用'}</Pill>}
+        badge={<Pill tone={native ? 'ok' : 'warn'}>{native ? '本地直连' : '仅客户端可用'}</Pill>}
       />
 
       {!native && (

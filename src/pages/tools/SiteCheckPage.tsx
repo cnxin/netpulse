@@ -120,11 +120,11 @@ export const SiteCheckPage: React.FC = () => {
         title="站点 / AI 连通性测试"
         subtitle={
           native
-            ? 'Rust 原生引擎并发探测常用站点与 AI 服务，默认自动走系统代理并读取真实 HTTP 状态码'
+            ? '并发探测常用站点与 AI 服务，默认自动走系统代理并读取真实 HTTP 状态码'
             : '由访客浏览器直接并发探测常用站点与 AI 服务，支持自由增删自定义站点'
         }
         back
-        badge={<Pill tone="ok">{native ? 'Rust 原生 · 真实状态码' : '访客本机网络'}</Pill>}
+        badge={<Pill tone="ok">{native ? '联网 · 真实状态码' : '访客本机网络'}</Pill>}
         actions={
           <div className="row">
             {native && (

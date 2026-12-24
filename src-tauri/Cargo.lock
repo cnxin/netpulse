@@ -2661,7 +2661,7 @@ dependencies = [
 
 [[package]]
 name = "netpulse"
-version = "3.0.0-alpha.10"
+version = "3.0.0-alpha.11"
 dependencies = [
  "netpulse-core",
  "serde",
@@ -2672,7 +2672,7 @@ dependencies = [
 
 [[package]]
 name = "netpulse-core"
-version = "3.0.0-alpha.10"
+version = "3.0.0-alpha.11"
 dependencies = [
  "aes 0.8.4",
  "cfb-mode",

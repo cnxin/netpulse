@@ -104,9 +104,9 @@ export const TlsCertPage: React.FC = () => {
     <div className="stack">
       <PageHeader
         title="SSL / TLS 证书检测"
-        subtitle="Rust 原生 TLS 握手读取完整证书链、到期天数、SAN 与 SHA-256 指纹，支持指定 SNI、回源 IP 与批量巡检"
+        subtitle="直连 TLS 握手读取完整证书链、到期天数、SAN 与 SHA-256 指纹，支持指定 SNI、回源 IP 与批量巡检"
         back
-        badge={<Pill tone={native ? 'ok' : 'warn'}>{native ? 'Rust 原生' : '仅桌面端可用'}</Pill>}
+        badge={<Pill tone={native ? 'ok' : 'warn'}>{native ? '本地直连' : '仅桌面端可用'}</Pill>}
         actions={markdownReport ? <CopyButton text={markdownReport} label="复制 Markdown 报告" /> : undefined}
       />
 

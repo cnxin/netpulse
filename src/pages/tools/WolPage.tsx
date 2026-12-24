@@ -65,9 +65,9 @@ export const WolPage: React.FC = () => {
     <div className="stack">
       <PageHeader
         title="WOL 网络唤醒 (Wake-on-LAN)"
-        subtitle="Rust 原生构造标准 102 字节 UDP 魔术包并广播唤醒目标主机，兼容冒号、横杠、点分及华为 0835-712e-4913 等任意 MAC 格式"
+        subtitle="构造标准 102 字节 UDP 魔术包并广播唤醒目标主机，兼容冒号、横杠、点分及华为 0835-712e-4913 等任意 MAC 格式"
         back
-        badge={<Pill tone={native ? 'ok' : 'warn'}>{native ? 'Rust 原生' : '仅桌面端可用'}</Pill>}
+        badge={<Pill tone={native ? 'ok' : 'warn'}>{native ? '本地直连' : '仅桌面端可用'}</Pill>}
       />
 
       {!native && <Banner tone="warn">浏览器无法发送 UDP 广播魔术包，请在 NetPulse v3.0 桌面端使用。</Banner>}

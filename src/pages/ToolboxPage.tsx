@@ -31,8 +31,14 @@ const ModuleGlyph: React.FC<{ id: ModuleId; size?: number }> = ({ id, size = 20 
 };
 
 export const ToolboxPage: React.FC = () => {
-  const { route, navigate, hasUnseenToolBadge, markToolBadgeSeen } = useApp();
-  const [kw, setKw] = useState('');
+  const {
+    route,
+    navigate,
+    hasUnseenToolBadge,
+    markToolBadgeSeen,
+    toolboxKeyword: kw,
+    setToolboxKeyword: setKw,
+  } = useApp();
   const [recentIds, setRecentIds] = useState<string[]>(() => {
     const saved = readStorage<string[]>(RECENT_TOOLS_KEY, DEFAULT_RECENT_IDS);
     return Array.isArray(saved) && saved.length > 0 ? saved : DEFAULT_RECENT_IDS;
@@ -136,7 +142,7 @@ export const ToolboxPage: React.FC = () => {
           </span>
         </div>
         <Pill tone={t.mode === 'native' ? 'accent' : t.mode === 'offline' ? 'ok' : 'neutral'} sq>
-          {t.mode === 'native' ? 'Rust' : t.mode === 'offline' ? '离线' : '在线'}
+          {t.mode === 'offline' ? '纯离线' : t.mode === 'native' ? '本地直连' : '联网'}
         </Pill>
       </div>
       <div className="tool-sub-desc">{t.subtitle}</div>
@@ -211,7 +217,7 @@ export const ToolboxPage: React.FC = () => {
         title="工具箱"
         subtitle={
           isNative
-            ? `${TOOL_MODULES.length} 大功能模块 · 共 ${WEB_TOOLS.length} 个离线与 Rust 原生工具，点击模块进入专注视图`
+            ? `${TOOL_MODULES.length} 大功能模块 · 共 ${WEB_TOOLS.length} 个网络诊断与运维工具，点击模块进入专注视图`
             : `${TOOL_MODULES.length} 大功能模块 · 共 ${WEB_TOOLS.length} 个网络与开发工具，点击模块进入专注视图`
         }
         actions={searchBox}
@@ -255,7 +261,7 @@ export const ToolboxPage: React.FC = () => {
               </span>
               <div style={{ minWidth: 0, flex: 1 }}>
                 <div className="recent-card-title">{t.shortTitle}</div>
-                <div className="recent-card-sub">{t.mode === 'native' ? 'Rust 原生' : t.mode === 'offline' ? '纯离线' : '在线'}</div>
+                <div className="recent-card-sub">{t.mode === 'offline' ? '纯离线' : t.mode === 'native' ? '本地直连' : '联网'}</div>
               </div>
             </a>
           ))}

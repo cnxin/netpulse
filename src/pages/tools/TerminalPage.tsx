@@ -58,12 +58,12 @@ interface LiveTab {
 const PROFILE_STORAGE_KEY = 'netpulse.terminal.profiles.v1';
 
 const QUICK_SNIPPETS: Array<{ label: string; cmd: string }> = [
-  { label: '华为不分页', cmd: 'screen-length 0 temporary\n' },
-  { label: '思科不分页', cmd: 'terminal length 0\n' },
-  { label: '华为查看配置', cmd: 'display current-configuration\n' },
-  { label: '思科查看配置', cmd: 'show running-config\n' },
-  { label: '华为接口摘要', cmd: 'display interface brief\n' },
-  { label: '思科接口摘要', cmd: 'show ip interface brief\n' },
+  { label: '华为不分页', cmd: 'screen-length 0 temporary\r' },
+  { label: '思科不分页', cmd: 'terminal length 0\r' },
+  { label: '华为查看配置', cmd: 'display current-configuration\r' },
+  { label: '思科查看配置', cmd: 'show running-config\r' },
+  { label: '华为接口摘要', cmd: 'display interface brief\r' },
+  { label: '思科接口摘要', cmd: 'show ip interface brief\r' },
   { label: 'Ctrl+C', cmd: '\x03' },
 ];
 
@@ -120,16 +120,20 @@ function joinRemote(base: string, name: string): string {
 
 interface XtermPaneProps {
   sessionId: string;
+  protocol: Proto;
+  localEcho: boolean;
   active: boolean;
-  onBind: (sessionId: string, api: { write: (text: string) => void; clear: () => void; getTranscript: () => string; fit: () => void }) => void;
+  onBind: (sessionId: string, api: { write: (text: string) => void; clear: () => void; getTranscript: () => string; fit: () => void; focus: () => void }) => void;
   onUnbind: (sessionId: string) => void;
 }
 
-const XtermPane: React.FC<XtermPaneProps> = ({ sessionId, active, onBind, onUnbind }) => {
+const XtermPane: React.FC<XtermPaneProps> = ({ sessionId, protocol, localEcho, active, onBind, onUnbind }) => {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
   const termRef = useRef<XTerm | null>(null);
   const transcriptRef = useRef<string>('');
+  const localEchoRef = useRef(localEcho);
+  localEchoRef.current = localEcho;
 
   useEffect(() => {
     const el = hostRef.current;
@@ -137,6 +141,7 @@ const XtermPane: React.FC<XtermPaneProps> = ({ sessionId, active, onBind, onUnbi
 
     const term = new XTerm({
       cursorBlink: true,
+      convertEol: protocol === 'telnet' || protocol === 'serial',
       fontSize: 13,
       lineHeight: 1.25,
       fontFamily: "'JetBrains Mono', 'SF Mono', Menlo, Consolas, monospace",
@@ -172,6 +177,7 @@ const XtermPane: React.FC<XtermPaneProps> = ({ sessionId, active, onBind, onUnbi
 
     const doFit = () => {
       try {
+        if (el.offsetWidth <= 0 || el.offsetHeight <= 0) return;
         fit.fit();
         if (term.cols > 0 && term.rows > 0) {
           void nativeBridge.termResize(sessionId, term.cols, term.rows).catch(() => {});
@@ -182,6 +188,11 @@ const XtermPane: React.FC<XtermPaneProps> = ({ sessionId, active, onBind, onUnbi
     };
 
     const dataSub = term.onData((chunk) => {
+      if (localEchoRef.current) {
+        if (chunk === '\r') term.write('\r\n');
+        else if (chunk === '\x7f') term.write('\b \b');
+        else term.write(chunk);
+      }
       void nativeBridge.termWrite(sessionId, chunk).catch(() => {});
     });
 
@@ -203,9 +214,13 @@ const XtermPane: React.FC<XtermPaneProps> = ({ sessionId, active, onBind, onUnbi
       },
       getTranscript: () => transcriptRef.current,
       fit: doFit,
+      focus: () => term.focus(),
     });
 
-    const raf = requestAnimationFrame(doFit);
+    const raf = requestAnimationFrame(() => {
+      doFit();
+      term.focus();
+    });
 
     return () => {
       cancelAnimationFrame(raf);
@@ -216,7 +231,7 @@ const XtermPane: React.FC<XtermPaneProps> = ({ sessionId, active, onBind, onUnbi
       termRef.current = null;
       fitRef.current = null;
     };
-  }, [sessionId, onBind, onUnbind]);
+  }, [sessionId, protocol, onBind, onUnbind]);
 
   useEffect(() => {
     if (active && fitRef.current && termRef.current) {
@@ -238,17 +253,21 @@ const XtermPane: React.FC<XtermPaneProps> = ({ sessionId, active, onBind, onUnbi
 
   return (
     <div
-      ref={hostRef}
+      onClick={() => termRef.current?.focus()}
       style={{
         display: active ? 'block' : 'none',
         width: '100%',
         height: 460,
         background: '#0b1120',
         borderRadius: 10,
-        padding: '8px 10px',
+        padding: '10px 12px',
+        boxSizing: 'border-box',
         overflow: 'hidden',
+        cursor: 'text',
       }}
-    />
+    >
+      <div ref={hostRef} style={{ width: '100%', height: '100%' }} />
+    </div>
   );
 };
 
@@ -280,10 +299,11 @@ export const TerminalPage: React.FC = () => {
   const [tabs, setTabs] = useState<LiveTab[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
   const [customCmd, setCustomCmd] = useState('');
+  const [localEcho, setLocalEcho] = useState(false);
 
   // Terminal handle registry + pending data queue for chunks arriving before Xterm mounts
   const termApisRef = useRef<
-    Map<string, { write: (t: string) => void; clear: () => void; getTranscript: () => string; fit: () => void }>
+    Map<string, { write: (t: string) => void; clear: () => void; getTranscript: () => string; fit: () => void; focus: () => void }>
   >(new Map());
   const pendingBufRef = useRef<Map<string, string>>(new Map());
   const openSessionsRef = useRef<Set<string>>(new Set());
@@ -333,7 +353,7 @@ export const TerminalPage: React.FC = () => {
   const handleBind = useCallback(
     (
       sessionId: string,
-      api: { write: (text: string) => void; clear: () => void; getTranscript: () => string; fit: () => void },
+      api: { write: (text: string) => void; clear: () => void; getTranscript: () => string; fit: () => void; focus: () => void },
     ) => {
       termApisRef.current.set(sessionId, api);
       const pending = pendingBufRef.current.get(sessionId);
@@ -620,9 +640,9 @@ export const TerminalPage: React.FC = () => {
     <div className="stack">
       <PageHeader
         title="全协议运维终端（SSH / SFTP / Telnet / 串口 / Shell）"
-        subtitle="纯 Rust russh（兼容老旧交换机算法与 PuTTY PPK）+ 同会话 SFTP 文件管理 + RFC 854 Telnet + 串口 Console + 本地 PTY"
+        subtitle="SSH（兼容老旧交换机算法与 PuTTY PPK）+ 同会话 SFTP 文件管理 + RFC 854 Telnet + 串口 Console + 本地 PTY"
         back
-        badge={<Pill tone={native ? 'ok' : 'warn'}>{native ? 'Rust 原生' : '仅客户端可用'}</Pill>}
+        badge={<Pill tone={native ? 'ok' : 'warn'}>{native ? '本地直连' : '仅客户端可用'}</Pill>}
         actions={
           native ? (
             <div className="row" style={{ gap: 6 }}>
@@ -987,6 +1007,16 @@ export const TerminalPage: React.FC = () => {
                     {activeTab.hostFingerprint}
                   </Pill>
                 )}
+                {(activeTab.protocol === 'telnet' || activeTab.protocol === 'serial') && (
+                  <button
+                    type="button"
+                    className={`btn btn-sm${localEcho ? ' btn-primary' : ''}`}
+                    onClick={() => setLocalEcho((v) => !v)}
+                    title="当远端设备不回显按键时开启"
+                  >
+                    本地回显：{localEcho ? '开' : '关'}
+                  </button>
+                )}
                 <button
                   type="button"
                   className="btn btn-sm"
@@ -1030,8 +1060,9 @@ export const TerminalPage: React.FC = () => {
                   onChange={(e) => setCustomCmd(e.target.value)}
                   onKeyDown={(e) => {
                     if (e.key === 'Enter' && customCmd.trim()) {
-                      void sendSnippet(`${customCmd}\n`);
+                      void sendSnippet(`${customCmd}\r`);
                       setCustomCmd('');
+                      termApisRef.current.get(activeTab.sessionId)?.focus();
                     }
                   }}
                   placeholder="快捷下发命令 + 回车"
@@ -1041,8 +1072,9 @@ export const TerminalPage: React.FC = () => {
                   className="btn btn-sm"
                   onClick={() => {
                     if (!customCmd) return;
-                    void sendSnippet(`${customCmd}\n`);
+                    void sendSnippet(`${customCmd}\r`);
                     setCustomCmd('');
+                    termApisRef.current.get(activeTab.sessionId)?.focus();
                   }}
                 >
                   <Send size={12} />
@@ -1065,6 +1097,8 @@ export const TerminalPage: React.FC = () => {
                 <XtermPane
                   key={t.sessionId}
                   sessionId={t.sessionId}
+                  protocol={t.protocol}
+                  localEcho={localEcho}
                   active={t.sessionId === activeId}
                   onBind={handleBind}
                   onUnbind={handleUnbind}

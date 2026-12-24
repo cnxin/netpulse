@@ -97,9 +97,9 @@ export const SysInfoPage: React.FC = () => {
     <div className="stack">
       <PageHeader
         title="本机网络、路由与监听端口"
-        subtitle="Rust 原生读取网卡、默认网关、完整系统路由表、进程监听端口 (PID)、系统代理与 ARP 邻接表"
+        subtitle="读取本机网卡、默认网关、完整系统路由表、进程监听端口 (PID)、系统代理与 ARP 邻接表"
         back
-        badge={<Pill tone={native ? 'ok' : 'warn'}>{native ? 'Rust 原生' : '仅桌面端可用'}</Pill>}
+        badge={<Pill tone={native ? 'ok' : 'warn'}>{native ? '本地直连' : '仅桌面端可用'}</Pill>}
         actions={
           native ? (
             <button type="button" className="btn btn-sm" onClick={() => void load()} disabled={loading}>

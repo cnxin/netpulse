@@ -77,9 +77,9 @@ export const ProxyTestPage: React.FC = () => {
     <div className="stack">
       <PageHeader
         title="代理连通测试 (HTTP / SOCKS5)"
-        subtitle="Rust 原生验证 HTTP / HTTPS / SOCKS5 代理端口握手、端到端可达性与出口 IP，认证口令仅存内存"
+        subtitle="验证 HTTP / HTTPS / SOCKS5 代理端口握手、端到端可达性与出口 IP，认证口令仅存内存"
         back
-        badge={<Pill tone={native ? 'ok' : 'warn'}>{native ? 'Rust 原生' : '仅桌面端可用'}</Pill>}
+        badge={<Pill tone={native ? 'ok' : 'warn'}>{native ? '本地直连' : '仅桌面端可用'}</Pill>}
       />
 
       {!native && <Banner tone="warn">浏览器无法指定独立 SOCKS5 / HTTP 代理进行测试，请在 NetPulse v3.0 桌面端使用。</Banner>}

@@ -71,7 +71,7 @@ export const IcpPage: React.FC = () => {
         updateTime: null,
         limitAccess: null,
         source: '浏览器直连',
-        error: '浏览器直连被上游 CORS 策略拦截，请使用 NetPulse 客户端（Rust 原生零 CORS）或点击下方官网直达核验。',
+        error: '浏览器直连被上游 CORS 策略拦截，请使用 NetPulse 客户端（无 CORS 限制）或点击下方官网直达核验。',
       };
     }
   };
@@ -102,7 +102,7 @@ export const IcpPage: React.FC = () => {
             serviceName: null,
             updateTime: null,
             limitAccess: null,
-            source: 'Rust 原生',
+            source: '本地直连',
             error: e instanceof Error ? e.message : String(e),
           });
         }
@@ -150,8 +150,8 @@ export const IcpPage: React.FC = () => {
     <div className="stack">
       <PageHeader
         title="ICP 备案查询"
-        subtitle="Rust 原生直连免 Key 公开接口（彻底绕开浏览器 CORS 限制，自动跟随系统代理），支持单条与批量核验及 CSV 导出"
-        badge={<Pill tone={native ? 'ok' : 'warn'}>{native ? 'Rust 原生 · 无 CORS' : '浏览器模式'}</Pill>}
+        subtitle="直连免 Key 公开接口（绕开浏览器 CORS 限制，自动跟随系统代理），支持单条与批量核验及 CSV 导出"
+        badge={<Pill tone={native ? 'ok' : 'warn'}>{native ? '联网 · 无 CORS' : '浏览器模式'}</Pill>}
         back
       />
 

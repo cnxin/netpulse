@@ -149,7 +149,7 @@ export const FileServerPage: React.FC = () => {
         title="临时 TFTP / HTTP 文件服务"
         subtitle="机房刷固件与配置备份专用：RFC 1350/2348 TFTP + 轻量 HTTP 目录、防路径穿越沙盒与 30 分钟自动关闭"
         back
-        badge={<Pill tone={running ? 'ok' : native ? 'accent' : 'warn'}>{running ? '运行中' : native ? 'Rust 原生' : '仅客户端可用'}</Pill>}
+        badge={<Pill tone={running ? 'ok' : native ? 'accent' : 'warn'}>{running ? '运行中' : native ? '本地直连' : '仅客户端可用'}</Pill>}
       />
 
       {!native && (

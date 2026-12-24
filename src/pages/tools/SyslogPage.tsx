@@ -160,7 +160,7 @@ export const SyslogPage: React.FC = () => {
         title="Syslog 日志接收器"
         subtitle="本地常驻 UDP / TCP 监听（支持 RFC 5424、RFC 3164 与思科/华为/华三交换机日志），切页持续收包"
         back
-        badge={<Pill tone={running ? 'ok' : native ? 'accent' : 'warn'}>{running ? `监听 :${status?.port}` : native ? 'Rust 原生' : '仅客户端可用'}</Pill>}
+        badge={<Pill tone={running ? 'ok' : native ? 'accent' : 'warn'}>{running ? `监听 :${status?.port}` : native ? '本地直连' : '仅客户端可用'}</Pill>}
       />
 
       {!native && (

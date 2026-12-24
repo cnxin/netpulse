@@ -129,8 +129,8 @@ export const BenchPage: React.FC = () => {
     <div className="stack">
       <PageHeader
         title="专业双端打流与 iperf3 压测"
-        subtitle="纯 Rust 多流 TCP (1–16 并发) / UDP 限速与抖动丢包压测，兼容命令行 `netpulse bench server` 及本机 iperf3"
-        badge={<Pill tone="ok">Rust 原生 + iperf3</Pill>}
+        subtitle="多流 TCP (1–16 并发) / UDP 限速与抖动丢包压测，兼容命令行 `netpulse bench server` 及本机 iperf3"
+        badge={<Pill tone="ok">本地直连 · 支持 iperf3</Pill>}
         back
       />
 

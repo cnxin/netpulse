@@ -129,9 +129,9 @@ export const SocketDebugPage: React.FC = () => {
     <div className="stack">
       <PageHeader
         title="Socket 调试助手 (TCP / TLS / UDP)"
-        subtitle="Rust 原生套接字原始报文收发，支持 UTF-8 / Hex 十六进制模式、换行符控制与常用协议模板"
+        subtitle="TCP / TLS / UDP 套接字原始报文收发，支持 UTF-8 / Hex 十六进制模式、换行符控制与常用协议模板"
         back
-        badge={<Pill tone={native ? 'ok' : 'warn'}>{native ? 'Rust 原生' : '仅桌面端可用'}</Pill>}
+        badge={<Pill tone={native ? 'ok' : 'warn'}>{native ? '本地直连' : '仅桌面端可用'}</Pill>}
       />
 
       {!native && <Banner tone="warn">浏览器无法创建原始 TCP / TLS / UDP 套接字，请在 NetPulse v3.0 桌面端使用。</Banner>}

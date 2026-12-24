@@ -40,6 +40,7 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
     privacy,
     togglePrivacy,
     route,
+    canGoBack,
     navigate,
     goBack,
     setPaletteOpen,
@@ -71,20 +72,20 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
     ? `/${overview.sysInfo.primaryCidr.split('/')[1] ?? '24'}`
     : 'LAN';
 
-  const navClick = (e: React.MouseEvent, path: string, moduleFilter?: string) => {
+  const navClick = (e: React.MouseEvent, path: string, moduleFilter?: string, root = false) => {
     e.preventDefault();
-    navigate(path, { moduleFilter });
+    navigate(path, { moduleFilter, root });
   };
 
   return (
     <div className="app-shell">
       <aside className="sidebar" aria-label="主导航">
-        <a href="#/" className="brand" onClick={(e) => navClick(e, '/')}>
+        <a href="#/" className="brand" onClick={(e) => navClick(e, '/', undefined, true)}>
           <img src="./icon.png" alt="NetPulse" />
           <div style={{ minWidth: 0 }}>
             <div className="brand-title">
               NetPulse
-              <span className="brand-tag">{native ? 'v3 Rust' : 'Web'}</span>
+              <span className="brand-tag">{native ? 'v3' : 'Web'}</span>
             </div>
             <div className="brand-sub">网络诊断与开发工具箱</div>
           </div>
@@ -92,19 +93,19 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
 
         <nav className="sidebar-nav">
           <div className="nav-group-label">工作台</div>
-          <a href="#/" className={`nav-item${isHome ? ' active' : ''}`} onClick={(e) => navClick(e, '/')}>
+          <a href="#/" className={`nav-item${isHome ? ' active' : ''}`} onClick={(e) => navClick(e, '/', undefined, true)}>
             <Home size={16} />
             <span>{native ? '网络概览' : '概览与 IPv6'}</span>
             {!native && <span className="nav-dot" title="纯静态在线" />}
           </a>
           {native && (
-            <a href="#/tools/lan-scan" className={`nav-item${toolId === 'lan-scan' ? ' active' : ''}`} onClick={(e) => navClick(e, '/tools/lan-scan')}>
+            <a href="#/tools/lan-scan" className={`nav-item${toolId === 'lan-scan' ? ' active' : ''}`} onClick={(e) => navClick(e, '/tools/lan-scan', undefined, true)}>
               <Radar size={16} />
               <span>局域网扫描</span>
               <span className="nav-count mono">{primaryPrefixTag}</span>
             </a>
           )}
-          <a href="#/probe" className={`nav-item${isProbe ? ' active' : ''}`} onClick={(e) => navClick(e, '/probe')}>
+          <a href="#/probe" className={`nav-item${isProbe ? ' active' : ''}`} onClick={(e) => navClick(e, '/probe', undefined, true)}>
             <Activity size={16} />
             <span>连通诊断</span>
             <span className="nav-count">{native ? 'ICMP' : 'Ping'}</span>
@@ -139,7 +140,7 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
           <a
             href="#/toolbox"
             className={`nav-item${isToolbox && !route.moduleFilter ? ' active' : ''}`}
-            onClick={(e) => navClick(e, '/toolbox')}
+            onClick={(e) => navClick(e, '/toolbox', undefined, true)}
           >
             <LayoutGrid size={16} />
             <span>全部模块</span>
@@ -173,10 +174,9 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
           })}
 
           <div className="nav-group-label">系统与更多</div>
-          <a href="#/settings" className={`nav-item${isSettings ? ' active' : ''}`} onClick={(e) => navClick(e, '/settings')}>
+          <a href="#/settings" className={`nav-item${isSettings ? ' active' : ''}`} onClick={(e) => navClick(e, '/settings', undefined, true)}>
             <Settings size={16} />
             <span>设置与更新</span>
-            <span className="nav-count">{native ? '原生' : 'Web'}</span>
           </a>
           {!native && (
             <a href="#/desktop" className={`nav-item${isDesktop ? ' active' : ''}`} onClick={(e) => navClick(e, '/desktop')}>
@@ -195,7 +195,7 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
             </a>
           )}
           <div className="sidebar-meta">
-            <span>{native ? 'Tauri v2 · Rust 引擎' : '纯静态 · 零上传'}</span>
+            <span>{native ? '本地执行 · 零上传' : '纯静态 · 零上传'}</span>
             <span className="mono">{WEB_VERSION}</span>
           </div>
         </div>
@@ -203,7 +203,7 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
 
       <div className="main-col">
         <header className="topbar">
-          {isTool ? (
+          {canGoBack ? (
             <button type="button" className="topbar-back" onClick={goBack} aria-label="返回上一页">
               <ArrowLeft size={16} />
             </button>
@@ -217,20 +217,20 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
           )}
 
           <div className="breadcrumb">
-            {isHome && <span className="crumb-current">概览与 IPv6</span>}
+            {isHome && <span className="crumb-current">网络概览</span>}
             {isProbe && <span className="crumb-current">连通诊断（Ping / TCPing / Traceroute）</span>}
-            {isSettings && <span className="crumb-current">设置与原生自更新</span>}
+            {isSettings && <span className="crumb-current">设置与更新</span>}
             {isDesktop && <span className="crumb-current">客户端专属与下载</span>}
             {isToolbox && (
               <>
-                <button type="button" onClick={() => navigate('/toolbox')}>工具箱</button>
+                <button type="button" onClick={() => navigate('/toolbox', { root: true })}>工具箱</button>
                 <ChevronRight size={13} />
                 <span className="crumb-current">{activeModule ? activeModule.title : '全部模块'}</span>
               </>
             )}
             {activeTool && (
               <>
-                <button type="button" onClick={() => navigate('/toolbox')}>工具箱</button>
+                <button type="button" onClick={() => navigate('/toolbox', { root: true })}>工具箱</button>
                 <ChevronRight size={13} />
                 {activeModule && (
                   <>
@@ -248,7 +248,7 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
           <div className="topbar-right">
             <button
               type="button"
-              className="chip mono"
+              className="topbar-pill mono"
               onClick={() => navigate('/tools/cutover-clock')}
               style={{
                 fontVariantNumeric: 'tabular-nums',
@@ -283,7 +283,7 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
             {native && monitorRunning && (
               <button
                 type="button"
-                className="chip"
+                className="topbar-pill"
                 onClick={() => navigate('/tools/monitor')}
                 style={{
                   borderColor: monDown > 0 ? 'var(--err)' : 'var(--ok)',
@@ -297,7 +297,7 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
               </button>
             )}
             <button type="button" className="search-trigger" onClick={() => setPaletteOpen(true)} aria-label="搜索工具">
-              <Search size={14} />
+              <Search size={15} />
               <span className="search-text">搜索工具、IP 或域名...</span>
               <kbd>{isMac ? '⌘K' : 'Ctrl K'}</kbd>
             </button>
@@ -326,29 +326,29 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
       </div>
 
       <nav className={`mobile-nav${native ? ' mobile-nav-5' : ''}`} aria-label="移动端底部导航">
-        <a href="#/" className={`mobile-nav-tile${isHome ? ' active' : ''}`} onClick={(e) => navClick(e, '/')}>
+        <a href="#/" className={`mobile-nav-tile${isHome ? ' active' : ''}`} onClick={(e) => navClick(e, '/', undefined, true)}>
           <Home size={18} />
           <span>概览</span>
         </a>
         {native && (
-          <a href="#/tools/lan-scan" className={`mobile-nav-tile${toolId === 'lan-scan' ? ' active' : ''}`} onClick={(e) => navClick(e, '/tools/lan-scan')}>
+          <a href="#/tools/lan-scan" className={`mobile-nav-tile${toolId === 'lan-scan' ? ' active' : ''}`} onClick={(e) => navClick(e, '/tools/lan-scan', undefined, true)}>
             <Radar size={18} />
             <span>局域网</span>
           </a>
         )}
-        <a href="#/probe" className={`mobile-nav-tile${isProbe ? ' active' : ''}`} onClick={(e) => navClick(e, '/probe')}>
+        <a href="#/probe" className={`mobile-nav-tile${isProbe ? ' active' : ''}`} onClick={(e) => navClick(e, '/probe', undefined, true)}>
           <Activity size={18} />
           <span>诊断</span>
         </a>
         <a
           href="#/toolbox"
           className={`mobile-nav-tile${isToolbox || (isTool && toolId !== 'lan-scan') ? ' active' : ''}`}
-          onClick={(e) => navClick(e, '/toolbox')}
+          onClick={(e) => navClick(e, '/toolbox', undefined, true)}
         >
           <LayoutGrid size={18} />
           <span>工具箱</span>
         </a>
-        <a href="#/settings" className={`mobile-nav-tile${isSettings ? ' active' : ''}`} onClick={(e) => navClick(e, '/settings')}>
+        <a href="#/settings" className={`mobile-nav-tile${isSettings ? ' active' : ''}`} onClick={(e) => navClick(e, '/settings', undefined, true)}>
           <Settings size={18} />
           <span>设置</span>
         </a>

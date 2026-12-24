@@ -42,7 +42,7 @@ export const WifiInfoPage: React.FC = () => {
       <PageHeader
         title="Wi-Fi 扫描与信道频谱分析"
         subtitle="实时读取当前无线链路 RSSI / 底噪 / SNR / 频宽 / 协商速率，分析 2.4 GHz 与 5 GHz 重叠信道干扰并推荐干净信道"
-        badge={<Pill tone="ok">Rust 原生</Pill>}
+        badge={<Pill tone="ok">本地直连</Pill>}
         back
         actions={
           <button type="button" className="btn btn-cta btn-sm" onClick={() => void scan()} disabled={loading}>

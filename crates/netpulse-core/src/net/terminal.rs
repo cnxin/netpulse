@@ -1,18 +1,19 @@
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, UNIX_EPOCH};
 
-use russh::client::{self, Handle};
+use russh::client::{self, Handle, KeyboardInteractiveAuthResponse};
 use russh::keys::{decode_secret_key, HashAlg, PrivateKeyWithHashAlg, PublicKeyOrCertificate};
-use russh::ChannelMsg;
+use russh::{cipher, kex, mac, ChannelMsg, Preferred};
 use russh_sftp::client::SftpSession;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::{mpsc, Mutex as AsyncMutex};
 
-use super::validate_host;
+use super::{decode_os_bytes, validate_host};
 
 static TERM_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -60,10 +61,12 @@ pub struct TermSessionInfo {
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase", tag = "event", content = "data")]
 pub enum TermStreamEvent {
+    #[serde(rename_all = "camelCase")]
     Data {
         session_id: String,
         text: String,
     },
+    #[serde(rename_all = "camelCase")]
     Closed {
         session_id: String,
         reason: String,
@@ -190,7 +193,11 @@ const SE: u8 = 240;
 
 const OPT_ECHO: u8 = 1;
 const OPT_SGA: u8 = 3;
+const OPT_TTYPE: u8 = 24;
 const OPT_NAWS: u8 = 31;
+
+const TTYPE_IS: u8 = 0;
+const TTYPE_SEND: u8 = 1;
 
 pub fn build_telnet_naws(cols: u16, rows: u16) -> Vec<u8> {
     let mut out = vec![IAC, SB, OPT_NAWS];
@@ -204,69 +211,149 @@ pub fn build_telnet_naws(cols: u16, rows: u16) -> Vec<u8> {
     out
 }
 
-/// Filters RFC 854 Telnet IAC sequences from `input`, returning `(display_bytes, reply_bytes)`.
-pub fn process_telnet_bytes(input: &[u8], cols: u16, rows: u16) -> (Vec<u8>, Vec<u8>) {
-    let mut display = Vec::with_capacity(input.len());
-    let mut reply = Vec::new();
-    let mut i = 0usize;
+/// Prepares client input bytes for an RFC 854 Telnet stream:
+/// - Escapes literal `0xFF` (`IAC`) as `0xFF 0xFF`
+/// - Converts bare CR (`\r`, Enter key from xterm) into NVT CRLF (`\r\n`) without doubling `\r\n`
+pub fn encode_telnet_outbound(input: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(input.len() + 4);
+    let mut i = 0;
     while i < input.len() {
-        if input[i] != IAC {
-            display.push(input[i]);
-            i += 1;
-            continue;
+        let b = input[i];
+        if b == IAC {
+            out.push(IAC);
+            out.push(IAC);
+        } else if b == b'\r' {
+            out.push(b'\r');
+            if input.get(i + 1) != Some(&b'\n') {
+                out.push(b'\n');
+            }
+        } else {
+            out.push(b);
         }
-        if i + 1 >= input.len() {
-            break;
-        }
-        let cmd = input[i + 1];
-        match cmd {
-            IAC => {
-                display.push(IAC);
-                i += 2;
-            }
-            DO | DONT | WILL | WONT => {
-                if i + 2 >= input.len() {
-                    break;
-                }
-                let opt = input[i + 2];
-                match (cmd, opt) {
-                    (DO, OPT_NAWS) => {
-                        reply.extend_from_slice(&[IAC, WILL, OPT_NAWS]);
-                        reply.extend_from_slice(&build_telnet_naws(cols, rows));
-                    }
-                    (DO, OPT_SGA) => {
-                        reply.extend_from_slice(&[IAC, WILL, OPT_SGA]);
-                    }
-                    (DO, _) => {
-                        reply.extend_from_slice(&[IAC, WONT, opt]);
-                    }
-                    (WILL, OPT_ECHO) | (WILL, OPT_SGA) => {
-                        reply.extend_from_slice(&[IAC, DO, opt]);
-                    }
-                    (WILL, _) => {
-                        reply.extend_from_slice(&[IAC, DONT, opt]);
-                    }
-                    _ => {}
-                }
-                i += 3;
-            }
-            SB => {
-                // Skip subnegotiation until `IAC SE`
-                i += 2;
-                while i + 1 < input.len() {
-                    if input[i] == IAC && input[i + 1] == SE {
-                        i += 2;
-                        break;
-                    }
-                    i += 1;
-                }
-            }
-            _ => {
-                i += 2;
-            }
+        i += 1;
+    }
+    out
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TelnetState {
+    Normal,
+    Iac,
+    Option(u8),
+    Subneg,
+    SubnegIac,
+}
+
+/// Stateful RFC 854 Telnet IAC/NAWS/TTYPE parser that survives split TCP frames.
+#[derive(Debug)]
+pub struct TelnetParser {
+    state: TelnetState,
+    subneg_buf: Vec<u8>,
+}
+
+impl TelnetParser {
+    pub fn new() -> Self {
+        Self {
+            state: TelnetState::Normal,
+            subneg_buf: Vec::new(),
         }
     }
-    (display, reply)
+
+    pub fn feed(&mut self, input: &[u8], cols: u16, rows: u16) -> (Vec<u8>, Vec<u8>) {
+        let mut display = Vec::with_capacity(input.len());
+        let mut reply = Vec::new();
+        for &b in input {
+            match self.state {
+                TelnetState::Normal => {
+                    if b == IAC {
+                        self.state = TelnetState::Iac;
+                    } else {
+                        display.push(b);
+                    }
+                }
+                TelnetState::Iac => match b {
+                    IAC => {
+                        display.push(IAC);
+                        self.state = TelnetState::Normal;
+                    }
+                    DO | DONT | WILL | WONT => {
+                        self.state = TelnetState::Option(b);
+                    }
+                    SB => {
+                        self.subneg_buf.clear();
+                        self.state = TelnetState::Subneg;
+                    }
+                    _ => {
+                        self.state = TelnetState::Normal;
+                    }
+                },
+                TelnetState::Option(cmd) => {
+                    match (cmd, b) {
+                        (DO, OPT_NAWS) => {
+                            reply.extend_from_slice(&[IAC, WILL, OPT_NAWS]);
+                            reply.extend_from_slice(&build_telnet_naws(cols, rows));
+                        }
+                        (DO, OPT_SGA) | (DO, OPT_TTYPE) => {
+                            reply.extend_from_slice(&[IAC, WILL, b]);
+                        }
+                        (DO, _) => {
+                            reply.extend_from_slice(&[IAC, WONT, b]);
+                        }
+                        (WILL, OPT_ECHO) | (WILL, OPT_SGA) => {
+                            reply.extend_from_slice(&[IAC, DO, b]);
+                        }
+                        (WILL, _) => {
+                            reply.extend_from_slice(&[IAC, DONT, b]);
+                        }
+                        _ => {}
+                    }
+                    self.state = TelnetState::Normal;
+                }
+                TelnetState::Subneg => {
+                    if b == IAC {
+                        self.state = TelnetState::SubnegIac;
+                    } else if self.subneg_buf.len() < 128 {
+                        self.subneg_buf.push(b);
+                    }
+                }
+                TelnetState::SubnegIac => {
+                    if b == SE {
+                        if self.subneg_buf.len() >= 2
+                            && self.subneg_buf[0] == OPT_TTYPE
+                            && self.subneg_buf[1] == TTYPE_SEND
+                        {
+                            reply.extend_from_slice(&[IAC, SB, OPT_TTYPE, TTYPE_IS]);
+                            reply.extend_from_slice(b"xterm-256color");
+                            reply.extend_from_slice(&[IAC, SE]);
+                        }
+                        self.subneg_buf.clear();
+                        self.state = TelnetState::Normal;
+                    } else if b == IAC {
+                        if self.subneg_buf.len() < 128 {
+                            self.subneg_buf.push(IAC);
+                        }
+                        self.state = TelnetState::Subneg;
+                    } else {
+                        self.subneg_buf.clear();
+                        self.state = TelnetState::Normal;
+                    }
+                }
+            }
+        }
+        (display, reply)
+    }
+}
+
+impl Default for TelnetParser {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Stateless helper kept for convenience & unit tests.
+pub fn process_telnet_bytes(input: &[u8], cols: u16, rows: u16) -> (Vec<u8>, Vec<u8>) {
+    let mut parser = TelnetParser::new();
+    parser.feed(input, cols, rows)
 }
 
 // =============================================================================
@@ -315,10 +402,35 @@ async fn open_ssh_session(
         .to_string();
     let timeout = Duration::from_millis(req.timeout_ms.unwrap_or(10_000).clamp(2000, 30_000));
 
+    let mut kex_list = Preferred::DEFAULT.kex.to_vec();
+    for alg in [kex::DH_GEX_SHA1, kex::DH_G14_SHA1, kex::DH_G1_SHA1] {
+        if !kex_list.contains(&alg) {
+            kex_list.push(alg);
+        }
+    }
+    let mut cipher_list = Preferred::DEFAULT.cipher.to_vec();
+    for alg in [cipher::AES_256_CBC, cipher::AES_192_CBC, cipher::AES_128_CBC] {
+        if !cipher_list.contains(&alg) {
+            cipher_list.push(alg);
+        }
+    }
+    let mut mac_list = Preferred::DEFAULT.mac.to_vec();
+    for alg in [mac::HMAC_SHA1_ETM, mac::HMAC_SHA1] {
+        if !mac_list.contains(&alg) {
+            mac_list.push(alg);
+        }
+    }
+
     let mut cfg = client::Config::default();
     cfg.inactivity_timeout = Some(Duration::from_secs(3600));
     cfg.keepalive_interval = Some(Duration::from_secs(20));
     cfg.keepalive_max = 3;
+    cfg.preferred = Preferred {
+        kex: Cow::Owned(kex_list),
+        cipher: Cow::Owned(cipher_list),
+        mac: Cow::Owned(mac_list),
+        ..Preferred::DEFAULT
+    };
     let config = Arc::new(cfg);
 
     let fp_slot = Arc::new(Mutex::new(None::<String>));
@@ -337,7 +449,7 @@ async fn open_ssh_session(
         .map_err(|_| format!("连接 SSH {host}:{port} 超时"))?
         .map_err(|e| format!("SSH 握手失败：{e}"))?;
 
-    // Authenticate: Private Key PEM/PPK (if provided) -> Password -> None
+    // Authenticate: Private Key PEM/PPK (if provided) -> Password (+ keyboard-interactive fallback) -> None
     let authed = if let Some(pem) = req
         .private_key_pem
         .as_deref()
@@ -350,18 +462,57 @@ async fn open_ssh_session(
             .filter(|s| !s.is_empty());
         let key = decode_secret_key(pem, pass)
             .map_err(|e| format!("解析 SSH 私钥失败（请检查 PEM/PPK 格式与私钥口令）：{e}"))?;
-        let key_with_alg = PrivateKeyWithHashAlg::new(Arc::new(key), Some(HashAlg::Sha256));
+        let hash_alg = if key.algorithm().is_rsa() {
+            handle
+                .best_supported_rsa_hash()
+                .await
+                .ok()
+                .flatten()
+                .flatten()
+        } else {
+            None
+        };
+        let key_with_alg = PrivateKeyWithHashAlg::new(Arc::new(key), hash_alg);
         handle
             .authenticate_publickey(username.clone(), key_with_alg)
             .await
             .map_err(|e| format!("SSH 公钥认证失败：{e}"))?
             .success()
     } else if let Some(pw) = req.password.as_deref() {
-        handle
+        let pw_ok = handle
             .authenticate_password(username.clone(), pw)
             .await
-            .map_err(|e| format!("SSH 密码认证失败：{e}"))?
-            .success()
+            .map(|r| r.success())
+            .unwrap_or(false);
+        if pw_ok {
+            true
+        } else {
+            // Fallback to keyboard-interactive (required by many Huawei/H3C/Cisco switches & PAM Linux)
+            let mut kbi_ok = false;
+            if let Ok(mut resp) = handle
+                .authenticate_keyboard_interactive_start(username.clone(), None)
+                .await
+            {
+                for _ in 0..4 {
+                    match resp {
+                        KeyboardInteractiveAuthResponse::Success => {
+                            kbi_ok = true;
+                            break;
+                        }
+                        KeyboardInteractiveAuthResponse::InfoRequest { prompts, .. } => {
+                            let answers: Vec<String> =
+                                prompts.iter().map(|_| pw.to_string()).collect();
+                            match handle.authenticate_keyboard_interactive_respond(answers).await {
+                                Ok(next) => resp = next,
+                                Err(_) => break,
+                            }
+                        }
+                        KeyboardInteractiveAuthResponse::Failure { .. } => break,
+                    }
+                }
+            }
+            kbi_ok
+        }
     } else {
         handle
             .authenticate_none(username.clone())
@@ -429,14 +580,14 @@ async fn open_ssh_session(
                 msg = channel.wait() => {
                     match msg {
                         Some(ChannelMsg::Data { data }) => {
-                            let text = String::from_utf8_lossy(&data).into_owned();
+                            let text = decode_os_bytes(&data);
                             on_event(TermStreamEvent::Data {
                                 session_id: sid.clone(),
                                 text,
                             });
                         }
                         Some(ChannelMsg::ExtendedData { data, .. }) => {
-                            let text = String::from_utf8_lossy(&data).into_owned();
+                            let text = decode_os_bytes(&data);
                             on_event(TermStreamEvent::Data {
                                 session_id: sid.clone(),
                                 text,
@@ -513,6 +664,7 @@ async fn open_telnet_session(
         let mut cur_cols = cols;
         let mut cur_rows = rows;
         let mut buf = [0u8; 4096];
+        let mut parser = TelnetParser::new();
         let mut reason = "远端已断开 Telnet 连接".to_string();
 
         loop {
@@ -520,10 +672,12 @@ async fn open_telnet_session(
                 cmd = cmd_rx.recv() => {
                     match cmd {
                         Some(TermCmd::Write(bytes)) => {
-                            if wr.write_all(&bytes).await.is_err() {
+                            let wire = encode_telnet_outbound(&bytes);
+                            if wr.write_all(&wire).await.is_err() {
                                 reason = "写入 Telnet 失败".to_string();
                                 break;
                             }
+                            let _ = wr.flush().await;
                         }
                         Some(TermCmd::Resize(c, r)) => {
                             cur_cols = c;
@@ -541,14 +695,15 @@ async fn open_telnet_session(
                     match res {
                         Ok(0) | Err(_) => break,
                         Ok(n) => {
-                            let (display, reply) = process_telnet_bytes(&buf[..n], cur_cols, cur_rows);
+                            let (display, reply) = parser.feed(&buf[..n], cur_cols, cur_rows);
                             if !reply.is_empty() {
                                 let _ = wr.write_all(&reply).await;
+                                let _ = wr.flush().await;
                             }
                             if !display.is_empty() {
                                 on_event(TermStreamEvent::Data {
                                     session_id: sid.clone(),
-                                    text: String::from_utf8_lossy(&display).into_owned(),
+                                    text: decode_os_bytes(&display),
                                 });
                             }
                         }
@@ -638,7 +793,7 @@ fn open_serial_session(
                     Ok(n) if n > 0 => {
                         on_event(TermStreamEvent::Data {
                             session_id: sid.clone(),
-                            text: String::from_utf8_lossy(&buf[..n]).into_owned(),
+                            text: decode_os_bytes(&buf[..n]),
                         });
                     }
                     Ok(_) => {}
@@ -779,7 +934,7 @@ fn open_local_shell_session(
                     Ok(n) => {
                         on_event(TermStreamEvent::Data {
                             session_id: sid_rd.clone(),
-                            text: String::from_utf8_lossy(&buf[..n]).into_owned(),
+                            text: decode_os_bytes(&buf[..n]),
                         });
                     }
                 }
@@ -977,12 +1132,46 @@ mod tests {
     use tokio::net::TcpListener;
 
     #[test]
+    fn serializes_term_stream_event_with_camel_case_session_id() {
+        let ev = TermStreamEvent::Data {
+            session_id: "term-1".to_string(),
+            text: "Username:".to_string(),
+        };
+        let v = serde_json::to_value(&ev).unwrap();
+        assert_eq!(v["event"], "data");
+        assert_eq!(v["data"]["sessionId"], "term-1");
+        assert!(v["data"].get("session_id").is_none());
+
+        let closed = TermStreamEvent::Closed {
+            session_id: "term-1".to_string(),
+            reason: "eof".to_string(),
+        };
+        let vc = serde_json::to_value(&closed).unwrap();
+        assert_eq!(vc["event"], "closed");
+        assert_eq!(vc["data"]["sessionId"], "term-1");
+    }
+
+    #[test]
     fn handles_telnet_iac_and_naws_negotiation() {
         let input = [IAC, DO, OPT_NAWS, IAC, WILL, OPT_ECHO, b'O', b'K', IAC, IAC];
         let (disp, reply) = process_telnet_bytes(&input, 120, 40);
         assert_eq!(disp, vec![b'O', b'K', IAC]);
         assert!(reply.starts_with(&[IAC, WILL, OPT_NAWS, IAC, SB, OPT_NAWS]));
         assert!(reply.ends_with(&[IAC, DO, OPT_ECHO]));
+
+        // Verify stateful parser handles split IAC frames and TTYPE subnegotiation cleanly
+        let mut p = TelnetParser::new();
+        let (d1, r1) = p.feed(&[b'A', IAC, DO], 80, 24);
+        assert_eq!(d1, b"A");
+        assert!(r1.is_empty());
+        let (d2, r2) = p.feed(&[OPT_TTYPE, IAC, SB, OPT_TTYPE, TTYPE_SEND, IAC, SE, b'B'], 80, 24);
+        assert_eq!(d2, b"B");
+        assert!(r2.starts_with(&[IAC, WILL, OPT_TTYPE, IAC, SB, OPT_TTYPE, TTYPE_IS]));
+
+        // Verify outbound CR -> CRLF & IAC escaping
+        assert_eq!(encode_telnet_outbound(b"show ver\r"), b"show ver\r\n");
+        assert_eq!(encode_telnet_outbound(b"a\r\nb"), b"a\r\nb");
+        assert_eq!(encode_telnet_outbound(&[IAC]), &[IAC, IAC]);
     }
 
     #[tokio::test]

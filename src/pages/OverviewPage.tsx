@@ -49,15 +49,15 @@ export const OverviewPage: React.FC = () => {
               )}
               <Pill tone={native ? 'ok' : 'neutral'}>
                 <Shield size={11} />
-                {native ? 'Rust 原生引擎 · 本地执行零上传' : '纯前端运行 · 离线工具不上传数据'}
+                {native ? '本地执行 · 零数据上传' : '纯前端运行 · 离线工具不上传数据'}
               </Pill>
             </div>
             <h1 className="page-title" style={{ fontSize: 23 }}>
-              {native ? 'NetPulse v3.0 · Rust 原生网络工作台' : 'NetPulse Web 在线网络工具箱'}
+              {native ? 'NetPulse 网络运维工作台' : 'NetPulse Web 在线网络工具箱'}
             </h1>
             <p className="page-subtitle" style={{ marginTop: 4, maxWidth: 680 }}>
               {native
-                ? `Tauri v2 + Rust 原生内核，内置 ${WEB_TOOLS.length} 个网络诊断与网工工具（含原生 ICMP/TCPing/路由追踪、TLS 证书、HTTP 瀑布、路由表/进程端口、Socket 调试与后台掉线告警）。`
+                ? `内置 ${WEB_TOOLS.length} 个网络诊断、安全巡检与网工运维工具（涵盖 ICMP/TCPing/路由追踪、SSH/Telnet 终端、SNMP、TLS 证书、路由表与后台掉线监控）。`
                 : `面向开发者与运维的轻量在线工具：内置 ${WEB_TOOLS.length} 个免安装工具，支持「访客本机直连」与「可选本机伴侣」本地 Ping / TCPing。`}
             </p>
           </div>
@@ -124,7 +124,7 @@ export const OverviewPage: React.FC = () => {
         {native && sysInfo ? (
           <div className="grid-3" style={{ marginTop: 12 }}>
             <div className="card" style={{ padding: '10px 14px' }}>
-              <span className="stat-label" style={{ margin: 0 }}>本机内网 IPv4（Rust 原生）</span>
+              <span className="stat-label" style={{ margin: 0 }}>本机内网 IPv4</span>
               <div className="mono" style={{ fontSize: 14, fontWeight: 700, marginTop: 4 }}>
                 {sysInfo.primaryIpv4 ? <Copyable value={sysInfo.primaryIpv4} /> : '—'}
               </div>
@@ -153,7 +153,7 @@ export const OverviewPage: React.FC = () => {
 
       <div className="section-header">
         <div>
-          <h2 className="section-title">{native ? '原生桌面工具直达' : '常用工具直达'}</h2>
+          <h2 className="section-title">常用工具直达</h2>
           <div className="section-sub">{native ? '按 Ctrl / ⌘ + K 可快速搜工具、IP、域名或端口' : '点击即可打开，支持复制 URL 单独分享某个工具'}</div>
         </div>
         <button type="button" className="btn btn-sm" onClick={() => navigate('/toolbox')}>

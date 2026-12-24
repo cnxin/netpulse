@@ -109,8 +109,8 @@ export const SnmpPage: React.FC = () => {
     <div className="stack">
       <PageHeader
         title="SNMP v1 / v2c / v3 设备巡检"
-        subtitle="纯 Rust 原生 ASN.1 BER 编解码与 SNMPv3 USM（MD5/SHA-1/SHA-256 认证 + AES-128-CFB 加密），支持一键接口与 64 位流量采集"
-        badge={<Pill tone="ok">Rust 原生 · USM</Pill>}
+        subtitle="内置 ASN.1 BER 编解码与 SNMPv3 USM（MD5/SHA-1/SHA-256 认证 + AES-128-CFB 加密），支持一键接口与 64 位流量采集"
+        badge={<Pill tone="ok">本地直连 · USM</Pill>}
         back
       />
 

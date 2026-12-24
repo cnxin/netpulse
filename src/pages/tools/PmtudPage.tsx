@@ -32,7 +32,7 @@ export const PmtudPage: React.FC = () => {
         title="路径 MTU / 巨帧探测 (PMTUD)"
         subtitle="基于系统 ICMP 不分片 (DF) 标志二分探测端到端最大传输单元，快速定位 PPPoE / VPN / GRE / 巨型帧黑洞"
         back
-        badge={<Pill tone={native ? 'ok' : 'warn'}>{native ? 'Rust 原生' : '仅桌面端可用'}</Pill>}
+        badge={<Pill tone={native ? 'ok' : 'warn'}>{native ? '本地直连' : '仅桌面端可用'}</Pill>}
       />
 
       {!native && <Banner tone="warn">浏览器无法发送携带 IP DF 标志的 ICMP 报文，请在 NetPulse v3.0 桌面端使用。</Banner>}

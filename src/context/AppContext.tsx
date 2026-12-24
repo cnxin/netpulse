@@ -1,5 +1,5 @@
-import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
-import { WEB_TOOLS, findTool, type WebToolMeta } from '../data/tools';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { WEB_TOOLS, findModule, findTool, type ModuleId, type WebToolMeta } from '../data/tools';
 import { readStorage, writeStorage } from '../utils/format';
 import { detectPublicIp, lookupIpGeo, type PublicIpInfo } from '../utils/network';
 import {
@@ -46,8 +46,11 @@ export const DEFAULT_WEB_PINNED_IDS = [
 ];
 
 export interface WorkbenchTab {
+  id: string;
   key: string;
   path: string;
+  query: string;
+  moduleFilter?: string;
   title: string;
   iconId?: string;
   pinned?: boolean;
@@ -70,24 +73,27 @@ export function tabKeyForPath(path: string): string {
   return norm;
 }
 
-function buildWorkbenchTab(path: string): WorkbenchTab {
+function describeRouteTab(path: string, moduleFilter?: string): { title: string; iconId: string; key: string } {
   const key = tabKeyForPath(path);
+  if (key === '/new-tab') {
+    return { key, title: '新标签页', iconId: 'new-tab' };
+  }
   if (key === '/') {
-    return { key: '/', path: '/', title: '网络概览', iconId: 'home', pinned: true };
+    return { key, title: '网络概览', iconId: 'home' };
   }
   if (key === '/probe') {
-    return { key: '/probe', path: '/probe', title: '连通诊断 / MTR', iconId: 'probe' };
+    return { key, title: '连通诊断 / MTR', iconId: 'probe' };
   }
   if (key === '/toolbox') {
-    return { key: '/toolbox', path: '/toolbox', title: '工具箱', iconId: 'toolbox' };
+    const mod = moduleFilter ? findModule(moduleFilter as ModuleId) : undefined;
+    return { key, title: mod ? mod.shortTitle : '全部工具', iconId: 'toolbox' };
   }
   if (key === '/settings') {
-    return { key: '/settings', path: '/settings', title: '设置与更新', iconId: 'settings' };
+    return { key, title: '设置与更新', iconId: 'settings' };
   }
   if (key === '/desktop') {
     return {
-      key: '/desktop',
-      path: '/desktop',
+      key,
       title: isTauriNative() ? '能力与下载' : '客户端专属',
       iconId: 'desktop',
     };
@@ -97,12 +103,24 @@ function buildWorkbenchTab(path: string): WorkbenchTab {
     const meta = findTool(id);
     return {
       key,
-      path: key,
       title: meta?.shortTitle || meta?.title || id,
       iconId: id,
     };
   }
-  return { key, path: key, title: key };
+  return { key, title: key, iconId: 'toolbox' };
+}
+
+function createWorkspaceTab(id: string, path: string, query = '', moduleFilter?: string): WorkbenchTab {
+  const meta = describeRouteTab(path, moduleFilter);
+  return {
+    id,
+    key: meta.key,
+    path: meta.key,
+    query,
+    moduleFilter,
+    title: meta.title,
+    iconId: meta.iconId,
+  };
 }
 
 export interface MonitorConfig {
@@ -173,7 +191,7 @@ interface AppContextValue {
   setViewMode: (m: ViewMode) => void;
   route: RouteState;
   canGoBack: boolean;
-  navigate: (path: string, opts?: { query?: string; moduleFilter?: string; root?: boolean }) => void;
+  navigate: (path: string, opts?: { query?: string; moduleFilter?: string; root?: boolean; newTab?: boolean }) => void;
   goBack: () => void;
   toolboxKeyword: string;
   setToolboxKeyword: (kw: string) => void;
@@ -197,12 +215,15 @@ interface AppContextValue {
   overview: OverviewSnapshot;
   overviewLoading: boolean;
   refreshOverview: () => Promise<void>;
-  // Multi-tool Workbench Tabs (Keep-Alive)
+  // Multi-tool Free Workspace Tabs (Keep-Alive per tabId instance)
   openTabs: WorkbenchTab[];
+  activeTabId: string;
   tabActivities: Record<string, TabActivity>;
-  setTabActivity: (path: string, activity: TabActivity | null) => void;
-  closeTab: (key: string) => void;
-  closeOtherTabs: (keepKey: string) => void;
+  setTabActivity: (tabIdOrPath: string, activity: TabActivity | null) => void;
+  openNewTab: (path?: string, opts?: { query?: string; moduleFilter?: string }) => void;
+  activateTab: (tabId: string) => void;
+  closeTab: (tabId: string) => void;
+  closeOtherTabs: (keepTabId: string) => void;
   // Home Overview custom pinned tools
   pinnedToolIds: string[];
   isToolPinned: (id: string) => boolean;
@@ -291,22 +312,24 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     readStorage<Record<string, string>>(SEEN_TOOL_BADGES_KEY, {}),
   );
 
-  // Workbench keep-alive open tabs
+  // Browser-style free workspace tabs (each tab has its own independent id & route)
+  const tabSeqRef = useRef<number>(2);
   const [openTabs, setOpenTabs] = useState<WorkbenchTab[]>(() => {
-    const home = buildWorkbenchTab('/');
-    const initialKey = tabKeyForPath(route.path);
-    if (initialKey === '/') return [home];
-    return [home, buildWorkbenchTab(initialKey)];
+    const h = parseHash();
+    return [createWorkspaceTab('tab-1', h.path, '', h.moduleFilter)];
   });
+  const [activeTabId, setActiveTabId] = useState<string>('tab-1');
   const openTabsRef = useRef<WorkbenchTab[]>(openTabs);
   openTabsRef.current = openTabs;
+  const activeTabIdRef = useRef<string>(activeTabId);
+  activeTabIdRef.current = activeTabId;
 
   const [tabActivities, setTabActivities] = useState<Record<string, TabActivity>>({});
   const tabActivitiesRef = useRef<Record<string, TabActivity>>(tabActivities);
   tabActivitiesRef.current = tabActivities;
 
-  const setTabActivity = useCallback((path: string, activity: TabActivity | null) => {
-    const key = tabKeyForPath(path);
+  const setTabActivity = useCallback((tabIdOrPath: string, activity: TabActivity | null) => {
+    const key = tabIdOrPath.startsWith('tab-') ? tabIdOrPath : tabKeyForPath(tabIdOrPath);
     setTabActivities((prev) => {
       const cur = prev[key];
       if (!activity || !activity.active) {
@@ -367,23 +390,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     writeStorage(PINNED_TOOLS_KEY, defaults);
   }, []);
 
-  // Ensure active route is always present in openTabs (max 12 tabs; evict oldest idle tab)
-  useEffect(() => {
-    const key = tabKeyForPath(route.path);
-    setOpenTabs((prev) => {
-      if (prev.some((t) => t.key === key)) return prev;
-      const next = [...prev, buildWorkbenchTab(key)];
-      if (next.length > 12) {
-        const evictIdx = next.findIndex(
-          (t) => !t.pinned && t.key !== key && !tabActivitiesRef.current[t.key]?.active,
-        );
-        if (evictIdx >= 0) {
-          next.splice(evictIdx, 1);
-        }
-      }
-      return next;
-    });
-  }, [route.path]);
+  // Keep active tab's displayed route in sync when route state changes via popstate/goBack
+  const syncActiveTabRoute = useCallback((nextPath: string, nextQuery: string, nextMod?: string) => {
+    const curId = activeTabIdRef.current;
+    const meta = describeRouteTab(nextPath, nextMod);
+    setOpenTabs((prev) =>
+      prev.map((t) =>
+        t.id === curId
+          ? { ...t, key: meta.key, path: meta.key, query: nextQuery, moduleFilter: nextMod, title: meta.title, iconId: meta.iconId }
+          : t,
+      ),
+    );
+  }, []);
 
   // Global background outage monitor (survives route navigation!)
   const [monitorRunning, setMonitorRunning] = useState(false);
@@ -628,6 +646,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setNavStack(nextStack);
         pushedDepthRef.current = Math.max(0, pushedDepthRef.current - 1);
         setRoute({ path: prev.path, query: '', moduleFilter: prev.moduleFilter });
+        syncActiveTabRoute(prev.path, '', prev.moduleFilter);
         restoreScrollPosition(prev.scrollY);
         return;
       }
@@ -637,13 +656,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         query: next.path === prev.path ? prev.query : '',
         moduleFilter: next.moduleFilter,
       }));
+      syncActiveTabRoute(next.path, '', next.moduleFilter);
       const savedY = scrollMapRef.current.get(routeKeyOf(next.path, next.moduleFilter)) ?? 0;
       restoreScrollPosition(savedY);
     };
 
     window.addEventListener('popstate', onPopOrHash);
     return () => window.removeEventListener('popstate', onPopOrHash);
-  }, []);
+  }, [syncActiveTabRoute]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -670,8 +690,53 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     writeStorage('np_web_view', m);
   }, []);
 
-  const navigate = useCallback((path: string, opts?: { query?: string; moduleFilter?: string; root?: boolean }) => {
+  const activateTab = useCallback((tabId: string) => {
+    const target = openTabsRef.current.find((t) => t.id === tabId);
+    if (!target) return;
+    scrollMapRef.current.set(routeKeyOf(routeRef.current.path, routeRef.current.moduleFilter), window.scrollY);
+    activeTabIdRef.current = target.id;
+    setActiveTabId(target.id);
+    setRoute({ path: target.path, query: target.query, moduleFilter: target.moduleFilter });
+    window.history.replaceState(
+      { npRoot: true, path: target.path, moduleFilter: target.moduleFilter },
+      '',
+      hashOf(target.path, target.moduleFilter),
+    );
+    const savedY = scrollMapRef.current.get(routeKeyOf(target.path, target.moduleFilter)) ?? 0;
+    restoreScrollPosition(savedY);
+  }, []);
+
+  const openNewTab = useCallback((path = '/new-tab', opts?: { query?: string; moduleFilter?: string }) => {
     const norm = path.startsWith('/') ? path : `/${path}`;
+    const id = `tab-${tabSeqRef.current++}`;
+    const created = createWorkspaceTab(id, norm, opts?.query ?? '', opts?.moduleFilter);
+    const nextTabs = [...openTabsRef.current, created];
+    if (nextTabs.length > 14) {
+      const evictIdx = nextTabs.findIndex(
+        (t) => t.id !== id && !tabActivitiesRef.current[t.id]?.active,
+      );
+      if (evictIdx >= 0) nextTabs.splice(evictIdx, 1);
+    }
+    openTabsRef.current = nextTabs;
+    setOpenTabs(nextTabs);
+    activeTabIdRef.current = id;
+    setActiveTabId(id);
+    setRoute({ path: created.path, query: created.query, moduleFilter: created.moduleFilter });
+    window.history.replaceState(
+      { npRoot: true, path: created.path, moduleFilter: created.moduleFilter },
+      '',
+      hashOf(created.path, created.moduleFilter),
+    );
+    window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+  }, []);
+
+  const navigate = useCallback((path: string, opts?: { query?: string; moduleFilter?: string; root?: boolean; newTab?: boolean }) => {
+    const norm = path.startsWith('/') ? path : `/${path}`;
+    if (opts?.newTab) {
+      openNewTab(norm, { query: opts.query, moduleFilter: opts.moduleFilter });
+      return;
+    }
+
     const cur = routeRef.current;
     const curKey = routeKeyOf(cur.path, cur.moduleFilter);
     const nextKey = routeKeyOf(norm, opts?.moduleFilter);
@@ -681,15 +746,59 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     if (curKey === nextKey) {
       if (opts?.query) {
         setRoute({ path: norm, query: opts.query, moduleFilter: opts?.moduleFilter });
+        syncActiveTabRoute(norm, opts.query, opts?.moduleFilter);
       } else if (opts?.root) {
         window.scrollTo({ top: 0, behavior: 'smooth' });
       }
       return;
     }
 
+    // Active-session protection: if the current tab holds live running sessions (e.g. Terminal SSH/Telnet,
+    // running MTR or Bench), NEVER overwrite & destroy it when clicking another page! Switch to an existing
+    // tab showing the destination or open a new tab cleanly so live sessions stay 100% alive.
+    const curTabId = activeTabIdRef.current;
+    const curAct = tabActivitiesRef.current[curTabId];
+    const normBase = tabKeyForPath(norm);
+    if (curAct?.active && tabKeyForPath(cur.path) !== normBase) {
+      const existing = openTabsRef.current.find(
+        (t) => t.id !== curTabId && t.path === normBase && t.moduleFilter === opts?.moduleFilter,
+      );
+      if (existing) {
+        activateTab(existing.id);
+        return;
+      }
+      const idleReusable = openTabsRef.current.find(
+        (t) => t.id !== curTabId && !tabActivitiesRef.current[t.id]?.active && t.path === '/new-tab',
+      );
+      if (idleReusable) {
+        activeTabIdRef.current = idleReusable.id;
+        setActiveTabId(idleReusable.id);
+        syncActiveTabRoute(norm, opts?.query ?? '', opts?.moduleFilter);
+        setRoute({ path: norm, query: opts?.query ?? '', moduleFilter: opts?.moduleFilter });
+        window.history.replaceState({ npRoot: true, path: norm, moduleFilter: opts?.moduleFilter }, '', hashOf(norm, opts?.moduleFilter));
+        window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
+        return;
+      }
+      openNewTab(norm, { query: opts?.query, moduleFilter: opts?.moduleFilter });
+      return;
+    }
+
+    // If user clicks a tool that ALREADY has an active background session tab (e.g. live Terminal),
+    // switch straight back to that live tab instead of opening a blank duplicate!
+    if (normBase === '/tools/terminal') {
+      const liveTermTab = openTabsRef.current.find(
+        (t) => t.path === '/tools/terminal' && tabActivitiesRef.current[t.id]?.active,
+      );
+      if (liveTermTab && liveTermTab.id !== curTabId) {
+        activateTab(liveTermTab.id);
+        return;
+      }
+    }
+
     const hashTarget = hashOf(norm, opts?.moduleFilter);
+    syncActiveTabRoute(norm, opts?.query ?? '', opts?.moduleFilter);
+
     if (opts?.root) {
-      // Peer top-level tab switch: replace history in-place and clear sub-page stack
       navStackRef.current = [];
       setNavStack([]);
       pushedDepthRef.current = 0;
@@ -699,7 +808,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return;
     }
 
-    // Sub-page push: record exact scrollY so goBack() restores the exact browsing spot
     const entry: NavStackEntry = {
       path: cur.path,
       moduleFilter: cur.moduleFilter,
@@ -716,7 +824,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       hashTarget,
     );
     window.scrollTo({ top: 0, behavior: 'instant' as ScrollBehavior });
-  }, []);
+  }, [activateTab, openNewTab, syncActiveTabRoute]);
 
   const goBackInternal = useCallback((): 'handled' | 'top-level' => {
     if (paletteOpenRef.current) {
@@ -730,6 +838,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       navStackRef.current = nextStack;
       setNavStack(nextStack);
       setRoute({ path: prev.path, query: '', moduleFilter: prev.moduleFilter });
+      syncActiveTabRoute(prev.path, '', prev.moduleFilter);
       const targetHash = hashOf(prev.path, prev.moduleFilter);
       if (pushedDepthRef.current > 0) {
         pushedDepthRef.current -= 1;
@@ -746,12 +855,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const fallbackPath = cur.path.startsWith('/tools/') || cur.path === '/toolbox' ? '/toolbox' : '/';
       const savedY = scrollMapRef.current.get(routeKeyOf(fallbackPath)) ?? 0;
       setRoute({ path: fallbackPath, query: '', moduleFilter: undefined });
+      syncActiveTabRoute(fallbackPath, '', undefined);
       window.history.replaceState({ npRoot: true, path: fallbackPath }, '', hashOf(fallbackPath));
       restoreScrollPosition(savedY);
       return 'handled';
     }
     return 'top-level';
-  }, []);
+  }, [syncActiveTabRoute]);
 
   const goBack = useCallback(() => {
     const res = goBackInternal();
@@ -783,62 +893,83 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
   }, [goBackInternal, toast]);
 
-  const closeTab = useCallback((key: string) => {
-    const targetKey = tabKeyForPath(key);
-    if (targetKey === '/') return;
-    const act = tabActivitiesRef.current[targetKey];
+  const closeTab = useCallback((tabId: string) => {
+    const prev = openTabsRef.current;
+    const idx = prev.findIndex((t) => t.id === tabId);
+    if (idx < 0) return;
+    const act = tabActivitiesRef.current[tabId];
     if (act?.active && act.confirmCloseMsg) {
       if (!window.confirm(act.confirmCloseMsg)) return;
     }
-    const prev = openTabsRef.current;
-    const idx = prev.findIndex((t) => t.key === targetKey);
-    if (idx < 0) return;
-    const nextTabs = prev.filter((t) => t.key !== targetKey);
+    if (prev.length === 1) {
+      // Closing the sole remaining tab resets it cleanly to Home Overview
+      const homeTab = createWorkspaceTab(tabId, '/');
+      openTabsRef.current = [homeTab];
+      setOpenTabs([homeTab]);
+      setRoute({ path: '/', query: '', moduleFilter: undefined });
+      window.history.replaceState({ npRoot: true, path: '/' }, '', '#/');
+      return;
+    }
+    const nextTabs = prev.filter((t) => t.id !== tabId);
     openTabsRef.current = nextTabs;
     setOpenTabs(nextTabs);
     setTabActivities((cur) => {
-      if (!cur[targetKey]) return cur;
+      if (!cur[tabId]) return cur;
       const copy = { ...cur };
-      delete copy[targetKey];
+      delete copy[tabId];
       return copy;
     });
-    if (tabKeyForPath(routeRef.current.path) === targetKey) {
-      const fallback = nextTabs[Math.max(0, idx - 1)] || nextTabs[0] || buildWorkbenchTab('/');
-      navigate(fallback.path, { root: fallback.path === '/' });
+    if (activeTabIdRef.current === tabId) {
+      const fallback = nextTabs[Math.max(0, idx - 1)] || nextTabs[0];
+      activateTab(fallback.id);
     }
-  }, [navigate]);
+  }, [activateTab]);
 
-  const closeOtherTabs = useCallback((keepKey: string) => {
-    const keep = tabKeyForPath(keepKey);
+  const closeOtherTabs = useCallback((keepTabId: string) => {
     const prev = openTabsRef.current;
     const kept = prev.filter(
-      (t) => t.pinned || t.key === keep || Boolean(tabActivitiesRef.current[t.key]?.confirmCloseMsg && tabActivitiesRef.current[t.key]?.active),
+      (t) =>
+        t.id === keepTabId ||
+        Boolean(tabActivitiesRef.current[t.id]?.confirmCloseMsg && tabActivitiesRef.current[t.id]?.active),
     );
-    openTabsRef.current = kept;
-    setOpenTabs(kept);
-    const activeKey = tabKeyForPath(routeRef.current.path);
-    if (!kept.some((t) => t.key === activeKey)) {
-      navigate(keep, { root: keep === '/' });
+    const finalKept = kept.length > 0 ? kept : [createWorkspaceTab(`tab-${tabSeqRef.current++}`, '/')];
+    openTabsRef.current = finalKept;
+    setOpenTabs(finalKept);
+    if (!finalKept.some((t) => t.id === activeTabIdRef.current)) {
+      activateTab(finalKept[0].id);
     }
-  }, [navigate]);
+  }, [activateTab]);
 
   useEffect(() => {
-    const onAltTabKey = (e: KeyboardEvent) => {
-      if (!e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
-      if (e.key >= '1' && e.key <= '9') {
+    const onTabShortcut = (e: KeyboardEvent) => {
+      // Alt+1..9 switches workspace tabs directly
+      if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && e.key >= '1' && e.key <= '9') {
         const idx = Number(e.key) - 1;
         const tab = openTabsRef.current[idx];
         if (tab) {
           e.preventDefault();
-          navigate(tab.path, { root: tab.path === '/' });
+          activateTab(tab.id);
         }
+        return;
+      }
+      // Ctrl/Cmd + T opens a fresh free-choice New Tab (skip if typing inside xterm canvas)
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 't') {
+        const el = document.activeElement as HTMLElement | null;
+        if (el?.classList.contains('xterm-helper-textarea')) return;
+        e.preventDefault();
+        openNewTab('/new-tab');
       }
     };
-    window.addEventListener('keydown', onAltTabKey);
-    return () => window.removeEventListener('keydown', onAltTabKey);
-  }, [navigate]);
+    window.addEventListener('keydown', onTabShortcut);
+    return () => window.removeEventListener('keydown', onTabShortcut);
+  }, [activateTab, openNewTab]);
 
-  const canGoBack = navStack.length > 0 || !isPeerRootRoute(route.path, route.moduleFilter);
+  const activeRouteDerived = useMemo<RouteState>(() => {
+    const active = openTabs.find((t) => t.id === activeTabId);
+    return active ? { path: active.path, query: active.query, moduleFilter: active.moduleFilter } : route;
+  }, [openTabs, activeTabId, route]);
+
+  const canGoBack = navStack.length > 0 || !isPeerRootRoute(activeRouteDerived.path, activeRouteDerived.moduleFilter);
 
   const toggleTheme = useCallback(() => setTheme((t) => {
     const next = t === 'light' ? 'dark' : 'light';
@@ -860,7 +991,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         togglePrivacy,
         viewMode,
         setViewMode,
-        route,
+        route: activeRouteDerived,
         canGoBack,
         navigate,
         goBack,
@@ -887,8 +1018,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         overviewLoading,
         refreshOverview,
         openTabs,
+        activeTabId,
         tabActivities,
         setTabActivity,
+        openNewTab,
+        activateTab,
         closeTab,
         closeOtherTabs,
         pinnedToolIds,

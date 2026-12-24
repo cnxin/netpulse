@@ -45,6 +45,7 @@ import {
 import { Banner, PageHeader, Pill } from '../../components/ui';
 import { copyText } from '../../utils/format';
 import { useApp } from '../../context/AppContext';
+import { useTabScope } from '../../context/TabScopeContext';
 import {
   XtermPane,
   type SearchMatch,
@@ -353,9 +354,20 @@ function sleep(ms: number): Promise<void> {
 export const TerminalPage: React.FC = () => {
   const native = isTauriNative();
   const { toast, navigate, route, setTabActivity } = useApp();
-  const isPageVisible = route.path === '/tools/terminal';
+  const tabScope = useTabScope();
+  const isPageVisible = tabScope ? tabScope.isActive : route.path === '/tools/terminal';
   const isPageVisibleRef = useRef(isPageVisible);
   isPageVisibleRef.current = isPageVisible;
+  const setTabActivityStable = tabScope?.setActivity;
+  const reportTabActivity = useCallback(
+    (act: Parameters<typeof setTabActivity>[1]) => {
+      if (setTabActivityStable) setTabActivityStable(act);
+      else setTabActivity('/tools/terminal', act);
+    },
+    [setTabActivityStable, setTabActivity],
+  );
+  const reportTabActivityRef = useRef(reportTabActivity);
+  reportTabActivityRef.current = reportTabActivity;
   const [hasUnreadOutput, setHasUnreadOutput] = useState(false);
 
   // Persisted preferences
@@ -589,22 +601,22 @@ export const TerminalPage: React.FC = () => {
     return () => window.cancelAnimationFrame(raf);
   }, [isPageVisible, activeId, splitMode, secondaryId]);
 
-  // Publish live session count & unread badge to Topbar pill + Workbench tab bar
+  // Publish live session count & unread badge to Topbar pill + Workspace tab
   useEffect(() => {
     const openCount = tabs.filter((t) => t.status === 'open').length;
     if (openCount > 0) {
-      setTabActivity('/tools/terminal', {
+      reportTabActivity({
         active: true,
         label: hasUnreadOutput ? `${openCount} · 新输出` : `${openCount} 在线`,
         tone: hasUnreadOutput ? 'accent' : 'ok',
         confirmCloseMsg: `终端尚有 ${openCount} 个活跃连接，关闭标签将断开全部会话，确定关闭吗？`,
       });
     } else {
-      setTabActivity('/tools/terminal', null);
+      reportTabActivity(null);
     }
-  }, [tabs, hasUnreadOutput, setTabActivity]);
+  }, [tabs, hasUnreadOutput, reportTabActivity]);
 
-  // Close native handles only when the Terminal tab is explicitly closed or window exits
+  // Close native handles ONLY when the Terminal tab is truly unmounted (closed) or window exits
   useEffect(() => {
     const sessions = openSessionsRef.current;
     const onUnload = () => {
@@ -620,9 +632,9 @@ export const TerminalPage: React.FC = () => {
         void nativeBridge.termClose(sid).catch(() => {});
       }
       sessions.clear();
-      setTabActivity('/tools/terminal', null);
+      reportTabActivityRef.current(null);
     };
-  }, [setTabActivity]);
+  }, []);
 
   const refreshSerialPorts = useCallback(async () => {
     if (!native) return;

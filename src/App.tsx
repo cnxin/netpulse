@@ -1,12 +1,14 @@
-import React, { Suspense, lazy } from 'react';
-import { AppProvider, tabKeyForPath, useApp } from './context/AppContext';
+import React, { Suspense, lazy, useCallback, useMemo } from 'react';
+import { AppProvider, useApp, type TabActivity, type WorkbenchTab } from './context/AppContext';
 import { ClockProvider } from './context/ClockContext';
+import { TabScopeProvider } from './context/TabScopeContext';
 import { Layout } from './components/Layout';
 import { OverviewPage } from './pages/OverviewPage';
 import { ProbePage } from './pages/ProbePage';
 import { ToolboxPage } from './pages/ToolboxPage';
 import { DesktopPage } from './pages/DesktopPage';
 import { SettingsPage } from './pages/SettingsPage';
+import { NewTabPage } from './pages/NewTabPage';
 
 const DnsPage = lazy(() => import('./pages/tools/DnsPage').then((m) => ({ default: m.DnsPage })));
 const SiteCheckPage = lazy(() => import('./pages/tools/SiteCheckPage').then((m) => ({ default: m.SiteCheckPage })));
@@ -52,6 +54,7 @@ const WifiInfoPage = lazy(() => import('./pages/tools/WifiInfoPage').then((m) =>
 const TerminalPage = lazy(() => import('./pages/tools/TerminalPage').then((m) => ({ default: m.TerminalPage })));
 
 function renderPathPage(p: string): React.ReactNode {
+  if (p === '/new-tab') return <NewTabPage />;
   if (p === '/probe') return <ProbePage />;
   if (p === '/toolbox') return <ToolboxPage />;
   if (p === '/settings') return <SettingsPage />;
@@ -107,33 +110,53 @@ function renderPathPage(p: string): React.ReactNode {
   return <OverviewPage />;
 }
 
+const WorkspaceTabPane: React.FC<{
+  tab: WorkbenchTab;
+  isActive: boolean;
+  setTabActivity: (tabIdOrPath: string, activity: TabActivity | null) => void;
+}> = React.memo(({ tab, isActive, setTabActivity }) => {
+  const setActivity = useCallback(
+    (act: TabActivity | null) => setTabActivity(tab.id, act),
+    [tab.id, setTabActivity],
+  );
+  const tabRoute = useMemo(
+    () => ({ path: tab.path, query: tab.query, moduleFilter: tab.moduleFilter }),
+    [tab.path, tab.query, tab.moduleFilter],
+  );
+  const scopeValue = useMemo(
+    () => ({ tabId: tab.id, isActive, tabRoute, setActivity }),
+    [tab.id, isActive, tabRoute, setActivity],
+  );
+  return (
+    <div
+      className={`workbench-pane${isActive ? ' active' : ''}`}
+      style={{ display: isActive ? 'block' : 'none' }}
+      aria-hidden={!isActive}
+    >
+      <TabScopeProvider value={scopeValue}>
+        <Suspense fallback={<div className="card"><div className="empty-state">加载工具模块中...</div></div>}>
+          {renderPathPage(tab.path)}
+        </Suspense>
+      </TabScopeProvider>
+    </div>
+  );
+});
+
 const RouterView: React.FC = () => {
-  const { route, openTabs } = useApp();
-  const activeKey = tabKeyForPath(route.path);
+  const { openTabs, activeTabId, setTabActivity } = useApp();
 
-  // Render every open workbench tab in Keep-Alive mode so switching tools preserves
-  // live Terminal sessions, MTR rounds, Bench runs, scans, and unsaved form drafts.
-  const tabsToRender = openTabs.some((t) => t.key === activeKey)
-    ? openTabs
-    : [...openTabs, { key: activeKey, path: activeKey, title: activeKey }];
-
+  // Render every open workspace tab keyed by unique `tab.id` so users can freely open
+  // independent instances (even multiple MTR/Terminal tabs) with full Keep-Alive persistence.
   return (
     <>
-      {tabsToRender.map((tab) => {
-        const isActive = tab.key === activeKey;
-        return (
-          <div
-            key={tab.key}
-            className={`workbench-pane${isActive ? ' active' : ''}`}
-            style={{ display: isActive ? 'block' : 'none' }}
-            aria-hidden={!isActive}
-          >
-            <Suspense fallback={<div className="card"><div className="empty-state">加载工具模块中...</div></div>}>
-              {renderPathPage(tab.path)}
-            </Suspense>
-          </div>
-        );
-      })}
+      {openTabs.map((tab) => (
+        <WorkspaceTabPane
+          key={tab.id}
+          tab={tab}
+          isActive={tab.id === activeTabId}
+          setTabActivity={setTabActivity}
+        />
+      ))}
     </>
   );
 };

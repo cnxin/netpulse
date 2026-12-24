@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { CLIENT_VERSION, RELEASES_URL } from '../data/tools';
 import { useApp } from '../context/AppContext';
+import { useTabScope } from '../context/TabScopeContext';
 import {
   isTauriNative,
   nativeBridge,
@@ -104,6 +105,16 @@ const HopSparkline: React.FC<{ values: Array<number | null>; maxMs: number }> = 
 
 export const ProbePage: React.FC = () => {
   const { route, privacy, setTabActivity } = useApp();
+  const tabScope = useTabScope();
+  const setTabActivityStable = tabScope?.setActivity;
+  const reportTabActivityRef = useRef((act: Parameters<typeof setTabActivity>[1]) => {
+    if (setTabActivityStable) setTabActivityStable(act);
+    else setTabActivity('/probe', act);
+  });
+  reportTabActivityRef.current = (act) => {
+    if (setTabActivityStable) setTabActivityStable(act);
+    else setTabActivity('/probe', act);
+  };
   const isNative = isTauriNative();
   const [execMode, setExecMode] = useState<ExecMode>(() => (isNative ? 'native' : 'browser'));
   const [engineMenuOpen, setEngineMenuOpen] = useState(false);
@@ -166,14 +177,14 @@ export const ProbePage: React.FC = () => {
         void nativeBridge.mtrCancel().catch(() => {});
         void nativeBridge.tracerouteCancel().catch(() => {});
       }
-      setTabActivity('/probe', null);
+      reportTabActivityRef.current(null);
     };
-  }, [isNative, setTabActivity]);
+  }, [isNative]);
 
-  // Publish live activity to Workbench Tab Bar while Ping / TCPing / MTR runs in background
+  // Publish live activity to Workspace Tab while Ping / TCPing / MTR runs in background
   useEffect(() => {
     if (!running) {
-      setTabActivity('/probe', null);
+      reportTabActivityRef.current(null);
       return;
     }
     const label =
@@ -182,8 +193,8 @@ export const ProbePage: React.FC = () => {
         : kind === 'tcping'
           ? 'TCPing'
           : 'Ping';
-    setTabActivity('/probe', { active: true, label, tone: 'accent' });
-  }, [running, kind, mtrMeta?.round, setTabActivity]);
+    reportTabActivityRef.current({ active: true, label, tone: 'accent' });
+  }, [running, kind, mtrMeta?.round]);
 
   const parsed = useMemo(() => parseHostPort(target), [target]);
   const effectivePort = useMemo(() => {

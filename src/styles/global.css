@@ -1984,20 +1984,18 @@ table.np-table tr:hover td {
   }
 }
 
-/* ==================== Multi-Tool Workbench Tab Bar ==================== */
-.workbench-tabs {
-  position: sticky;
-  top: var(--topbar-h);
-  z-index: 18;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 6px 20px;
-  background: var(--bg);
-  border-bottom: 1px solid var(--border);
-  min-height: 40px;
+/* ==================== Multi-Tool Top-Bar Free Workspace Tabs ==================== */
+.topbar-mobile-title {
+  display: none;
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--ink);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
-.workbench-tabs-scroll {
+.topbar-tabs {
   display: flex;
   align-items: center;
   gap: 5px;
@@ -2006,17 +2004,21 @@ table.np-table tr:hover td {
   overflow-x: auto;
   scrollbar-width: none;
   -ms-overflow-style: none;
+  padding: 2px 0;
 }
-.workbench-tabs-scroll::-webkit-scrollbar {
+.topbar-tabs::-webkit-scrollbar {
   display: none;
+}
+.search-trigger-compact {
+  width: 176px;
 }
 .wb-tab {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  height: 28px;
+  height: 31px;
   padding: 0 10px;
-  border-radius: 8px;
+  border-radius: 9px;
   border: 1px solid transparent;
   background: transparent;
   color: var(--ink-2);
@@ -2033,11 +2035,30 @@ table.np-table tr:hover td {
   color: var(--ink);
 }
 .wb-tab.active {
-  background: var(--surface);
+  background: var(--surface-2);
   color: var(--ink);
   font-weight: 600;
   border-color: var(--border-strong);
   box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04);
+}
+.wb-tab-plus {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  border: 1px dashed var(--border-strong);
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
+}
+.wb-tab-plus:hover {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
 }
 .wb-tab-icon {
   display: inline-flex;
@@ -2048,7 +2069,7 @@ table.np-table tr:hover td {
   color: var(--accent);
 }
 .wb-tab-title {
-  max-width: 132px;
+  max-width: 126px;
   overflow: hidden;
   text-overflow: ellipsis;
 }
@@ -2105,22 +2126,26 @@ table.np-table tr:hover td {
   color: var(--ink);
   opacity: 1;
 }
-.wb-tab-clear {
-  flex-shrink: 0;
-  height: 26px;
-  padding: 0 9px;
-  border-radius: 7px;
-  border: 1px solid var(--border);
-  background: var(--surface);
-  color: var(--muted);
-  font-size: 11.5px;
-  cursor: pointer;
-  white-space: nowrap;
-}
-.wb-tab-clear:hover {
+
+.newtab-item-btn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid transparent;
+  background: transparent;
   color: var(--ink);
-  border-color: var(--border-strong);
+  font-size: 12.5px;
+  text-align: left;
+  cursor: pointer;
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+.newtab-item-btn:hover {
   background: var(--surface-2);
+  border-color: var(--border);
 }
 
 .tool-pin-btn {
@@ -2147,7 +2172,10 @@ table.np-table tr:hover td {
 }
 
 @media (max-width: 768px) {
-  .workbench-tabs {
+  .topbar-tabs {
     display: none;
+  }
+  .topbar-mobile-title {
+    display: block;
   }
 }

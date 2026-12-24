@@ -3,18 +3,18 @@ import {
   Activity,
   ArrowLeft,
   BellRing,
-  ChevronRight,
   Clock,
-  Cpu,
   Download,
   Eye,
   EyeOff,
   Home,
   LayoutGrid,
   Moon,
+  Plus,
   Radar,
   Search,
   Settings,
+  Sparkles,
   Sun,
   Terminal,
   X,
@@ -29,7 +29,7 @@ import {
   findModule,
   findTool,
 } from '../data/tools';
-import { tabKeyForPath, useApp } from '../context/AppContext';
+import { useApp } from '../context/AppContext';
 import { formatClockInZone, useClock } from '../context/ClockContext';
 import { CommandPalette } from './CommandPalette';
 import { ToolGlyph } from './ui';
@@ -51,24 +51,28 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
     monitorRunning,
     monitorTargets,
     monitorStates,
-    overview,
     openTabs,
+    activeTabId,
     tabActivities,
+    openNewTab,
+    activateTab,
     closeTab,
-    closeOtherTabs,
   } = useApp();
   const clock = useClock();
   const topClock = formatClockInZone(clock.nowUtcMs, clock.primaryTz, clock.use12h);
-  const activeTabKey = tabKeyForPath(route.path);
-  const termActivity = tabActivities['/tools/terminal'];
 
   const isTool = route.path.startsWith('/tools/');
   const toolId = isTool ? route.path.split('/')[2] : '';
   const activeTool = toolId ? findTool(toolId) : undefined;
-  const activeModule = activeTool ? findModule(activeTool.module) : route.moduleFilter ? findModule(route.moduleFilter as never) : undefined;
+  const activeModule = activeTool
+    ? findModule(activeTool.module)
+    : route.moduleFilter
+      ? findModule(route.moduleFilter as never)
+      : undefined;
 
   const native = isTauriNative();
   const isHome = route.path === '/' || route.path === '';
+  const isNewTab = route.path === '/new-tab';
   const isProbe = route.path === '/probe';
   const isToolbox = route.path === '/toolbox';
   const isDesktop = route.path === '/desktop';
@@ -77,13 +81,50 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
   const monDown = monitorTargets.filter((t) => monitorStates[t.id]?.lastOk === false).length;
   const monOk = monitorTargets.filter((t) => monitorStates[t.id]?.lastOk === true).length;
 
-  const primaryPrefixTag = overview.sysInfo?.primaryCidr
-    ? `/${overview.sysInfo.primaryCidr.split('/')[1] ?? '24'}`
-    : 'LAN';
+  // Find any active Terminal tab across the workspace for sidebar/topbar quick jump
+  const liveTermTab = openTabs.find((t) => t.path === '/tools/terminal' && tabActivities[t.id]?.active);
+  const liveTermAct = liveTermTab ? tabActivities[liveTermTab.id] : undefined;
 
   const navClick = (e: React.MouseEvent, path: string, moduleFilter?: string, root = false) => {
     e.preventDefault();
-    navigate(path, { moduleFilter, root });
+    const wantNewTab = e.ctrlKey || e.metaKey;
+    navigate(path, { moduleFilter, root: wantNewTab ? false : root, newTab: wantNewTab });
+  };
+
+  const navMiddleClick = (e: React.MouseEvent, path: string, moduleFilter?: string) => {
+    if (e.button === 1) {
+      e.preventDefault();
+      openNewTab(path, { moduleFilter });
+    }
+  };
+
+  const mobilePageTitle = isHome
+    ? '网络概览'
+    : isNewTab
+      ? '新标签页'
+      : isProbe
+        ? '连通诊断 / MTR'
+        : isSettings
+          ? '设置与更新'
+          : isDesktop
+            ? native
+              ? '本机能力与下载'
+              : '客户端专属'
+            : activeTool
+              ? activeTool.shortTitle
+              : activeModule
+                ? activeModule.title
+                : '工具箱';
+
+  const renderTabIcon = (iconId?: string) => {
+    if (iconId === 'home') return <Home size={13} />;
+    if (iconId === 'new-tab') return <Sparkles size={13} />;
+    if (iconId === 'probe') return <Activity size={13} />;
+    if (iconId === 'toolbox') return <LayoutGrid size={13} />;
+    if (iconId === 'settings') return <Settings size={13} />;
+    if (iconId === 'desktop') return <Download size={13} />;
+    if (iconId) return <ToolGlyph id={iconId} size={13} />;
+    return <LayoutGrid size={13} />;
   };
 
   return (
@@ -96,81 +137,82 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
               NetPulse
               <span className="brand-tag">{native ? 'v3' : 'Web'}</span>
             </div>
-            <div className="brand-sub">网络诊断与开发工具箱</div>
+            <div className="brand-sub">网络诊断与运维工作台</div>
           </div>
         </a>
 
         <nav className="sidebar-nav">
-          <div className="nav-group-label">工作台</div>
-          <a href="#/" className={`nav-item${isHome ? ' active' : ''}`} onClick={(e) => navClick(e, '/', undefined, true)}>
+          <div className="nav-group-label">常用直达</div>
+          <a
+            href="#/"
+            className={`nav-item${isHome ? ' active' : ''}`}
+            onClick={(e) => navClick(e, '/', undefined, true)}
+            onMouseDown={(e) => navMiddleClick(e, '/')}
+          >
             <Home size={16} />
             <span>{native ? '网络概览' : '概览与 IPv6'}</span>
             {!native && <span className="nav-dot" title="纯静态在线" />}
           </a>
-          {native && (
-            <a href="#/tools/lan-scan" className={`nav-item${toolId === 'lan-scan' ? ' active' : ''}`} onClick={(e) => navClick(e, '/tools/lan-scan', undefined, true)}>
-              <Radar size={16} />
-              <span>局域网扫描</span>
-              <span className="nav-count mono">{primaryPrefixTag}</span>
-            </a>
-          )}
-          <a href="#/probe" className={`nav-item${isProbe ? ' active' : ''}`} onClick={(e) => navClick(e, '/probe', undefined, true)}>
+          <a
+            href="#/probe"
+            className={`nav-item${isProbe ? ' active' : ''}`}
+            onClick={(e) => navClick(e, '/probe', undefined, true)}
+            onMouseDown={(e) => navMiddleClick(e, '/probe')}
+          >
             <Activity size={16} />
-            <span>连通诊断</span>
+            <span>连通诊断 / MTR</span>
             <span className="nav-count">{native ? 'MTR' : 'Ping'}</span>
           </a>
           {native && (
             <>
-              <a href="#/tools/terminal" className={`nav-item${toolId === 'terminal' ? ' active' : ''}`} onClick={(e) => navClick(e, '/tools/terminal')}>
+              <a
+                href="#/tools/terminal"
+                className={`nav-item${toolId === 'terminal' ? ' active' : ''}`}
+                onClick={(e) => navClick(e, '/tools/terminal')}
+                onMouseDown={(e) => navMiddleClick(e, '/tools/terminal')}
+              >
                 <Terminal size={16} />
                 <span>运维终端</span>
-                <span className="nav-count" style={termActivity?.active ? { color: 'var(--ok)', fontWeight: 700 } : undefined}>
-                  {termActivity?.active ? `${termActivity.label || '在线'}` : 'SSH'}
+                <span className="nav-count" style={liveTermAct?.active ? { color: 'var(--ok)', fontWeight: 700 } : undefined}>
+                  {liveTermAct?.active ? liveTermAct.label || '在线' : 'SSH'}
                 </span>
               </a>
-              <a href="#/tools/sys-info" className={`nav-item${toolId === 'sys-info' ? ' active' : ''}`} onClick={(e) => navClick(e, '/tools/sys-info')}>
-                <Cpu size={16} />
-                <span>本机与路由</span>
-                <span className="nav-count">端口</span>
-              </a>
-              <a href="#/tools/monitor" className={`nav-item${toolId === 'monitor' ? ' active' : ''}`} onClick={(e) => navClick(e, '/tools/monitor')}>
+              <a
+                href="#/tools/monitor"
+                className={`nav-item${toolId === 'monitor' ? ' active' : ''}`}
+                onClick={(e) => navClick(e, '/tools/monitor')}
+                onMouseDown={(e) => navMiddleClick(e, '/tools/monitor')}
+              >
                 <BellRing size={16} />
-                <span>后台掉线监控</span>
+                <span>掉线监控</span>
                 <span className="nav-count">{monitorRunning ? (monDown > 0 ? `${monDown}异常` : '运行中') : '待机'}</span>
               </a>
             </>
           )}
-          <a
-            href="#/tools/cutover-clock"
-            className={`nav-item${toolId === 'cutover-clock' ? ' active' : ''}`}
-            onClick={(e) => navClick(e, '/tools/cutover-clock')}
-          >
-            <Clock size={16} />
-            <span>割接时钟</span>
-            <span className="nav-count mono" style={{ fontVariantNumeric: 'tabular-nums' }}>
-              {clock.countdown.active ? clock.countdownDisplay.replace(' ', '') : topClock.time.slice(0, 8)}
-            </span>
-          </a>
 
-          <div className="nav-group-label">工具模块</div>
+          <div className="nav-group-label">功能分类 · 6 类</div>
           <a
             href="#/toolbox"
             className={`nav-item${isToolbox && !route.moduleFilter ? ' active' : ''}`}
             onClick={(e) => navClick(e, '/toolbox', undefined, true)}
+            onMouseDown={(e) => navMiddleClick(e, '/toolbox')}
           >
             <LayoutGrid size={16} />
-            <span>全部模块</span>
-            <span className="nav-count">{WEB_TOOLS.length}</span>
+            <span>全部工具</span>
+            <span className="nav-count">{WEB_TOOLS.length + 1}</span>
           </a>
           {TOOL_MODULES.map((m) => {
-            const count = WEB_TOOLS.filter((t) => t.module === m.id).length;
-            const active = (isToolbox && route.moduleFilter === m.id) || activeTool?.module === m.id;
+            const baseCount = WEB_TOOLS.filter((t) => t.module === m.id).length;
+            const displayCount = m.id === 'diag' ? baseCount + 1 : baseCount;
+            const active = (isToolbox && route.moduleFilter === m.id) || activeTool?.module === m.id || (m.id === 'diag' && isProbe);
             return (
               <a
                 key={m.id}
                 href={`#/toolbox?m=${m.id}`}
                 className={`nav-item${active ? ' active' : ''}`}
                 onClick={(e) => navClick(e, '/toolbox', m.id)}
+                onMouseDown={(e) => navMiddleClick(e, '/toolbox', m.id)}
+                title={`${m.title}（中键或 Ctrl+点击在新标签打开）`}
               >
                 <span
                   style={{
@@ -184,13 +226,30 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
                   }}
                 />
                 <span>{m.title}</span>
-                <span className="nav-count">{count}</span>
+                <span className="nav-count">{displayCount}</span>
               </a>
             );
           })}
 
           <div className="nav-group-label">系统与更多</div>
-          <a href="#/settings" className={`nav-item${isSettings ? ' active' : ''}`} onClick={(e) => navClick(e, '/settings', undefined, true)}>
+          <a
+            href="#/tools/cutover-clock"
+            className={`nav-item${toolId === 'cutover-clock' ? ' active' : ''}`}
+            onClick={(e) => navClick(e, '/tools/cutover-clock')}
+            onMouseDown={(e) => navMiddleClick(e, '/tools/cutover-clock')}
+          >
+            <Clock size={16} />
+            <span>割接时钟</span>
+            <span className="nav-count mono" style={{ fontVariantNumeric: 'tabular-nums' }}>
+              {clock.countdown.active ? clock.countdownDisplay.replace(' ', '') : topClock.time.slice(0, 8)}
+            </span>
+          </a>
+          <a
+            href="#/settings"
+            className={`nav-item${isSettings ? ' active' : ''}`}
+            onClick={(e) => navClick(e, '/settings', undefined, true)}
+            onMouseDown={(e) => navMiddleClick(e, '/settings')}
+          >
             <Settings size={16} />
             <span>设置与更新</span>
           </a>
@@ -211,13 +270,14 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
             </a>
           )}
           <div className="sidebar-meta">
-            <span>{native ? '本地执行 · 零上传' : '纯静态 · 零上传'}</span>
+            <span>{native ? '本地直连 · 零上传' : '纯静态 · 零上传'}</span>
             <span className="mono">{WEB_VERSION}</span>
           </div>
         </div>
       </aside>
 
       <div className="main-col">
+        {/* SINGLE ULTRA-CLEAN TOP CHROME: Desktop Free Workspace Tabs + "+" | Mobile Title | Right Compact Tools */}
         <header className="topbar">
           {canGoBack ? (
             <button type="button" className="topbar-back" onClick={goBack} aria-label="返回上一页">
@@ -232,36 +292,97 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
             />
           )}
 
-          <div className="breadcrumb">
-            {isHome && <span className="crumb-current">网络概览</span>}
-            {isProbe && <span className="crumb-current">连通诊断（Ping / TCPing / MTR）</span>}
-            {isSettings && <span className="crumb-current">设置与更新</span>}
-            {isDesktop && <span className="crumb-current">{native ? '本机能力清单与下载' : '客户端专属与下载'}</span>}
-            {isToolbox && (
-              <>
-                <button type="button" onClick={() => navigate('/toolbox', { root: true })}>工具箱</button>
-                <ChevronRight size={13} />
-                <span className="crumb-current">{activeModule ? activeModule.title : '全部模块'}</span>
-              </>
-            )}
-            {activeTool && (
-              <>
-                <button type="button" onClick={() => navigate('/toolbox', { root: true })}>工具箱</button>
-                <ChevronRight size={13} />
-                {activeModule && (
-                  <>
-                    <button type="button" onClick={() => navigate('/toolbox', { moduleFilter: activeModule.id })}>
-                      {activeModule.title}
+          {/* Mobile compact title (hidden on desktop where tabs take the top bar) */}
+          <div className="topbar-mobile-title">{mobilePageTitle}</div>
+
+          {/* Desktop Browser/Terminal-Style Free Workspace Tab Strip + "+" Button */}
+          <div className="topbar-tabs" role="tablist" aria-label="自由多标签工作台">
+            {openTabs.map((tab, idx) => {
+              const isActive = tab.id === activeTabId;
+              const act = tabActivities[tab.id];
+              return (
+                <div
+                  key={tab.id}
+                  role="tab"
+                  aria-selected={isActive}
+                  className={`wb-tab${isActive ? ' active' : ''}`}
+                  title={`${tab.title}${idx < 9 ? ` (Alt+${idx + 1})` : ''} · 中键关闭`}
+                  onClick={() => activateTab(tab.id)}
+                  onMouseDown={(e) => {
+                    if (e.button === 1) {
+                      e.preventDefault();
+                      closeTab(tab.id);
+                    }
+                  }}
+                >
+                  <span className="wb-tab-icon">{renderTabIcon(tab.iconId)}</span>
+                  <span className="wb-tab-title">{tab.title}</span>
+                  {act?.active && (
+                    <span className={`wb-tab-badge ${act.tone || 'ok'}`} title={act.label || '运行中'}>
+                      <span className="wb-tab-dot" />
+                      {act.label && <span>{act.label}</span>}
+                    </span>
+                  )}
+                  {(openTabs.length > 1 || tab.path !== '/') && (
+                    <button
+                      type="button"
+                      className="wb-tab-close"
+                      aria-label={`关闭 ${tab.title}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        closeTab(tab.id);
+                      }}
+                    >
+                      <X size={11} />
                     </button>
-                    <ChevronRight size={13} />
-                  </>
-                )}
-                <span className="crumb-current">{activeTool.title}</span>
-              </>
-            )}
+                  )}
+                </div>
+              );
+            })}
+            <button
+              type="button"
+              className="wb-tab-plus"
+              onClick={() => openNewTab('/new-tab')}
+              title={`新建自由标签页 (${isMac ? '⌘T' : 'Ctrl+T'}) — 自由选择要显示的工具`}
+              aria-label="新建自由标签页"
+            >
+              <Plus size={14} />
+            </button>
           </div>
 
           <div className="topbar-right">
+            {native && liveTermTab && liveTermTab.id !== activeTabId && (
+              <button
+                type="button"
+                className="topbar-pill"
+                onClick={() => activateTab(liveTermTab.id)}
+                style={{
+                  borderColor: liveTermAct?.tone === 'accent' ? 'var(--accent)' : 'var(--ok)',
+                  color: liveTermAct?.tone === 'accent' ? 'var(--accent)' : 'var(--ok)',
+                  fontWeight: 600,
+                }}
+                title="点击切回活跃终端标签"
+              >
+                <Terminal size={12} />
+                <span>终端 · {liveTermAct?.label || '在线'}</span>
+              </button>
+            )}
+            {native && monitorRunning && (
+              <button
+                type="button"
+                className="topbar-pill"
+                onClick={() => navigate('/tools/monitor')}
+                style={{
+                  borderColor: monDown > 0 ? 'var(--err)' : 'var(--ok)',
+                  color: monDown > 0 ? 'var(--err)' : 'var(--ok)',
+                  fontWeight: 600,
+                }}
+                title="点击查看全局后台监控详情"
+              >
+                <BellRing size={12} />
+                {monDown > 0 ? `告警 ${monDown}` : `监控 ${monOk}/${monitorTargets.length}`}
+              </button>
+            )}
             <button
               type="button"
               className="topbar-pill mono"
@@ -296,41 +417,9 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
                 </span>
               )}
             </button>
-            {native && termActivity?.active && (
-              <button
-                type="button"
-                className="topbar-pill"
-                onClick={() => navigate('/tools/terminal')}
-                style={{
-                  borderColor: termActivity.tone === 'accent' ? 'var(--accent)' : 'var(--ok)',
-                  color: termActivity.tone === 'accent' ? 'var(--accent)' : 'var(--ok)',
-                  fontWeight: 600,
-                }}
-                title="点击切回活跃终端会话（切页不断线）"
-              >
-                <Terminal size={12} />
-                <span>终端 · {termActivity.label || '在线'}</span>
-              </button>
-            )}
-            {native && monitorRunning && (
-              <button
-                type="button"
-                className="topbar-pill"
-                onClick={() => navigate('/tools/monitor')}
-                style={{
-                  borderColor: monDown > 0 ? 'var(--err)' : 'var(--ok)',
-                  color: monDown > 0 ? 'var(--err)' : 'var(--ok)',
-                  fontWeight: 600,
-                }}
-                title="点击查看全局后台监控详情"
-              >
-                <BellRing size={12} />
-                {monDown > 0 ? `监控告警 ${monDown} 异常` : `监控中 ${monOk}/${monitorTargets.length}`}
-              </button>
-            )}
-            <button type="button" className="search-trigger" onClick={() => setPaletteOpen(true)} aria-label="搜索工具">
-              <Search size={15} />
-              <span className="search-text">搜索工具、IP 或域名...</span>
+            <button type="button" className="search-trigger search-trigger-compact" onClick={() => setPaletteOpen(true)} aria-label="搜索工具">
+              <Search size={14} />
+              <span className="search-text">搜索工具...</span>
               <kbd>{isMac ? '⌘K' : 'Ctrl K'}</kbd>
             </button>
             <button
@@ -340,7 +429,7 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
               title={privacy ? '已开启隐私脱敏（点击显示真实 IP）' : '一键隐私脱敏（隐藏公网 IP）'}
               aria-label="隐私脱敏"
             >
-              {privacy ? <EyeOff size={16} /> : <Eye size={16} />}
+              {privacy ? <EyeOff size={15} /> : <Eye size={15} />}
             </button>
             <button
               type="button"
@@ -349,81 +438,10 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
               title={theme === 'light' ? '切换深色主题' : '切换浅色主题'}
               aria-label="切换主题"
             >
-              {theme === 'light' ? <Moon size={16} /> : <Sun size={16} />}
+              {theme === 'light' ? <Moon size={15} /> : <Sun size={15} />}
             </button>
           </div>
         </header>
-
-        {openTabs.length > 1 && (
-          <div className="workbench-tabs" role="tablist" aria-label="已打开的工具标签（切页保活）">
-            <div className="workbench-tabs-scroll">
-              {openTabs.map((tab, idx) => {
-                const isActive = tab.key === activeTabKey;
-                const act = tabActivities[tab.key];
-                const renderTabIcon = () => {
-                  if (tab.iconId === 'home') return <Home size={13} />;
-                  if (tab.iconId === 'probe') return <Activity size={13} />;
-                  if (tab.iconId === 'toolbox') return <LayoutGrid size={13} />;
-                  if (tab.iconId === 'settings') return <Settings size={13} />;
-                  if (tab.iconId === 'desktop') return <Download size={13} />;
-                  if (tab.iconId) return <ToolGlyph id={tab.iconId} size={13} />;
-                  return null;
-                };
-                return (
-                  <div
-                    key={tab.key}
-                    role="tab"
-                    aria-selected={isActive}
-                    className={`wb-tab${isActive ? ' active' : ''}`}
-                    title={`${tab.title}${idx < 9 ? ` (Alt+${idx + 1})` : ''} · 中键关闭`}
-                    onClick={() => navigate(tab.path, { root: tab.path === '/' })}
-                    onMouseDown={(e) => {
-                      if (e.button === 1 && !tab.pinned) {
-                        e.preventDefault();
-                        closeTab(tab.key);
-                      }
-                    }}
-                  >
-                    <span className="wb-tab-icon">{renderTabIcon()}</span>
-                    <span className="wb-tab-title">{tab.title}</span>
-                    {act?.active && (
-                      <span
-                        className={`wb-tab-badge ${act.tone || 'ok'}`}
-                        title={act.label ? `运行中：${act.label}` : '运行中'}
-                      >
-                        <span className="wb-tab-dot" />
-                        {act.label && <span>{act.label}</span>}
-                      </span>
-                    )}
-                    {!tab.pinned && (
-                      <button
-                        type="button"
-                        className="wb-tab-close"
-                        aria-label={`关闭 ${tab.title}`}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          closeTab(tab.key);
-                        }}
-                      >
-                        <X size={11} />
-                      </button>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-            {openTabs.length >= 3 && (
-              <button
-                type="button"
-                className="wb-tab-clear"
-                onClick={() => closeOtherTabs(activeTabKey)}
-                title="关闭其他空闲标签（保留首页、当前页及活跃终端）"
-              >
-                关闭其他
-              </button>
-            )}
-          </div>
-        )}
 
         <main className="content-wrap">{children}</main>
       </div>

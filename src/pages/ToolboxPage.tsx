@@ -1,18 +1,20 @@
 import React, { useMemo, useState } from 'react';
 import {
+  Activity,
   ArrowLeft,
   Calculator,
   ChevronRight,
+  Compass,
   Globe,
   Pin,
   Radar,
   Search,
-  Terminal,
   Wrench,
   X,
 } from 'lucide-react';
 import { TOOL_MODULES, WEB_TOOLS, findTool, type ModuleId, type WebToolMeta } from '../data/tools';
 import { useApp } from '../context/AppContext';
+import { useTabScope } from '../context/TabScopeContext';
 import { isTauriNative } from '../services/nativeBridge';
 import { readStorage, writeStorage } from '../utils/format';
 import { PageHeader, Pill, ToolGlyph } from '../components/ui';
@@ -23,11 +25,12 @@ const DEFAULT_RECENT_IDS = ['tls-cert', 'port-scan', 'subnet', 'config-lint'];
 const ModuleGlyph: React.FC<{ id: ModuleId; size?: number }> = ({ id, size = 20 }) => {
   const p = { size, strokeWidth: 1.9 };
   switch (id) {
-    case 'perf': return <Radar {...p} />;
-    case 'domain': return <Globe {...p} />;
-    case 'dev': return <Terminal {...p} />;
-    case 'calc': return <Calculator {...p} />;
+    case 'diag': return <Activity {...p} />;
+    case 'scan': return <Radar {...p} />;
     case 'ops': return <Wrench {...p} />;
+    case 'debug': return <Compass {...p} />;
+    case 'domain': return <Globe {...p} />;
+    case 'calc': return <Calculator {...p} />;
   }
 };
 
@@ -35,6 +38,7 @@ export const ToolboxPage: React.FC = () => {
   const {
     route,
     navigate,
+    openNewTab,
     toast,
     hasUnseenToolBadge,
     markToolBadgeSeen,
@@ -43,12 +47,14 @@ export const ToolboxPage: React.FC = () => {
     isToolPinned,
     togglePinTool,
   } = useApp();
+  const tabScope = useTabScope();
+  const effectiveRoute = tabScope?.tabRoute ?? route;
   const [recentIds, setRecentIds] = useState<string[]>(() => {
     const saved = readStorage<string[]>(RECENT_TOOLS_KEY, DEFAULT_RECENT_IDS);
     return Array.isArray(saved) && saved.length > 0 ? saved : DEFAULT_RECENT_IDS;
   });
 
-  const activeModId = (route.moduleFilter as ModuleId | undefined) || null;
+  const activeModId = (effectiveRoute.moduleFilter as ModuleId | undefined) || null;
   const activeMod = useMemo(
     () => (activeModId ? TOOL_MODULES.find((m) => m.id === activeModId) ?? null : null),
     [activeModId],
@@ -65,7 +71,8 @@ export const ToolboxPage: React.FC = () => {
       writeStorage(RECENT_TOOLS_KEY, next);
       return next;
     });
-    navigate(`/tools/${t.id}`);
+    const wantNewTab = e.ctrlKey || e.metaKey;
+    navigate(`/tools/${t.id}`, { newTab: wantNewTab });
   };
 
   const recentTools = useMemo(() => {
@@ -136,7 +143,18 @@ export const ToolboxPage: React.FC = () => {
   const renderToolCard = (t: WebToolMeta) => {
     const pinned = isToolPinned(t.id);
     return (
-      <a key={t.id} href={`#/tools/${t.id}`} className="tool-sub-card" onClick={(e) => openTool(e, t)}>
+      <a
+        key={t.id}
+        href={`#/tools/${t.id}`}
+        className="tool-sub-card"
+        onClick={(e) => openTool(e, t)}
+        onMouseDown={(e) => {
+          if (e.button === 1) {
+            e.preventDefault();
+            openNewTab(`/tools/${t.id}`);
+          }
+        }}
+      >
         {hasDot(t) && <span className="tool-update-dot" title="近期已升级（点击进入后消除）" aria-label="近期已升级" />}
         <div className="row" style={{ justifyContent: 'space-between', gap: 8 }}>
           <div className="row" style={{ gap: 10, minWidth: 0, flex: 1 }}>
@@ -228,7 +246,52 @@ export const ToolboxPage: React.FC = () => {
           <div className="page-header-actions">{searchBox}</div>
         </div>
 
-        <div className="tool-sub-grid">{moduleTools.map(renderToolCard)}</div>
+        <div className="tool-sub-grid">
+          {activeMod.id === 'diag' && (
+            <a
+              href="#/probe"
+              className="tool-sub-card"
+              onClick={(e) => {
+                e.preventDefault();
+                navigate('/probe', { newTab: e.ctrlKey || e.metaKey });
+              }}
+              onMouseDown={(e) => {
+                if (e.button === 1) {
+                  e.preventDefault();
+                  openNewTab('/probe');
+                }
+              }}
+            >
+              <div className="row" style={{ justifyContent: 'space-between', gap: 8 }}>
+                <div className="row" style={{ gap: 10, minWidth: 0, flex: 1 }}>
+                  <span className="tool-icon accent"><Activity size={17} /></span>
+                  <span className="tool-card-title" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                    连通诊断 (Ping / TCPing / MTR)
+                  </span>
+                </div>
+                <div className="row" style={{ gap: 4, flexShrink: 0 }}>
+                  <Pill tone="accent" sq>核心诊断</Pill>
+                  <button
+                    type="button"
+                    className={`tool-pin-btn${isToolPinned('probe') ? ' pinned' : ''}`}
+                    title={isToolPinned('probe') ? '取消固定到首页概览' : '固定到首页概览'}
+                    onClick={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      const pinned = isToolPinned('probe');
+                      togglePinTool('probe');
+                      toast(pinned ? '已从首页取消固定：连通诊断 / MTR' : '已固定到首页概览：连通诊断 / MTR');
+                    }}
+                  >
+                    <Pin size={12} />
+                  </button>
+                </div>
+              </div>
+              <div className="tool-sub-desc">真 ICMP Ping、任意端口 TCPing 与 WinMTR 级持续实时多跳 MTR 分析</div>
+            </a>
+          )}
+          {moduleTools.map(renderToolCard)}
+        </div>
       </div>
     );
   }
@@ -248,7 +311,8 @@ export const ToolboxPage: React.FC = () => {
 
       <div className="mod-hub-grid">
         {TOOL_MODULES.map((m) => {
-          const count = WEB_TOOLS.filter((t) => t.module === m.id).length;
+          const baseCount = WEB_TOOLS.filter((t) => t.module === m.id).length;
+          const count = m.id === 'diag' ? baseCount + 1 : baseCount;
           return (
             <button
               key={m.id}

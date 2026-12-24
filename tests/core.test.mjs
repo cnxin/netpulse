@@ -341,7 +341,7 @@ describe('neteng offline helpers (v1.1.0)', () => {
     const html = formatHtmlReport(diff);
     assert.ok(html.includes('&lt;script&gt;'));
     assert.ok(!html.includes('<script>x</script>'));
-    assert.equal(TOOL_MODULES.length, 5);
+    assert.equal(TOOL_MODULES.length, 6);
     assert.equal(WEB_TOOLS.length, 42);
     for (const id of [
       'lan-scan',

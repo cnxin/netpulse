@@ -1822,7 +1822,7 @@ checksum = "743fb55ba31b18fb1ecef6bdc9aa2743314978ac084044301a7eee33fb99a20d"
 
 [[package]]
 name = "netpulse-cli"
-version = "3.0.0-alpha.15"
+version = "3.0.0-alpha.16"
 dependencies = [
  "clap",
  "crossterm",
@@ -1835,7 +1835,7 @@ dependencies = [
 
 [[package]]
 name = "netpulse-core"
-version = "3.0.0-alpha.15"
+version = "3.0.0-alpha.16"
 dependencies = [
  "aes 0.8.4",
  "cfb-mode",

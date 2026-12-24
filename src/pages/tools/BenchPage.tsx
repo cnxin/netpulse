@@ -32,6 +32,7 @@ import { Banner, PageHeader, Pill } from '../../components/ui';
 import { copyText, readStorage, writeStorage } from '../../utils/format';
 import { NETPULSE_BENCH_PY_SCRIPT, PUBLIC_IPERF3_NODES } from '../../utils/benchCompanion';
 import { useApp } from '../../context/AppContext';
+import { useTabScope } from '../../context/TabScopeContext';
 
 const CUSTOM_IPERF3_KEY = 'np_v3_custom_iperf3_path';
 
@@ -129,6 +130,7 @@ const BenchSvgChart: React.FC<{ intervals: BenchIntervalSample[]; showBidir: boo
 
 export const BenchPage: React.FC = () => {
   const { toast, overview, setTabActivity } = useApp();
+  const tabScope = useTabScope();
   const native = isTauriNative();
 
   const [role, setRole] = useState<'client' | 'ndr' | 'server'>('client');
@@ -209,15 +211,20 @@ export const BenchPage: React.FC = () => {
     return () => window.clearInterval(id);
   }, [native, srvStatus?.running, iperfSrvStatus?.running]);
 
+  const setTabActivityStable = tabScope?.setActivity;
   useEffect(() => {
+    const publish = (act: Parameters<typeof setTabActivity>[1]) => {
+      if (setTabActivityStable) setTabActivityStable(act);
+      else setTabActivity('/tools/bench', act);
+    };
     if (running) {
-      setTabActivity('/tools/bench', { active: true, label: role === 'ndr' ? 'NDR中' : '打流中', tone: 'accent' });
+      publish({ active: true, label: role === 'ndr' ? 'NDR中' : '打流中', tone: 'accent' });
     } else if (srvStatus?.running || iperfSrvStatus?.running) {
-      setTabActivity('/tools/bench', { active: true, label: '服务中', tone: 'ok' });
+      publish({ active: true, label: '服务中', tone: 'ok' });
     } else {
-      setTabActivity('/tools/bench', null);
+      publish(null);
     }
-  }, [running, role, srvStatus?.running, iperfSrvStatus?.running, setTabActivity]);
+  }, [running, role, srvStatus?.running, iperfSrvStatus?.running, setTabActivityStable, setTabActivity]);
 
   const handleInstallIperf3 = async () => {
     if (!native) return;

@@ -2,7 +2,7 @@
 
 [package]
 name = "netpulse"
-version = "3.0.0-alpha.15"
+version = "3.0.0-alpha.16"
 description = "NetPulse v3.0 — Cross-platform network diagnostic and ops toolkit powered by Rust and Tauri v2"
 authors = ["cnxin"]
 license = "MIT"

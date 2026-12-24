@@ -5,6 +5,8 @@ export interface HighlightRule {
   name: string;
   pattern: string;
   ansiCode: string;
+  colorHex?: string;
+  matchCase?: boolean;
   enabled: boolean;
 }
 
@@ -95,13 +97,13 @@ export const DEFAULT_HIGHLIGHT_RULES: HighlightRule[] = [
 ];
 
 export const HIGHLIGHT_SWATCHES: Array<{ name: string; ansiCode: string; color: string }> = [
-  { name: '亮绿', ansiCode: '1;32', color: '#34d399' },
-  { name: '亮红', ansiCode: '1;31', color: '#f87171' },
+  { name: 'CRT 红', ansiCode: '1;38;2;248;113;113', color: '#f87171' },
+  { name: 'CRT 绿', ansiCode: '1;38;2;74;222;128', color: '#4ade80' },
+  { name: 'CRT 橙', ansiCode: '38;2;251;146;60', color: '#fb923c' },
+  { name: 'CRT 蓝', ansiCode: '38;2;56;189;248', color: '#38bdf8' },
+  { name: 'CRT 紫', ansiCode: '38;2;232;121;249', color: '#e879f9' },
   { name: '亮黄', ansiCode: '1;33', color: '#fbbf24' },
   { name: '青色', ansiCode: '36', color: '#22d3ee' },
-  { name: '亮青', ansiCode: '1;36', color: '#67e8f9' },
-  { name: '亮紫', ansiCode: '1;35', color: '#c084fc' },
-  { name: '亮蓝', ansiCode: '1;34', color: '#60a5fa' },
   { name: '灰暗', ansiCode: '90', color: '#94a3b8' },
   { name: '亮白', ansiCode: '1;37', color: '#f8fafc' },
 ];
@@ -232,9 +234,25 @@ export function formatForDirectPaste(
 }
 
 /**
- * SecureCRT-style ANSI-safe keyword regex highlighter.
+ * SecureCRT-style ANSI-safe keyword regex highlighter + optional OMZ/Powerlevel10k-style
+ * device/shell prompt accenting (User view `<Host>` cyan, Config view `[Host]` / `(config)#` amber).
  * Only wraps plain uncolored runs outside existing ANSI sequences and alt-screen TUIs.
  */
+const PROMPT_PATTERNS: Array<{ re: RegExp; code: string }> = [
+  // Huawei / H3C System or Interface Config View: [WX-4F-187] or [WX-4F-187-GigabitEthernet1/0/1]
+  { re: /(^|\r?\n)(\[[^[\]\r\n]{1,64}\])/g, code: '1;38;2;251;191;36' },
+  // Huawei / H3C User View: <WX-4F-187>
+  { re: /(^|\r?\n)(<[^<>\r\n]{1,48}>)/g, code: '1;38;2;56;189;248' },
+  // Cisco / Ruijie / Juniper Config Mode: Switch(config-if)#
+  { re: /(^|\r?\n)([A-Za-z0-9._-]{1,40}\([^)\r\n]{1,32}\)#)/g, code: '1;38;2;251;191;36' },
+  // Linux root prompt: root@host:path#
+  { re: /(^|\r?\n)(root@[A-Za-z0-9._-]+:[^\r\n#]{0,80}#)/g, code: '1;38;2;248;113;113' },
+  // Linux non-root prompt: user@host:path$
+  { re: /(^|\r?\n)([A-Za-z0-9._-]+@[A-Za-z0-9._-]+:[^\r\n$]{0,80}\$)/g, code: '1;38;2;74;222;128' },
+  // Cisco / Ruijie Privileged Exec Mode: Switch#
+  { re: /(^|\r?\n)([A-Za-z0-9._-]{2,40}#)(?=\s|$)/g, code: '1;38;2;74;222;128' },
+];
+
 export class TerminalHighlighter {
   private inColor = false;
   private inAltScreen = false;
@@ -249,7 +267,8 @@ export class TerminalHighlighter {
     for (const r of rules) {
       if (!r.enabled || !r.pattern.trim()) continue;
       try {
-        next.push({ re: new RegExp(r.pattern, 'gi'), code: r.ansiCode });
+        const flags = r.matchCase ? 'g' : 'gi';
+        next.push({ re: new RegExp(r.pattern, flags), code: r.ansiCode });
       } catch {
         // ignore malformed user regex
       }
@@ -277,9 +296,10 @@ export class TerminalHighlighter {
     }
   }
 
-  apply(chunk: string, enabled: boolean): string {
+  apply(chunk: string, enabled: boolean, promptAccentEnabled = false): string {
     if (!chunk) return chunk;
-    if (!enabled || this.compiled.length === 0) {
+    const hasWork = (enabled && this.compiled.length > 0) || promptAccentEnabled;
+    if (!hasWork) {
       this.observe(chunk);
       return chunk;
     }
@@ -290,7 +310,10 @@ export class TerminalHighlighter {
     while ((m = ANSI_RE.exec(chunk)) !== null) {
       if (m.index > cursor) {
         const plain = chunk.slice(cursor, m.index);
-        out += !this.inAltScreen && !this.inColor ? this.highlightPlain(plain) : plain;
+        out +=
+          !this.inAltScreen && !this.inColor
+            ? this.highlightPlain(plain, enabled, promptAccentEnabled)
+            : plain;
       }
       this.trackSeq(m[0]);
       out += m[0];
@@ -298,27 +321,58 @@ export class TerminalHighlighter {
     }
     if (cursor < chunk.length) {
       const tail = chunk.slice(cursor);
-      out += !this.inAltScreen && !this.inColor ? this.highlightPlain(tail) : tail;
+      out +=
+        !this.inAltScreen && !this.inColor
+          ? this.highlightPlain(tail, enabled, promptAccentEnabled)
+          : tail;
     }
     return out;
   }
 
-  private highlightPlain(text: string): string {
+  private highlightPlain(
+    text: string,
+    keywordsEnabled: boolean,
+    promptAccentEnabled: boolean,
+  ): string {
+    // Merge non-overlapping first-rule-wins spans (prompt accents take top priority).
     const hits: Array<{ start: number; end: number; code: string }> = [];
-    for (const { re, code } of this.compiled) {
-      re.lastIndex = 0;
-      let m: RegExpExecArray | null;
-      while ((m = re.exec(text)) !== null) {
-        if (m[0].length === 0) {
-          re.lastIndex += 1;
-          continue;
+
+    if (promptAccentEnabled) {
+      for (const { re, code } of PROMPT_PATTERNS) {
+        re.lastIndex = 0;
+        let m: RegExpExecArray | null;
+        while ((m = re.exec(text)) !== null) {
+          const lead = m[1] ?? '';
+          const prompt = m[2] ?? '';
+          if (!prompt) {
+            re.lastIndex += 1;
+            continue;
+          }
+          const start = m.index + lead.length;
+          const end = start + prompt.length;
+          const overlaps = hits.some((h) => start < h.end && end > h.start);
+          if (!overlaps) hits.push({ start, end, code });
         }
-        const start = m.index;
-        const end = start + m[0].length;
-        const overlaps = hits.some((h) => start < h.end && end > h.start);
-        if (!overlaps) hits.push({ start, end, code });
       }
     }
+
+    if (keywordsEnabled) {
+      for (const { re, code } of this.compiled) {
+        re.lastIndex = 0;
+        let m: RegExpExecArray | null;
+        while ((m = re.exec(text)) !== null) {
+          if (m[0].length === 0) {
+            re.lastIndex += 1;
+            continue;
+          }
+          const start = m.index;
+          const end = start + m[0].length;
+          const overlaps = hits.some((h) => start < h.end && end > h.start);
+          if (!overlaps) hits.push({ start, end, code });
+        }
+      }
+    }
+
     if (hits.length === 0) return text;
     hits.sort((a, b) => a.start - b.start);
     let out = '';

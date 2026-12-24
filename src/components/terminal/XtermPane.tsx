@@ -11,6 +11,7 @@ import {
   type HighlightRule,
   type LineEndingMode,
 } from '../../utils/terminalHelpers';
+import { getTerminalTheme, type TerminalThemeId } from '../../utils/terminalThemes';
 
 export interface SearchMatch {
   row: number;
@@ -41,6 +42,8 @@ export interface XtermPaneProps {
   backspaceAsBs: boolean;
   highlightEnabled: boolean;
   highlightRules: HighlightRule[];
+  promptAccentEnabled: boolean;
+  themeId: TerminalThemeId;
   timestampsEnabled: boolean;
   fontSize: number;
   rightClickDirectPaste: boolean;
@@ -65,6 +68,8 @@ export const XtermPane: React.FC<XtermPaneProps> = ({
   backspaceAsBs,
   highlightEnabled,
   highlightRules,
+  promptAccentEnabled,
+  themeId,
   timestampsEnabled,
   fontSize,
   rightClickDirectPaste,
@@ -96,6 +101,8 @@ export const XtermPane: React.FC<XtermPaneProps> = ({
   backspaceAsBsRef.current = backspaceAsBs;
   const highlightEnabledRef = useRef(highlightEnabled);
   highlightEnabledRef.current = highlightEnabled;
+  const promptAccentEnabledRef = useRef(promptAccentEnabled);
+  promptAccentEnabledRef.current = promptAccentEnabled;
   const timestampsEnabledRef = useRef(timestampsEnabled);
   timestampsEnabledRef.current = timestampsEnabled;
   const rightClickDirectPasteRef = useRef(rightClickDirectPaste);
@@ -119,6 +126,14 @@ export const XtermPane: React.FC<XtermPaneProps> = ({
   useEffect(() => {
     highlighterRef.current.setRules(highlightRules);
   }, [highlightRules]);
+
+  const activeTheme = getTerminalTheme(themeId);
+
+  useEffect(() => {
+    if (termRef.current) {
+      termRef.current.options.theme = activeTheme.xterm;
+    }
+  }, [activeTheme]);
 
   useEffect(() => {
     const term = termRef.current;
@@ -154,28 +169,7 @@ export const XtermPane: React.FC<XtermPaneProps> = ({
       fontFamily:
         "'JetBrains Mono', 'SF Mono', Menlo, Consolas, 'Sarasa Mono SC', 'Microsoft YaHei Mono', monospace",
       scrollback: 10000,
-      theme: {
-        background: '#0b1120',
-        foreground: '#e2e8f0',
-        cursor: '#38bdf8',
-        selectionBackground: 'rgba(56, 189, 248, 0.35)',
-        black: '#0f172a',
-        red: '#f87171',
-        green: '#34d399',
-        yellow: '#fbbf24',
-        blue: '#60a5fa',
-        magenta: '#c084fc',
-        cyan: '#22d3ee',
-        white: '#f1f5f9',
-        brightBlack: '#64748b',
-        brightRed: '#fca5a5',
-        brightGreen: '#6ee7b7',
-        brightYellow: '#fde68a',
-        brightBlue: '#93c5fd',
-        brightMagenta: '#d8b4fe',
-        brightCyan: '#67e8f9',
-        brightWhite: '#ffffff',
-      },
+      theme: activeTheme.xterm,
     });
     const fit = new FitAddon();
     term.loadAddon(fit);
@@ -333,7 +327,11 @@ export const XtermPane: React.FC<XtermPaneProps> = ({
           timestampsEnabledRef.current,
           highlighterRef.current.isAltScreen,
         );
-        const colored = highlighterRef.current.apply(stamped, highlightEnabledRef.current);
+        const colored = highlighterRef.current.apply(
+          stamped,
+          highlightEnabledRef.current,
+          promptAccentEnabledRef.current,
+        );
         term.write(colored);
       },
       clear: () => {
@@ -456,7 +454,7 @@ export const XtermPane: React.FC<XtermPaneProps> = ({
         display: active ? 'block' : 'none',
         width: '100%',
         height: heightStyle,
-        background: '#0b1120',
+        background: activeTheme.bg,
         borderRadius: 10,
         padding: '10px 12px',
         boxSizing: 'border-box',

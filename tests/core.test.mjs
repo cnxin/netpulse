@@ -39,6 +39,13 @@ import {
   TerminalLineTimestamper,
 } from '../src/utils/terminalHelpers.ts';
 import {
+  colorrefToRgb,
+  CRT_NETWORK_HIGHLIGHT_RULES,
+  parseSecureCrtIni,
+  suggestTerminalCommands,
+  TERMINAL_THEMES,
+} from '../src/utils/terminalThemes.ts';
+import {
   calcIpv4Subnet,
   calcIpv6Subnet,
   ipv4ToString,
@@ -579,5 +586,58 @@ describe('terminal safety, quick buttons, highlighter & timestamper (v3.0.0-alph
     const stamped = ts.apply('hello\nworld\n', true, false, new Date(2026, 11, 24, 9, 5, 3));
     assert.ok(stamped.includes('[09:05:03]'));
     assert.equal(stripAnsi(stamped), '[09:05:03] hello\n[09:05:03] world\n');
+  });
+
+  it('parses SecureCRT colorful-network.ini COLORREF, applies CRT/OMZ highlights & prompt views, and suggests vendor CLIs', () => {
+    // 1. Windows COLORREF (00BBGGRR) decoding
+    assert.deepEqual(colorrefToRgb('000000ff'), { r: 255, g: 0, b: 0, hex: '#ff0000' });
+    assert.deepEqual(colorrefToRgb('00ff8000'), { r: 0, g: 128, b: 255, hex: '#0080ff' });
+    assert.deepEqual(colorrefToRgb('000080ff'), { r: 255, g: 128, b: 0, hex: '#ff8000' });
+
+    // 2. Parse actual SecureCRT Keyword List V2 format (including tricky zero-length line 4)
+    const sampleIni = [
+      'D:"Match Case"=00000000',
+      'Z:"Keyword List V2"=00000004',
+      ' "(no(t)?(connect)?)|((shut)?(down)?)",000000ff,00000001',
+      ' "green|up|forward|full|active",0000ff00,00000001',
+      ' "(bgp|(ospf(v3)?)|static)",00ff8000,00000001',
+      ' "(([7-9]\\d)|(100))(\\.\\d{0,2})?\\%",000000ff,00000001',
+    ].join('\r\n');
+    const parsed = parseSecureCrtIni(sampleIni);
+    assert.equal(parsed.rules.length, 4);
+    assert.equal(parsed.matchCase, false);
+    assert.equal(parsed.skippedCount, 0);
+
+    // Ensure whole-word boundary prevents coloring "setup" as "up"
+    const crtHl = new TerminalHighlighter();
+    crtHl.setRules(parsed.rules);
+    const setupOut = crtHl.apply('setup complete, port is up 88%\r\n', true, false);
+    assert.ok(!setupOut.includes('\x1b[1;38;2;56;255;56mup\x1b[0m complete'));
+    assert.ok(setupOut.includes('port is \x1b[1;38;2;56;255;56mup\x1b[0m'));
+    assert.ok(setupOut.includes('88%\x1b[0m'));
+
+    // 3. Built-in CRT 22-group preset + OMZ prompt view coloring (<User> cyan, [Config] amber)
+    const richHl = new TerminalHighlighter();
+    richHl.setRules(CRT_NETWORK_HIGHLIGHT_RULES);
+    const switchOut = richHl.apply(
+      '<WX-4F-187>dis int brief\r\n[WX-4F-187-GigabitEthernet1/0/1] shutdown 85% 22%\r\n',
+      true,
+      true,
+    );
+    assert.ok(switchOut.includes('\x1b[1;38;2;56;189;248m<WX-4F-187>\x1b[0m'));
+    assert.ok(switchOut.includes('\x1b[1;38;2;251;191;36m[WX-4F-187-GigabitEthernet1/0/1]\x1b[0m'));
+    assert.ok(switchOut.includes('\x1b[1;38;2;248;113;113m85%\x1b[0m'));
+    assert.ok(switchOut.includes('\x1b[1;38;2;74;222;128m22%\x1b[0m'));
+    // Vanilla mode (both disabled) must pass text 100% untouched
+    assert.equal(richHl.apply('<WX-4F-187> UP 85%', false, false), '<WX-4F-187> UP 85%');
+
+    // 4. 6 curated themes & OMZ CLI autosuggest (history first, then 156 vendor CLIs)
+    assert.equal(TERMINAL_THEMES.length, 6);
+    const sugg = suggestTerminalCommands('display ip int', ['display ip interface brief'], []);
+    assert.ok(sugg.length >= 1);
+    assert.equal(sugg[0].command, 'display ip interface brief');
+    assert.equal(sugg[0].source, '历史');
+    const vendorSugg = suggestTerminalCommands('show ip bgp', [], []);
+    assert.ok(vendorSugg.some((s) => s.command.toLowerCase().startsWith('show ip bgp')));
   });
 });

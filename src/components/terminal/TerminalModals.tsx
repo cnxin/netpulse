@@ -4,20 +4,30 @@ import {
   Camera,
   Download,
   FolderOpen,
+  Palette,
   Plus,
   Radio,
   ShieldAlert,
   Sparkles,
   Trash2,
+  Upload,
   X,
 } from 'lucide-react';
 import {
-  DEFAULT_HIGHLIGHT_RULES,
   HIGHLIGHT_SWATCHES,
   type HighlightRule,
   type PastePlan,
   type QuickButton,
 } from '../../utils/terminalHelpers';
+import {
+  getPresetRules,
+  getTerminalTheme,
+  HIGHLIGHT_PRESET_META,
+  parseSecureCrtIni,
+  TERMINAL_THEMES,
+  type HighlightPresetId,
+  type TerminalThemeId,
+} from '../../utils/terminalThemes';
 
 const ModalShell: React.FC<{
   title: string;
@@ -466,17 +476,83 @@ export const LogModal: React.FC<{
   );
 };
 
-// 4. Custom Highlight Rules Modal
+// 4. Terminal Appearance, OMZ Features & SecureCRT Highlight Rules Modal
 export const HighlightRulesModal: React.FC<{
   rules: HighlightRule[];
+  preset: HighlightPresetId;
+  themeId: TerminalThemeId;
+  pureVanillaMode: boolean;
+  promptAccentEnabled: boolean;
+  autosuggestEnabled: boolean;
   onClose: () => void;
-  onSave: (next: HighlightRule[]) => void;
-}> = ({ rules, onClose, onSave }) => {
-  const [draft, setDraft] = useState<HighlightRule[]>(() => rules.map((r) => ({ ...r })));
+  onApply: (next: {
+    rules: HighlightRule[];
+    preset: HighlightPresetId;
+    themeId: TerminalThemeId;
+    pureVanillaMode: boolean;
+    promptAccentEnabled: boolean;
+    autosuggestEnabled: boolean;
+  }) => void;
+}> = ({
+  rules,
+  preset: initPreset,
+  themeId: initTheme,
+  pureVanillaMode: initVanilla,
+  promptAccentEnabled: initPrompt,
+  autosuggestEnabled: initSuggest,
+  onClose,
+  onApply,
+}) => {
+  const [modalTab, setModalTab] = useState<'appearance' | 'rules'>('appearance');
+  const [draftRules, setDraftRules] = useState<HighlightRule[]>(() => rules.map((r) => ({ ...r })));
+  const [preset, setPreset] = useState<HighlightPresetId>(initPreset);
+  const [themeId, setThemeId] = useState<TerminalThemeId>(initTheme);
+  const [pureVanilla, setPureVanilla] = useState(initVanilla);
+  const [promptAccent, setPromptAccent] = useState(initPrompt);
+  const [autosuggest, setAutosuggest] = useState(initSuggest);
+
   const [name, setName] = useState('');
   const [pattern, setPattern] = useState('');
-  const [ansiCode, setAnsiCode] = useState('1;36');
+  const [ansiCode, setAnsiCode] = useState(HIGHLIGHT_SWATCHES[0].ansiCode);
+  const [colorHex, setColorHex] = useState(HIGHLIGHT_SWATCHES[0].color);
   const [err, setErr] = useState<string | null>(null);
+  const [importMsg, setImportMsg] = useState<string | null>(null);
+
+  const previewTheme = getTerminalTheme(pureVanilla ? 'default' : themeId);
+
+  const selectPreset = (nextPreset: HighlightPresetId) => {
+    setPreset(nextPreset);
+    if (nextPreset === 'off') {
+      setDraftRules([]);
+    } else {
+      setPureVanilla(false);
+      setDraftRules(getPresetRules(nextPreset));
+    }
+    setImportMsg(null);
+  };
+
+  const handleImportCrtIni = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result !== 'string') return;
+      const parsed = parseSecureCrtIni(reader.result);
+      if (parsed.rules.length === 0) {
+        setErr('未在该 .ini 文件中解析到有效的 SecureCRT Keyword List 规则');
+        return;
+      }
+      setErr(null);
+      setPureVanilla(false);
+      setPreset('custom');
+      setDraftRules(parsed.rules);
+      setImportMsg(
+        `已从 ${file.name} 导入 ${parsed.rules.length} 条 SecureCRT 高亮规则${parsed.skippedCount > 0 ? `（跳过 ${parsed.skippedCount} 条无效行）` : ''}`,
+      );
+    };
+    reader.readAsText(file);
+    e.target.value = '';
+  };
 
   const addRule = () => {
     if (!name.trim() || !pattern.trim()) {
@@ -491,13 +567,16 @@ export const HighlightRulesModal: React.FC<{
       return;
     }
     setErr(null);
-    setDraft((prev) => [
+    setPureVanilla(false);
+    setPreset('custom');
+    setDraftRules((prev) => [
       ...prev,
       {
         id: `hl-custom-${Date.now()}`,
         name: name.trim(),
         pattern: pattern.trim(),
         ansiCode,
+        colorHex,
         enabled: true,
       },
     ]);
@@ -506,138 +585,415 @@ export const HighlightRulesModal: React.FC<{
   };
 
   return (
-    <ModalShell title="关键字高亮规则（SecureCRT 风格）" width={620} onClose={onClose}>
-      <div className="stack" style={{ gap: 10 }}>
-        <div className="stack" style={{ gap: 6, maxHeight: 260, overflowY: 'auto' }}>
-          {draft.map((r, idx) => {
-            const swatch = HIGHLIGHT_SWATCHES.find((s) => s.ansiCode === r.ansiCode);
-            return (
-              <div
-                key={r.id}
-                className="row"
-                style={{
-                  gap: 8,
-                  padding: '6px 8px',
-                  borderRadius: 8,
-                  background: 'var(--surface-2)',
-                  border: '1px solid var(--border)',
-                  alignItems: 'center',
-                }}
-              >
-                <input
-                  type="checkbox"
-                  checked={r.enabled}
-                  onChange={(e) =>
-                    setDraft((prev) =>
-                      prev.map((x, i) => (i === idx ? { ...x, enabled: e.target.checked } : x)),
-                    )
-                  }
-                />
-                <span
-                  style={{
-                    width: 10,
-                    height: 10,
-                    borderRadius: '50%',
-                    background: swatch?.color ?? '#38bdf8',
-                    flexShrink: 0,
-                  }}
-                />
-                <div style={{ flex: 1, minWidth: 0 }}>
-                  <div style={{ fontSize: 12.5, fontWeight: 600 }}>{r.name}</div>
-                  <div
-                    className="mono"
-                    style={{
-                      fontSize: 11,
-                      color: 'var(--muted)',
-                      overflow: 'hidden',
-                      textOverflow: 'ellipsis',
-                      whiteSpace: 'nowrap',
-                    }}
-                  >
-                    {r.pattern}
-                  </div>
-                </div>
-                <button
-                  type="button"
-                  className="btn btn-sm btn-ghost"
-                  onClick={() => setDraft((prev) => prev.filter((_, i) => i !== idx))}
-                  title="删除规则"
-                >
-                  <Trash2 size={12} />
-                </button>
-              </div>
-            );
-          })}
-        </div>
-
-        <div
-          style={{
-            padding: 10,
-            borderRadius: 8,
-            border: '1px solid var(--border)',
-            background: 'var(--surface-2)',
-          }}
-        >
-          <div style={{ fontSize: 12, fontWeight: 700, marginBottom: 8 }}>新增高亮规则</div>
-          <div className="grid-2" style={{ gap: 8 }}>
-            <input
-              className="input input-sm"
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              placeholder="规则名称（如 BGP 状态）"
-            />
-            <input
-              className="input input-sm mono"
-              value={pattern}
-              onChange={(e) => setPattern(e.target.value)}
-              placeholder="正则表达式（忽略大小写）"
-            />
-          </div>
-          <div className="row-wrap" style={{ gap: 6, marginTop: 8, alignItems: 'center' }}>
-            {HIGHLIGHT_SWATCHES.map((s) => (
-              <button
-                key={s.ansiCode}
-                type="button"
-                className={`chip${ansiCode === s.ansiCode ? ' active' : ''}`}
-                style={{ fontSize: 11, display: 'inline-flex', alignItems: 'center', gap: 4 }}
-                onClick={() => setAnsiCode(s.ansiCode)}
-              >
-                <span style={{ width: 8, height: 8, borderRadius: '50%', background: s.color }} />
-                {s.name}
-              </button>
-            ))}
+    <ModalShell title="终端外观主题、OMZ 增强与 CRT 关键词高亮" width={680} onClose={onClose}>
+      <div className="stack" style={{ gap: 12 }}>
+        <div className="row-wrap" style={{ justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+          <div className="seg">
             <button
               type="button"
-              className="btn btn-sm"
-              style={{ marginLeft: 'auto' }}
-              onClick={addRule}
+              className={`seg-btn${modalTab === 'appearance' ? ' active' : ''}`}
+              onClick={() => setModalTab('appearance')}
             >
-              <Plus size={12} /> 添加规则
+              <Palette size={13} /> 主题与总开关
+            </button>
+            <button
+              type="button"
+              className={`seg-btn${modalTab === 'rules' ? ' active' : ''}`}
+              onClick={() => setModalTab('rules')}
+            >
+              <Sparkles size={13} /> 关键词规则 ({draftRules.filter((r) => r.enabled).length})
             </button>
           </div>
-          {err && <div style={{ fontSize: 12, color: 'var(--err)', marginTop: 6 }}>{err}</div>}
-        </div>
-
-        <div className="row" style={{ justifyContent: 'space-between', marginTop: 4 }}>
           <button
             type="button"
-            className="btn btn-sm"
-            onClick={() => setDraft(DEFAULT_HIGHLIGHT_RULES.map((r) => ({ ...r })))}
+            className={`btn btn-sm${pureVanilla ? ' btn-primary' : ''}`}
+            onClick={() => {
+              const next = !pureVanilla;
+              setPureVanilla(next);
+            }}
           >
-            恢复默认
+            {pureVanilla ? '已处于原版纯净模式' : '一键切回原版纯净模式'}
           </button>
-          <div className="row" style={{ gap: 8 }}>
-            <button type="button" className="btn btn-sm" onClick={onClose}>
-              取消
-            </button>
-            <button
-              type="button"
-              className="btn btn-sm btn-primary"
-              onClick={() => onSave(draft)}
+        </div>
+
+        {modalTab === 'appearance' ? (
+          <div className="stack" style={{ gap: 12 }}>
+            {/* Live simulated preview */}
+            <div
+              className="mono"
+              style={{
+                background: previewTheme.bg,
+                color: previewTheme.fg,
+                borderRadius: 10,
+                padding: '10px 12px',
+                fontSize: 12,
+                lineHeight: 1.55,
+                border: '1px solid var(--border)',
+              }}
             >
-              <Sparkles size={13} /> 保存并应用
-            </button>
+              <div>
+                <span style={{ color: !pureVanilla && promptAccent ? '#38bdf8' : previewTheme.fg, fontWeight: !pureVanilla && promptAccent ? 700 : 400 }}>
+                  &lt;WX-4F-187&gt;
+                </span>{' '}
+                display interface brief
+              </div>
+              <div>
+                <span style={{ color: !pureVanilla && preset !== 'off' ? '#fb923c' : previewTheme.fg }}>
+                  GigabitEthernet1/0/1
+                </span>{' '}
+                <span style={{ color: !pureVanilla && preset !== 'off' ? '#4ade80' : previewTheme.fg, fontWeight: !pureVanilla && preset !== 'off' ? 700 : 400 }}>
+                  UP
+                </span>{' '}
+                <span style={{ color: !pureVanilla && preset !== 'off' ? '#fb923c' : previewTheme.fg }}>
+                  10.0.12.1/24
+                </span>{' '}
+                <span style={{ color: !pureVanilla && preset !== 'off' ? '#38bdf8' : previewTheme.fg }}>
+                  ospf
+                </span>{' '}
+                CPU:{' '}
+                <span style={{ color: !pureVanilla && preset !== 'off' ? '#4ade80' : previewTheme.fg, fontWeight: !pureVanilla && preset !== 'off' ? 700 : 400 }}>
+                  18%
+                </span>{' '}
+                Link:{' '}
+                <span style={{ color: !pureVanilla && preset !== 'off' ? '#f87171' : previewTheme.fg, fontWeight: !pureVanilla && preset !== 'off' ? 700 : 400 }}>
+                  86%
+                </span>
+              </div>
+              <div>
+                <span style={{ color: !pureVanilla && promptAccent ? '#fbbf24' : previewTheme.fg, fontWeight: !pureVanilla && promptAccent ? 700 : 400 }}>
+                  [WX-4F-187-GigabitEthernet1/0/2]
+                </span>{' '}
+                <span style={{ color: !pureVanilla && preset !== 'off' ? '#f87171' : previewTheme.fg, fontWeight: !pureVanilla && preset !== 'off' ? 700 : 400 }}>
+                  shutdown
+                </span>{' '}
+                <span style={{ color: !pureVanilla && preset !== 'off' ? '#e879f9' : previewTheme.fg }}>
+                  policy-map
+                </span>
+              </div>
+            </div>
+
+            {/* 6 Open-Source Color Schemes */}
+            <div>
+              <div className="field-label">终端调色板主题（OMZ / 开源经典配色）</div>
+              <div className="grid-3" style={{ gap: 8 }}>
+                {TERMINAL_THEMES.map((th) => {
+                  const selected = !pureVanilla && themeId === th.id;
+                  return (
+                    <button
+                      key={th.id}
+                      type="button"
+                      onClick={() => {
+                        setPureVanilla(false);
+                        setThemeId(th.id);
+                      }}
+                      style={{
+                        textAlign: 'left',
+                        padding: '8px 10px',
+                        borderRadius: 8,
+                        border: `1.5px solid ${selected ? 'var(--accent)' : 'var(--border)'}`,
+                        background: 'var(--surface-2)',
+                        cursor: 'pointer',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: 6,
+                      }}
+                    >
+                      <div className="row" style={{ justifyContent: 'space-between', width: '100%' }}>
+                        <strong style={{ fontSize: 12.5, color: 'var(--ink)' }}>{th.name}</strong>
+                        <span style={{ fontSize: 10.5, color: 'var(--muted)' }}>{th.tag}</span>
+                      </div>
+                      <div className="row" style={{ gap: 4 }}>
+                        {[th.bg, th.xterm.red, th.xterm.green, th.xterm.yellow, th.xterm.blue, th.xterm.magenta, th.xterm.cyan].map(
+                          (c, i) => (
+                            <span
+                              key={i}
+                              style={{
+                                width: 14,
+                                height: 10,
+                                borderRadius: 3,
+                                background: c || '#000',
+                                border: '1px solid rgba(255,255,255,0.14)',
+                              }}
+                            />
+                          ),
+                        )}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Highlight preset selector */}
+            <div>
+              <div className="field-label">关键词高亮方案</div>
+              <div className="grid-2" style={{ gap: 8 }}>
+                {HIGHLIGHT_PRESET_META.map((p) => {
+                  const active = !pureVanilla && preset === p.id;
+                  return (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() => selectPreset(p.id)}
+                      style={{
+                        textAlign: 'left',
+                        padding: '8px 10px',
+                        borderRadius: 8,
+                        border: `1.5px solid ${active ? 'var(--accent)' : 'var(--border)'}`,
+                        background: active ? 'var(--accent-soft)' : 'var(--surface-2)',
+                        cursor: 'pointer',
+                      }}
+                    >
+                      <div style={{ fontSize: 12.5, fontWeight: 700, color: 'var(--ink)' }}>
+                        {p.label}
+                      </div>
+                      <div style={{ fontSize: 11.5, color: 'var(--muted)', marginTop: 2 }}>
+                        {p.desc}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Independent OMZ Enhancement Switches */}
+            <div
+              className="stack"
+              style={{
+                gap: 8,
+                padding: 10,
+                borderRadius: 8,
+                background: 'var(--surface-2)',
+                border: '1px solid var(--border)',
+              }}
+            >
+              <label className="row" style={{ gap: 8, fontSize: 12.5, cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={!pureVanilla && promptAccent}
+                  onChange={(e) => {
+                    if (e.target.checked) setPureVanilla(false);
+                    setPromptAccent(e.target.checked);
+                  }}
+                />
+                <span>
+                  <strong>OMZ 设备视图提示符着色</strong>（用户视图 &lt;Host&gt; 青色 · 配置视图 [Host] / (config)# 橙黄警示）
+                </span>
+              </label>
+              <label className="row" style={{ gap: 8, fontSize: 12.5, cursor: 'pointer' }}>
+                <input
+                  type="checkbox"
+                  checked={!pureVanilla && autosuggest}
+                  onChange={(e) => {
+                    if (e.target.checked) setPureVanilla(false);
+                    setAutosuggest(e.target.checked);
+                  }}
+                />
+                <span>
+                  <strong>OMZ 底部命令 Tab 智能补全与高危提醒</strong>（结合会话历史与 10 厂商 156 条 CLI 库）
+                </span>
+              </label>
+            </div>
           </div>
+        ) : (
+          <div className="stack" style={{ gap: 10 }}>
+            <div className="row-wrap" style={{ justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+              <div className="row-wrap" style={{ gap: 5 }}>
+                <button
+                  type="button"
+                  className={`chip${preset === 'crt-network' ? ' active' : ''}`}
+                  style={{ fontSize: 11.5 }}
+                  onClick={() => selectPreset('crt-network')}
+                >
+                  CRT 网工全彩
+                </button>
+                <button
+                  type="button"
+                  className={`chip${preset === 'omz-devops' ? ' active' : ''}`}
+                  style={{ fontSize: 11.5 }}
+                  onClick={() => selectPreset('omz-devops')}
+                >
+                  OMZ 运维日志
+                </button>
+                <button
+                  type="button"
+                  className={`chip${preset === 'classic-6' ? ' active' : ''}`}
+                  style={{ fontSize: 11.5 }}
+                  onClick={() => selectPreset('classic-6')}
+                >
+                  轻量经典
+                </button>
+              </div>
+              <label className="btn btn-sm" style={{ cursor: 'pointer' }}>
+                <Upload size={12} /> 导入 SecureCRT .ini
+                <input
+                  type="file"
+                  accept=".ini,.txt"
+                  style={{ display: 'none' }}
+                  onChange={handleImportCrtIni}
+                />
+              </label>
+            </div>
+
+            {importMsg && (
+              <div
+                style={{
+                  fontSize: 12,
+                  color: 'var(--ok)',
+                  background: 'var(--ok-soft)',
+                  padding: '6px 10px',
+                  borderRadius: 8,
+                }}
+              >
+                {importMsg}
+              </div>
+            )}
+
+            <div className="stack" style={{ gap: 6, maxHeight: 240, overflowY: 'auto' }}>
+              {draftRules.length === 0 ? (
+                <div className="empty-state" style={{ padding: 20 }}>
+                  当前无高亮规则（原版关闭状态），可选择上方预设或导入 SecureCRT .ini 文件。
+                </div>
+              ) : (
+                draftRules.map((r, idx) => {
+                  const swatch = HIGHLIGHT_SWATCHES.find((s) => s.ansiCode === r.ansiCode);
+                  return (
+                    <div
+                      key={r.id}
+                      className="row"
+                      style={{
+                        gap: 8,
+                        padding: '6px 8px',
+                        borderRadius: 8,
+                        background: 'var(--surface-2)',
+                        border: '1px solid var(--border)',
+                        alignItems: 'center',
+                      }}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={r.enabled}
+                        onChange={(e) => {
+                          setPreset('custom');
+                          setDraftRules((prev) =>
+                            prev.map((x, i) => (i === idx ? { ...x, enabled: e.target.checked } : x)),
+                          );
+                        }}
+                      />
+                      <span
+                        style={{
+                          width: 10,
+                          height: 10,
+                          borderRadius: '50%',
+                          background: r.colorHex ?? swatch?.color ?? '#38bdf8',
+                          flexShrink: 0,
+                        }}
+                      />
+                      <div style={{ flex: 1, minWidth: 0 }}>
+                        <div style={{ fontSize: 12.5, fontWeight: 600 }}>{r.name}</div>
+                        <div
+                          className="mono"
+                          style={{
+                            fontSize: 11,
+                            color: 'var(--muted)',
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            whiteSpace: 'nowrap',
+                          }}
+                        >
+                          {r.pattern}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-ghost"
+                        onClick={() => {
+                          setPreset('custom');
+                          setDraftRules((prev) => prev.filter((_, i) => i !== idx));
+                        }}
+                        title="删除规则"
+                      >
+                        <Trash2 size={12} />
+                      </button>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+
+            <div
+              style={{
+                padding: 10,
+                borderRadius: 8,
+                border: '1px solid var(--border)',
+                background: 'var(--surface-2)',
+              }}
+            >
+              <div style={{ fontSize: 12, fontWeight: 700, marginBottom: 8 }}>新增自定义高亮规则</div>
+              <div className="grid-2" style={{ gap: 8 }}>
+                <input
+                  className="input input-sm"
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  placeholder="规则名称（如 BGP 状态）"
+                />
+                <input
+                  className="input input-sm mono"
+                  value={pattern}
+                  onChange={(e) => setPattern(e.target.value)}
+                  placeholder="正则表达式（忽略大小写）"
+                />
+              </div>
+              <div className="row-wrap" style={{ gap: 6, marginTop: 8, alignItems: 'center' }}>
+                {HIGHLIGHT_SWATCHES.map((s) => (
+                  <button
+                    key={s.ansiCode}
+                    type="button"
+                    className={`chip${ansiCode === s.ansiCode ? ' active' : ''}`}
+                    style={{ fontSize: 11, display: 'inline-flex', alignItems: 'center', gap: 4 }}
+                    onClick={() => {
+                      setAnsiCode(s.ansiCode);
+                      setColorHex(s.color);
+                    }}
+                  >
+                    <span style={{ width: 8, height: 8, borderRadius: '50%', background: s.color }} />
+                    {s.name}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  style={{ marginLeft: 'auto' }}
+                  onClick={addRule}
+                >
+                  <Plus size={12} /> 添加规则
+                </button>
+              </div>
+              {err && <div style={{ fontSize: 12, color: 'var(--err)', marginTop: 6 }}>{err}</div>}
+            </div>
+          </div>
+        )}
+
+        <div className="row" style={{ justifyContent: 'flex-end', gap: 8, marginTop: 4 }}>
+          <button type="button" className="btn btn-sm" onClick={onClose}>
+            取消
+          </button>
+          <button
+            type="button"
+            className="btn btn-sm btn-primary"
+            onClick={() =>
+              onApply({
+                rules: draftRules,
+                preset,
+                themeId,
+                pureVanillaMode: pureVanilla,
+                promptAccentEnabled: promptAccent,
+                autosuggestEnabled: autosuggest,
+              })
+            }
+          >
+            <Sparkles size={13} /> 保存并应用
+          </button>
         </div>
       </div>
     </ModalShell>

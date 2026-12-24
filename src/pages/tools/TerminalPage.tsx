@@ -20,6 +20,7 @@ import {
   Maximize2,
   Minimize2,
   MoreHorizontal,
+  Palette,
   Plus,
   Radio,
   RefreshCw,
@@ -62,7 +63,6 @@ import {
 } from '../../components/terminal/TerminalModals';
 import {
   analyzePasteText,
-  DEFAULT_HIGHLIGHT_RULES,
   DEFAULT_QUICK_BUTTONS,
   formatForDirectPaste,
   formatQuickCommandForEditor,
@@ -78,6 +78,14 @@ import {
   type PastePlan,
   type QuickButton,
 } from '../../utils/terminalHelpers';
+import {
+  CRT_NETWORK_HIGHLIGHT_RULES,
+  getPresetRules,
+  HIGHLIGHT_PRESET_META,
+  suggestTerminalCommands,
+  type HighlightPresetId,
+  type TerminalThemeId,
+} from '../../utils/terminalThemes';
 
 type Proto = 'ssh' | 'telnet' | 'serial' | 'local';
 
@@ -229,14 +237,17 @@ function loadQuickButtons(): QuickButton[] {
   }
 }
 
-function loadHighlightRules(): HighlightRule[] {
+function loadHighlightRules(preset: HighlightPresetId): HighlightRule[] {
   try {
     const raw = localStorage.getItem(HIGHLIGHT_RULES_KEY);
-    if (!raw) return DEFAULT_HIGHLIGHT_RULES;
+    if (!raw) return getPresetRules(preset);
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? (parsed as HighlightRule[]) : DEFAULT_HIGHLIGHT_RULES;
+    if (Array.isArray(parsed) && parsed.length > 0) {
+      return parsed as HighlightRule[];
+    }
+    return getPresetRules(preset);
   } catch {
-    return DEFAULT_HIGHLIGHT_RULES;
+    return CRT_NETWORK_HIGHLIGHT_RULES;
   }
 }
 
@@ -246,20 +257,39 @@ interface UiPrefs {
   rightClickDirectPaste: boolean;
   cmdMultiline: boolean;
   showBottomBar: boolean;
+  pureVanillaMode: boolean;
+  themeId: TerminalThemeId;
+  highlightPreset: HighlightPresetId;
+  promptAccentEnabled: boolean;
+  autosuggestEnabled: boolean;
 }
 
+const VALID_THEMES: TerminalThemeId[] = [
+  'default',
+  'tokyo-night',
+  'dracula',
+  'catppuccin',
+  'one-dark',
+  'crt-classic',
+];
+const VALID_PRESETS: HighlightPresetId[] = ['crt-network', 'omz-devops', 'classic-6', 'custom', 'off'];
+
 function loadUiPrefs(): UiPrefs {
+  const defaults: UiPrefs = {
+    fontSize: 13.5,
+    quickBtnDirectSend: false, // Safe default matching v2: click populates editor first!
+    rightClickDirectPaste: false,
+    cmdMultiline: false,
+    showBottomBar: true,
+    pureVanillaMode: false, // Default enhanced CRT + OMZ experience with 1-click switch to Vanilla
+    themeId: 'default',
+    highlightPreset: 'crt-network',
+    promptAccentEnabled: true,
+    autosuggestEnabled: true,
+  };
   try {
     const raw = localStorage.getItem(UI_PREFS_KEY);
-    if (!raw) {
-      return {
-        fontSize: 13.5,
-        quickBtnDirectSend: false, // Safe default matching v2: click populates editor first!
-        rightClickDirectPaste: false,
-        cmdMultiline: false,
-        showBottomBar: true,
-      };
-    }
+    if (!raw) return defaults;
     const p = JSON.parse(raw) as Partial<UiPrefs>;
     return {
       fontSize: typeof p.fontSize === 'number' ? Math.min(22, Math.max(10, p.fontSize)) : 13.5,
@@ -267,15 +297,17 @@ function loadUiPrefs(): UiPrefs {
       rightClickDirectPaste: p.rightClickDirectPaste === true,
       cmdMultiline: p.cmdMultiline === true,
       showBottomBar: p.showBottomBar !== false,
+      pureVanillaMode: p.pureVanillaMode === true,
+      themeId: p.themeId && VALID_THEMES.includes(p.themeId) ? p.themeId : 'default',
+      highlightPreset:
+        p.highlightPreset && VALID_PRESETS.includes(p.highlightPreset)
+          ? p.highlightPreset
+          : 'crt-network',
+      promptAccentEnabled: p.promptAccentEnabled !== false,
+      autosuggestEnabled: p.autosuggestEnabled !== false,
     };
   } catch {
-    return {
-      fontSize: 13.5,
-      quickBtnDirectSend: false,
-      rightClickDirectPaste: false,
-      cmdMultiline: false,
-      showBottomBar: true,
-    };
+    return defaults;
   }
 }
 
@@ -326,6 +358,13 @@ export const TerminalPage: React.FC = () => {
   const [rightClickDirectPaste, setRightClickDirectPaste] = useState(initialPrefs.rightClickDirectPaste);
   const [cmdMultiline, setCmdMultiline] = useState(initialPrefs.cmdMultiline);
   const [showBottomBar, setShowBottomBar] = useState(initialPrefs.showBottomBar);
+  const [pureVanillaMode, setPureVanillaMode] = useState(initialPrefs.pureVanillaMode);
+  const [themeId, setThemeId] = useState<TerminalThemeId>(initialPrefs.themeId);
+  const [highlightPreset, setHighlightPreset] = useState<HighlightPresetId>(
+    initialPrefs.highlightPreset,
+  );
+  const [promptAccentEnabled, setPromptAccentEnabled] = useState(initialPrefs.promptAccentEnabled);
+  const [autosuggestEnabled, setAutosuggestEnabled] = useState(initialPrefs.autosuggestEnabled);
 
   useEffect(() => {
     try {
@@ -337,12 +376,28 @@ export const TerminalPage: React.FC = () => {
           rightClickDirectPaste,
           cmdMultiline,
           showBottomBar,
+          pureVanillaMode,
+          themeId,
+          highlightPreset,
+          promptAccentEnabled,
+          autosuggestEnabled,
         }),
       );
     } catch {
       // ignore
     }
-  }, [fontSize, quickBtnDirectSend, rightClickDirectPaste, cmdMultiline, showBottomBar]);
+  }, [
+    fontSize,
+    quickBtnDirectSend,
+    rightClickDirectPaste,
+    cmdMultiline,
+    showBottomBar,
+    pureVanillaMode,
+    themeId,
+    highlightPreset,
+    promptAccentEnabled,
+    autosuggestEnabled,
+  ]);
 
   // Connection form state (credentials stay in React state only, never persisted)
   const [protocol, setProtocol] = useState<Proto>('ssh');
@@ -391,7 +446,9 @@ export const TerminalPage: React.FC = () => {
   const [flashedBtnId, setFlashedBtnId] = useState<string | null>(null);
 
   // Highlight rules
-  const [highlightRules, setHighlightRules] = useState<HighlightRule[]>(() => loadHighlightRules());
+  const [highlightRules, setHighlightRules] = useState<HighlightRule[]>(() =>
+    loadHighlightRules(initialPrefs.highlightPreset),
+  );
 
   // Buffer search
   const [showSearch, setShowSearch] = useState(false);
@@ -1366,6 +1423,35 @@ export const TerminalPage: React.FC = () => {
 
   const connectedTabs = useMemo(() => tabs.filter((t) => t.status === 'open'), [tabs]);
 
+  const cmdSuggestions = useMemo(() => {
+    if (pureVanillaMode || !autosuggestEnabled || cmdMultiline) return [];
+    return suggestTerminalCommands(cmdText, activeTab?.commandHistory ?? [], quickButtons, 5);
+  }, [pureVanillaMode, autosuggestEnabled, cmdMultiline, cmdText, activeTab, quickButtons]);
+
+  const cmdLooksDangerous = useMemo(
+    () => !pureVanillaMode && autosuggestEnabled && Boolean(cmdText.trim()) && isDangerousCommand(cmdText),
+    [pureVanillaMode, autosuggestEnabled, cmdText],
+  );
+
+  const effectiveThemeId: TerminalThemeId = pureVanillaMode ? 'default' : themeId;
+  const effectivePromptAccent = !pureVanillaMode && promptAccentEnabled;
+
+  const switchHighlightPresetQuick = (nextPreset: HighlightPresetId) => {
+    setHighlightPreset(nextPreset);
+    if (nextPreset === 'off') {
+      setHighlightRules([]);
+      localStorage.setItem(HIGHLIGHT_RULES_KEY, JSON.stringify([]));
+      toast('已关闭关键词高亮（原版输出）');
+    } else {
+      setPureVanillaMode(false);
+      const nextRules = getPresetRules(nextPreset);
+      setHighlightRules(nextRules);
+      localStorage.setItem(HIGHLIGHT_RULES_KEY, JSON.stringify(nextRules));
+      const meta = HIGHLIGHT_PRESET_META.find((m) => m.id === nextPreset);
+      toast(`已切换高亮方案：${meta?.label ?? nextPreset}`);
+    }
+  };
+
   const initiateBroadcast = () => {
     const raw = broadcastInput.trim();
     if (!raw) return;
@@ -2099,6 +2185,71 @@ export const TerminalPage: React.FC = () => {
                   ))}
                 </select>
 
+                {/* Prominent 1-click Vanilla vs Enhanced CRT/OMZ switch */}
+                <div
+                  className="seg"
+                  title="一键在「彩色增强（CRT 高亮 + OMZ 视图提示符 + 命令补全）」与「原版纯净（100% 原始无着色）」之间切换"
+                >
+                  <button
+                    type="button"
+                    className={`seg-btn${!pureVanillaMode ? ' active' : ''}`}
+                    style={{ padding: '4px 8px', fontSize: 11.5 }}
+                    onClick={() => {
+                      if (pureVanillaMode) {
+                        setPureVanillaMode(false);
+                        toast('已开启 CRT / OMZ 增强模式');
+                      }
+                    }}
+                  >
+                    彩色增强
+                  </button>
+                  <button
+                    type="button"
+                    className={`seg-btn${pureVanillaMode ? ' active' : ''}`}
+                    style={{ padding: '4px 8px', fontSize: 11.5 }}
+                    onClick={() => {
+                      if (!pureVanillaMode) {
+                        setPureVanillaMode(true);
+                        toast('已切回原版纯净模式（关闭所有着色、提示符与补全）');
+                      }
+                    }}
+                  >
+                    原版纯净
+                  </button>
+                </div>
+
+                {!pureVanillaMode && (
+                  <select
+                    className="select select-sm"
+                    style={{ width: 112 }}
+                    value={highlightPreset}
+                    title="快速切换关键词高亮预设"
+                    onChange={(e) => {
+                      const val = e.target.value as HighlightPresetId;
+                      if (val === 'custom') {
+                        setHighlightModalOpen(true);
+                      } else {
+                        switchHighlightPresetQuick(val);
+                      }
+                    }}
+                  >
+                    <option value="crt-network">CRT 全彩</option>
+                    <option value="omz-devops">OMZ 日志</option>
+                    <option value="classic-6">轻量经典</option>
+                    {highlightPreset === 'custom' && <option value="custom">自定义/INI</option>}
+                    <option value="off">关闭高亮</option>
+                  </select>
+                )}
+
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => setHighlightModalOpen(true)}
+                  title="切换 6 套终端主题、导入 SecureCRT .ini 或微调高亮/OMZ 开关"
+                >
+                  <Palette size={12} /> 外观
+                </button>
+
                 {/* Font Zoom Control */}
                 <div className="seg" title="字号缩放 (Ctrl+滚轮 / Ctrl±0)">
                   <button
@@ -2257,15 +2408,31 @@ export const TerminalPage: React.FC = () => {
                         },
                         { divider: true },
                         {
-                          label: `${activeTab.highlightEnabled ? '✓ ' : ''}关键字正则高亮`,
-                          action: () =>
+                          label: `${!pureVanillaMode && activeTab.highlightEnabled && highlightPreset !== 'off' ? '✓ ' : ''}本标签关键词高亮`,
+                          action: () => {
+                            if (pureVanillaMode) setPureVanillaMode(false);
                             updateTab(activeTab.sessionId, (t) => ({
                               ...t,
                               highlightEnabled: !t.highlightEnabled,
-                            })),
+                            }));
+                          },
                         },
                         {
-                          label: '自定义高亮规则…',
+                          label: `${effectivePromptAccent ? '✓ ' : ''}OMZ 视图提示符着色`,
+                          action: () => {
+                            if (pureVanillaMode) setPureVanillaMode(false);
+                            setPromptAccentEnabled((v) => !v);
+                          },
+                        },
+                        {
+                          label: `${!pureVanillaMode && autosuggestEnabled ? '✓ ' : ''}底部命令 Tab 智能补全`,
+                          action: () => {
+                            if (pureVanillaMode) setPureVanillaMode(false);
+                            setAutosuggestEnabled((v) => !v);
+                          },
+                        },
+                        {
+                          label: '外观主题 / 导入 CRT .ini…',
                           action: () => setHighlightModalOpen(true),
                         },
                         {
@@ -2565,8 +2732,12 @@ export const TerminalPage: React.FC = () => {
                     localEcho={t.localEcho}
                     lineEnding={t.lineEnding}
                     backspaceAsBs={t.backspaceAsBs}
-                    highlightEnabled={t.highlightEnabled}
+                    highlightEnabled={
+                      !pureVanillaMode && t.highlightEnabled && highlightPreset !== 'off'
+                    }
                     highlightRules={highlightRules}
+                    promptAccentEnabled={effectivePromptAccent}
+                    themeId={effectiveThemeId}
                     timestampsEnabled={t.timestampsEnabled}
                     fontSize={fontSize}
                     rightClickDirectPaste={rightClickDirectPaste}
@@ -2623,8 +2794,12 @@ export const TerminalPage: React.FC = () => {
                     localEcho={secondaryTab.localEcho}
                     lineEnding={secondaryTab.lineEnding}
                     backspaceAsBs={secondaryTab.backspaceAsBs}
-                    highlightEnabled={secondaryTab.highlightEnabled}
+                    highlightEnabled={
+                      !pureVanillaMode && secondaryTab.highlightEnabled && highlightPreset !== 'off'
+                    }
                     highlightRules={highlightRules}
+                    promptAccentEnabled={effectivePromptAccent}
+                    themeId={effectiveThemeId}
                     timestampsEnabled={secondaryTab.timestampsEnabled}
                     fontSize={fontSize}
                     rightClickDirectPaste={rightClickDirectPaste}
@@ -3050,6 +3225,20 @@ export const TerminalPage: React.FC = () => {
                         }
                       }}
                       onKeyDown={(e) => {
+                        if (e.key === 'Tab' && cmdSuggestions.length > 0) {
+                          e.preventDefault();
+                          setCmdText(cmdSuggestions[0].command);
+                          return;
+                        }
+                        if (
+                          e.key === 'ArrowRight' &&
+                          cmdSuggestions.length > 0 &&
+                          e.currentTarget.selectionStart === cmdText.length
+                        ) {
+                          e.preventDefault();
+                          setCmdText(cmdSuggestions[0].command);
+                          return;
+                        }
                         if (e.key === 'Enter') {
                           e.preventDefault();
                           if (e.shiftKey) {
@@ -3110,6 +3299,56 @@ export const TerminalPage: React.FC = () => {
                     </button>
                   </div>
                 </div>
+
+                {/* OMZ / Fish-style Command Autosuggest & High-Risk Indicator */}
+                {(cmdSuggestions.length > 0 || cmdLooksDangerous) && (
+                  <div className="row-wrap" style={{ gap: 5, alignItems: 'center' }}>
+                    {cmdLooksDangerous && (
+                      <Pill tone="warn" sq>
+                        ⚠ 高危指令，请核对设备与参数后再发送
+                      </Pill>
+                    )}
+                    {cmdSuggestions.map((s, idx) => (
+                      <button
+                        key={s.command}
+                        type="button"
+                        className="chip"
+                        style={{
+                          fontSize: 11.5,
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: 5,
+                          borderColor: idx === 0 ? 'var(--accent-border)' : undefined,
+                          background: idx === 0 ? 'var(--accent-soft)' : undefined,
+                        }}
+                        title={`${s.source} · ${s.task}（点击或按 Tab 补全）`}
+                        onClick={() => {
+                          setCmdText(s.command);
+                          cmdInputRef.current?.focus();
+                        }}
+                      >
+                        {idx === 0 && (
+                          <span
+                            className="mono"
+                            style={{
+                              fontSize: 10,
+                              padding: '0 4px',
+                              borderRadius: 4,
+                              background: 'var(--surface)',
+                              color: 'var(--accent)',
+                            }}
+                          >
+                            Tab
+                          </span>
+                        )}
+                        <span className="mono">{s.command}</span>
+                        <span style={{ fontSize: 10.5, color: 'var(--muted)' }}>
+                          {s.source} · {s.task}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                )}
 
                 {/* Vendor-Grouped Quick Buttons */}
                 <div className="stack" style={{ gap: 6 }}>
@@ -3370,12 +3609,26 @@ export const TerminalPage: React.FC = () => {
       {highlightModalOpen && (
         <HighlightRulesModal
           rules={highlightRules}
+          preset={highlightPreset}
+          themeId={themeId}
+          pureVanillaMode={pureVanillaMode}
+          promptAccentEnabled={promptAccentEnabled}
+          autosuggestEnabled={autosuggestEnabled}
           onClose={() => setHighlightModalOpen(false)}
-          onSave={(next) => {
-            setHighlightRules(next);
-            localStorage.setItem(HIGHLIGHT_RULES_KEY, JSON.stringify(next));
+          onApply={(next) => {
+            setHighlightRules(next.rules);
+            setHighlightPreset(next.preset);
+            setThemeId(next.themeId);
+            setPureVanillaMode(next.pureVanillaMode);
+            setPromptAccentEnabled(next.promptAccentEnabled);
+            setAutosuggestEnabled(next.autosuggestEnabled);
+            localStorage.setItem(HIGHLIGHT_RULES_KEY, JSON.stringify(next.rules));
             setHighlightModalOpen(false);
-            toast('已保存并应用关键字高亮规则');
+            toast(
+              next.pureVanillaMode
+                ? '已切回原版纯净终端模式'
+                : '已保存并应用终端主题与关键词高亮设置',
+            );
           }}
         />
       )}

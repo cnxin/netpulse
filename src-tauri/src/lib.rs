@@ -17,13 +17,18 @@ use netpulse_core::net::{
     socket_debug::{self, SocketExchangeRequest, SocketExchangeResult},
     sysinfo::{self, SystemNetInfo},
     syslog::{self, SyslogPollResult, SyslogStatus},
-    terminal::{self, SerialPortRow, SftpFileEntry, TermOpenRequest, TermSessionInfo, TermStreamEvent},
+    terminal::{
+        self, SerialPortRow, SftpDownloadResult, SftpFileEntry, TermOpenRequest, TermSessionInfo,
+        TermStreamEvent,
+    },
     tls_cert::{self, TlsInspectResult},
     twamp::{self, TwampProbeSummary, TwampReflectorStatus, TwampStreamEvent},
     wifi::{self, WifiAnalysisResult},
     wol_pmtud::{self, PmtudResult, WolResult},
 };
-use netpulse_core::updater::{self, ApplyResult, UpdateAsset, UpdateCheckInfo, VerifiedDownload};
+use netpulse_core::updater::{
+    self, ApplyResult, DownloadProgressEvent, UpdateAsset, UpdateCheckInfo, VerifiedDownload,
+};
 use serde::Serialize;
 use tauri::ipc::Channel;
 
@@ -199,6 +204,52 @@ fn native_term_close(session_id: String) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn native_term_set_charset(session_id: String, charset: String) -> Result<(), String> {
+    terminal::native_term_set_charset(session_id, charset)
+}
+
+#[tauri::command]
+fn native_term_set_hex_mode(session_id: String, enabled: bool) -> Result<(), String> {
+    terminal::native_term_set_hex_mode(session_id, enabled)
+}
+
+#[tauri::command]
+fn native_term_send_break(session_id: String) -> Result<(), String> {
+    terminal::native_term_send_break(session_id)
+}
+
+#[tauri::command]
+fn native_term_keepalive(session_id: String) -> Result<(), String> {
+    terminal::native_term_keepalive(session_id)
+}
+
+#[tauri::command]
+fn native_term_log_start(
+    session_id: String,
+    template: String,
+    host: String,
+    strip_ansi: bool,
+    timestamp_lines: bool,
+) -> Result<String, String> {
+    terminal::native_term_log_start(session_id, template, host, strip_ansi, timestamp_lines)
+}
+
+#[tauri::command]
+fn native_term_log_stop(session_id: String) -> Result<Option<String>, String> {
+    terminal::native_term_log_stop(session_id)
+}
+
+#[tauri::command]
+fn native_term_save_log_file(suggested_name: String, content: String) -> Result<String, String> {
+    terminal::native_term_save_log_file(suggested_name, content)
+}
+
+#[tauri::command]
+fn native_term_open_log_dir() -> Result<String, String> {
+    terminal::native_term_open_log_dir()
+}
+
+#[tauri::command]
 async fn native_term_sftp_list(
     session_id: String,
     path: Option<String>,
@@ -216,8 +267,9 @@ async fn native_term_sftp_write_text(
     session_id: String,
     path: String,
     content: String,
+    backup_bak: Option<bool>,
 ) -> Result<usize, String> {
-    terminal::native_term_sftp_write_text(session_id, path, content).await
+    terminal::native_term_sftp_write_text(session_id, path, content, backup_bak).await
 }
 
 #[tauri::command]
@@ -232,6 +284,41 @@ async fn native_term_sftp_remove(
     is_dir: bool,
 ) -> Result<(), String> {
     terminal::native_term_sftp_remove(session_id, path, is_dir).await
+}
+
+#[tauri::command]
+async fn native_term_sftp_rename(
+    session_id: String,
+    old_path: String,
+    new_path: String,
+) -> Result<(), String> {
+    terminal::native_term_sftp_rename(session_id, old_path, new_path).await
+}
+
+#[tauri::command]
+async fn native_term_sftp_chmod(
+    session_id: String,
+    path: String,
+    mode_octal: String,
+) -> Result<(), String> {
+    terminal::native_term_sftp_chmod(session_id, path, mode_octal).await
+}
+
+#[tauri::command]
+async fn native_term_sftp_upload_base64(
+    session_id: String,
+    remote_path: String,
+    content_base64: String,
+) -> Result<usize, String> {
+    terminal::native_term_sftp_upload_base64(session_id, remote_path, content_base64).await
+}
+
+#[tauri::command]
+async fn native_term_sftp_download_to_local(
+    session_id: String,
+    remote_path: String,
+) -> Result<SftpDownloadResult, String> {
+    terminal::native_term_sftp_download_to_local(session_id, remote_path).await
 }
 
 #[tauri::command]
@@ -527,14 +614,18 @@ async fn updater_download_and_verify(
     proxy_mode: Option<String>,
     proxy_url: Option<String>,
     mirror_prefix: Option<String>,
+    on_event: Channel<DownloadProgressEvent>,
 ) -> Result<VerifiedDownload, String> {
-    updater::updater_download_and_verify(
+    updater::updater_download_and_verify_with_progress(
         version,
         asset,
         checksums_url,
         proxy_mode,
         proxy_url,
         mirror_prefix,
+        move |ev| {
+            let _ = on_event.send(ev);
+        },
     )
     .await
 }
@@ -599,11 +690,23 @@ pub fn run() {
             native_term_write,
             native_term_resize,
             native_term_close,
+            native_term_set_charset,
+            native_term_set_hex_mode,
+            native_term_send_break,
+            native_term_keepalive,
+            native_term_log_start,
+            native_term_log_stop,
+            native_term_save_log_file,
+            native_term_open_log_dir,
             native_term_sftp_list,
             native_term_sftp_read_text,
             native_term_sftp_write_text,
             native_term_sftp_mkdir,
             native_term_sftp_remove,
+            native_term_sftp_rename,
+            native_term_sftp_chmod,
+            native_term_sftp_upload_base64,
+            native_term_sftp_download_to_local,
             native_ping,
             native_tcping,
             native_traceroute,

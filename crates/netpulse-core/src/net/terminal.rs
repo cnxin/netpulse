@@ -1,21 +1,30 @@
 use std::borrow::Cow;
 use std::collections::HashMap;
+use std::fs::{self, File, OpenOptions};
+use std::io::{BufWriter, Write};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, UNIX_EPOCH};
 
+use jiff::Zoned;
 use russh::client::{self, Handle, KeyboardInteractiveAuthResponse};
 use russh::keys::{decode_secret_key, HashAlg, PrivateKeyWithHashAlg, PublicKeyOrCertificate};
 use russh::{cipher, kex, mac, ChannelMsg, Preferred};
 use russh_sftp::client::SftpSession;
+use russh_sftp::protocol::FileAttributes;
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::sync::{mpsc, Mutex as AsyncMutex};
 
-use super::{decode_os_bytes, validate_host};
+use super::validate_host;
 
 static TERM_SEQ: AtomicU64 = AtomicU64::new(0);
+
+// =============================================================================
+// Public Data Models
+// =============================================================================
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -25,7 +34,7 @@ pub struct SerialPortRow {
     pub description: String,
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TermOpenRequest {
     /// `"ssh"` | `"telnet"` | `"serial"` | `"local"`
@@ -41,8 +50,24 @@ pub struct TermOpenRequest {
     /// Serial device path (e.g. `COM3`, `/dev/cu.usbserial-0001`, `/dev/ttyUSB0`)
     pub serial_port: Option<String>,
     pub baud_rate: Option<u32>,
+    /// Serial data bits: `5` | `6` | `7` | `8` (default `8`)
+    pub data_bits: Option<u8>,
+    /// Serial parity: `"none"` | `"odd"` | `"even"` (default `"none"`)
+    pub parity: Option<String>,
+    /// Serial stop bits: `1` | `2` (default `1`)
+    pub stop_bits: Option<u8>,
+    /// Serial flow control: `"none"` | `"software"` | `"hardware"` (default `"none"`)
+    pub flow_control: Option<String>,
     /// Optional local shell command override (e.g. `/bin/zsh`, `powershell.exe`)
     pub shell: Option<String>,
+    /// Character encoding: `"auto"` | `"utf8"` | `"gbk"` | `"latin1"` (default `"auto"`)
+    pub charset: Option<String>,
+    /// Periodic anti-idle keepalive interval in seconds (`0` disables; default `30`)
+    pub anti_idle_sec: Option<u64>,
+    /// Known SSH host key SHA-256 fingerprint for TOFU verification
+    pub known_fingerprint: Option<String>,
+    /// When `Some(false)`, unknown/changed SSH host keys abort BEFORE auth and return `TOFU_UNKNOWN|...` / `TOFU_MISMATCH|...`
+    pub trust_new_host: Option<bool>,
     pub cols: Option<u16>,
     pub rows: Option<u16>,
     pub timeout_ms: Option<u64>,
@@ -56,21 +81,16 @@ pub struct TermSessionInfo {
     pub title: String,
     pub sftp_supported: bool,
     pub host_fingerprint: Option<String>,
+    pub host_key_type: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase", tag = "event", content = "data")]
 pub enum TermStreamEvent {
     #[serde(rename_all = "camelCase")]
-    Data {
-        session_id: String,
-        text: String,
-    },
+    Data { session_id: String, text: String },
     #[serde(rename_all = "camelCase")]
-    Closed {
-        session_id: String,
-        reason: String,
-    },
+    Closed { session_id: String, reason: String },
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -84,14 +104,626 @@ pub struct SftpFileEntry {
     pub permissions: String,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SftpDownloadResult {
+    pub saved_path: String,
+    pub bytes: usize,
+}
+
+// =============================================================================
+// Stateful Streaming Charset Codec (Auto UTF-8/GBK / UTF-8 / GBK / Latin-1)
+// =============================================================================
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TermCharset {
+    Auto,
+    Utf8,
+    Gbk,
+    Latin1,
+}
+
+impl TermCharset {
+    pub fn parse(raw: Option<&str>) -> Self {
+        match raw.map(str::trim).unwrap_or("auto").to_ascii_lowercase().as_str() {
+            "utf8" | "utf-8" => Self::Utf8,
+            "gbk" | "gb18030" | "gb2312" => Self::Gbk,
+            "latin1" | "iso-8859-1" => Self::Latin1,
+            _ => Self::Auto,
+        }
+    }
+}
+
+/// Stateful streaming decoder/encoder supporting Auto (UTF-8/GBK), UTF-8, GBK, and Latin-1
+/// across arbitrary TCP/serial chunk boundaries without tearing multi-byte CJK glyphs or
+/// turning stray/reflected Telnet high bytes into `U+FFFD` or mojibake.
+#[derive(Debug)]
+pub struct TerminalStreamCodec {
+    charset: TermCharset,
+    carry: Vec<u8>,
+    auto_detected_gbk: bool,
+}
+
+impl TerminalStreamCodec {
+    pub fn new(charset: TermCharset) -> Self {
+        Self {
+            charset,
+            carry: Vec::new(),
+            auto_detected_gbk: false,
+        }
+    }
+
+    pub fn charset(&self) -> TermCharset {
+        self.charset
+    }
+
+    pub fn auto_detected_gbk(&self) -> bool {
+        self.auto_detected_gbk
+    }
+
+    pub fn set_charset(&mut self, next: TermCharset) {
+        if self.charset == next {
+            return;
+        }
+        self.charset = next;
+        self.carry.clear();
+        self.auto_detected_gbk = false;
+    }
+
+    /// Standard CJK + GBK range excluding `0xF8..=0xFE` (GBK PUA / reflected Telnet IAC command range `0xFA..=0xFF`).
+    #[inline]
+    fn is_safe_auto_gbk_pair(b1: u8, b2: u8) -> bool {
+        (0x81..=0xF7).contains(&b1) && (0x40..=0xFE).contains(&b2) && b2 != 0x7F
+    }
+
+    fn trailing_incomplete_utf8_len(data: &[u8]) -> usize {
+        let len = data.len();
+        if len == 0 {
+            return 0;
+        }
+        let max_back = len.min(3);
+        for back in 1..=max_back {
+            let idx = len - back;
+            let b = data[idx];
+            let expected = match b {
+                0xC2..=0xDF => 2,
+                0xE0..=0xEF => 3,
+                0xF0..=0xF4 => 4,
+                _ => continue,
+            };
+            if back < expected {
+                let valid_cont = data[idx + 1..].iter().all(|&c| (c & 0xC0) == 0x80);
+                if valid_cont {
+                    return back;
+                }
+            }
+        }
+        0
+    }
+
+    fn try_whole_utf8(&mut self, merged: &[u8]) -> Option<String> {
+        let tail = Self::trailing_incomplete_utf8_len(merged);
+        let usable = merged.len() - tail;
+        if usable > 0 {
+            let s = std::str::from_utf8(&merged[..usable]).ok()?;
+            if tail > 0 {
+                self.carry.extend_from_slice(&merged[usable..]);
+            }
+            Some(s.to_string())
+        } else if tail > 0 {
+            self.carry.extend_from_slice(merged);
+            Some(String::new())
+        } else {
+            None
+        }
+    }
+
+    fn try_whole_gbk(&mut self, merged: &[u8]) -> Option<String> {
+        let mut i = 0;
+        let mut usable = merged.len();
+        let mut has_pair = false;
+        while i < merged.len() {
+            let b = merged[i];
+            if b < 0x80 {
+                i += 1;
+            } else if i + 1 < merged.len() && Self::is_safe_auto_gbk_pair(b, merged[i + 1]) {
+                has_pair = true;
+                i += 2;
+            } else if i == merged.len() - 1 && (0x81..=0xF7).contains(&b) {
+                usable = i;
+                break;
+            } else {
+                return None;
+            }
+        }
+        if !has_pair {
+            return None;
+        }
+        let decoded = encoding_rs::GBK
+            .decode_without_bom_handling_and_without_replacement(&merged[..usable])?;
+        if decoded.contains('\u{FFFD}') {
+            return None;
+        }
+        if usable < merged.len() {
+            self.carry.push(merged[usable]);
+        }
+        self.auto_detected_gbk = true;
+        Some(decoded.into_owned())
+    }
+
+    fn decode_auto(&mut self, bytes: &[u8]) -> String {
+        let merged_vec: Vec<u8>;
+        let merged: &[u8] = if self.carry.is_empty() {
+            bytes
+        } else {
+            let mut v = std::mem::take(&mut self.carry);
+            v.extend_from_slice(bytes);
+            merged_vec = v;
+            &merged_vec
+        };
+        if merged.is_empty() {
+            return String::new();
+        }
+
+        // 1. Fast path: pure ASCII
+        if merged.iter().all(|&b| b < 0x80) {
+            return merged.iter().map(|&b| b as char).collect();
+        }
+
+        // 2. Whole-chunk strict decode: prefer GBK once detected, otherwise UTF-8 first then GBK.
+        if self.auto_detected_gbk {
+            if let Some(s) = self.try_whole_gbk(merged) {
+                return s;
+            }
+            if let Some(s) = self.try_whole_utf8(merged) {
+                return s;
+            }
+        } else {
+            if let Some(s) = self.try_whole_utf8(merged) {
+                return s;
+            }
+            if let Some(s) = self.try_whole_gbk(merged) {
+                return s;
+            }
+        }
+
+        // 3. Mixed fallback for legacy network gear (H3C / Huawei / Ruijie) with stray high bytes:
+        //    - Valid 3/4-byte UTF-8 -> UTF-8 (unless already in GBK mode)
+        //    - Valid GBK double-byte pairs (0x81..=0xF7) -> GBK
+        //    - Valid 2-byte UTF-8 -> UTF-8
+        //    - Orphan Telnet/control high bytes (0x80..0x9F, 0xF8..0xFF, stray invalid bytes) ->
+        //      silently dropped so they NEVER produce U+FFFD diamonds or mojibake.
+        let mut out = String::with_capacity(merged.len());
+        let mut i = 0;
+        while i < merged.len() {
+            let b = merged[i];
+            if b < 0x80 {
+                out.push(b as char);
+                i += 1;
+                continue;
+            }
+
+            // Prefer 3/4-byte UTF-8 when not already in GBK mode.
+            if !self.auto_detected_gbk {
+                let utf_len = if (0xE0..=0xEF).contains(&b)
+                    && i + 2 < merged.len()
+                    && (merged[i + 1] & 0xC0) == 0x80
+                    && (merged[i + 2] & 0xC0) == 0x80
+                {
+                    3
+                } else if (0xF0..=0xF4).contains(&b)
+                    && i + 3 < merged.len()
+                    && (merged[i + 1] & 0xC0) == 0x80
+                    && (merged[i + 2] & 0xC0) == 0x80
+                    && (merged[i + 3] & 0xC0) == 0x80
+                {
+                    4
+                } else {
+                    0
+                };
+                if utf_len > 0 {
+                    if let Ok(s) = std::str::from_utf8(&merged[i..i + utf_len]) {
+                        out.push_str(s);
+                        i += utf_len;
+                        continue;
+                    }
+                }
+            }
+
+            // Trailing lone lead byte at end of chunk: hold for next chunk.
+            if i == merged.len() - 1 && (0x81..=0xF7).contains(&b) {
+                self.carry.push(b);
+                break;
+            }
+
+            // Valid GBK double-byte pair (excluding 0xF8..=0xFF Telnet/PUA range).
+            if i + 1 < merged.len() && Self::is_safe_auto_gbk_pair(b, merged[i + 1]) {
+                if let Some(ch) = encoding_rs::GBK
+                    .decode_without_bom_handling_and_without_replacement(&merged[i..i + 2])
+                {
+                    if !ch.is_empty() && !ch.contains('\u{FFFD}') {
+                        self.auto_detected_gbk = true;
+                        out.push_str(&ch);
+                        i += 2;
+                        continue;
+                    }
+                }
+            }
+
+            // Fallback to 2-byte UTF-8 only if not valid GBK.
+            if (0xC2..=0xDF).contains(&b)
+                && i + 1 < merged.len()
+                && (merged[i + 1] & 0xC0) == 0x80
+            {
+                if let Ok(s) = std::str::from_utf8(&merged[i..i + 2]) {
+                    out.push_str(s);
+                    i += 2;
+                    continue;
+                }
+            }
+
+            // Drop orphan invalid/reflected high byte cleanly (no U+FFFD).
+            i += 1;
+        }
+        out
+    }
+
+    pub fn decode(&mut self, bytes: &[u8]) -> String {
+        if bytes.is_empty() {
+            return String::new();
+        }
+        match self.charset {
+            TermCharset::Auto => self.decode_auto(bytes),
+            TermCharset::Latin1 => bytes.iter().map(|&b| b as char).collect(),
+            TermCharset::Utf8 => {
+                let merged_vec: Vec<u8>;
+                let merged: &[u8] = if self.carry.is_empty() {
+                    bytes
+                } else {
+                    let mut v = std::mem::take(&mut self.carry);
+                    v.extend_from_slice(bytes);
+                    merged_vec = v;
+                    &merged_vec
+                };
+                let tail = Self::trailing_incomplete_utf8_len(merged);
+                let usable = merged.len() - tail;
+                if tail > 0 {
+                    self.carry.extend_from_slice(&merged[usable..]);
+                }
+                if usable == 0 {
+                    return String::new();
+                }
+                String::from_utf8_lossy(&merged[..usable]).into_owned()
+            }
+            TermCharset::Gbk => {
+                let merged_vec: Vec<u8>;
+                let merged: &[u8] = if self.carry.is_empty() {
+                    bytes
+                } else {
+                    let mut v = std::mem::take(&mut self.carry);
+                    v.extend_from_slice(bytes);
+                    merged_vec = v;
+                    &merged_vec
+                };
+                let mut i = 0;
+                let mut usable = merged.len();
+                while i < merged.len() {
+                    let b = merged[i];
+                    if b < 0x80 {
+                        i += 1;
+                    } else if i + 1 < merged.len() {
+                        i += 2;
+                    } else {
+                        self.carry.push(b);
+                        usable = i;
+                        break;
+                    }
+                }
+                if usable == 0 {
+                    return String::new();
+                }
+                let (decoded, _) = encoding_rs::GBK.decode_without_bom_handling(&merged[..usable]);
+                decoded.into_owned()
+            }
+        }
+    }
+
+    pub fn encode(&self, text: &str) -> Vec<u8> {
+        if text.is_empty() {
+            return Vec::new();
+        }
+        match self.charset {
+            TermCharset::Auto => {
+                if self.auto_detected_gbk {
+                    encoding_rs::GBK.encode(text).0.into_owned()
+                } else {
+                    text.as_bytes().to_vec()
+                }
+            }
+            TermCharset::Utf8 => text.as_bytes().to_vec(),
+            TermCharset::Gbk => encoding_rs::GBK.encode(text).0.into_owned(),
+            TermCharset::Latin1 => text.chars().map(|c| (c as u32 & 0xFF) as u8).collect(),
+        }
+    }
+}
+
+// =============================================================================
+// ANSI Strip & Session Log Recorder / Export
+// =============================================================================
+
+/// Removes ANSI CSI, OSC, and 2-byte ESC control sequences for clean plain-text logs.
+pub fn strip_ansi_codes(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = String::with_capacity(input.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == 0x1B && i + 1 < bytes.len() {
+            let next = bytes[i + 1];
+            if next == b'[' {
+                // CSI: ESC [ ... final byte 0x40..=0x7E
+                i += 2;
+                while i < bytes.len() {
+                    let b = bytes[i];
+                    i += 1;
+                    if (0x40..=0x7E).contains(&b) {
+                        break;
+                    }
+                }
+                continue;
+            } else if next == b']' {
+                // OSC: ESC ] ... BEL (0x07) or ST (ESC \)
+                i += 2;
+                while i < bytes.len() {
+                    if bytes[i] == 0x07 {
+                        i += 1;
+                        break;
+                    }
+                    if bytes[i] == 0x1B && i + 1 < bytes.len() && bytes[i + 1] == b'\\' {
+                        i += 2;
+                        break;
+                    }
+                    i += 1;
+                }
+                continue;
+            } else if (0x40..=0x5F).contains(&next) {
+                i += 2;
+                continue;
+            }
+        }
+        // Copy next full UTF-8 character
+        if let Some(ch) = input[i..].chars().next() {
+            out.push(ch);
+            i += ch.len_utf8();
+        } else {
+            i += 1;
+        }
+    }
+    out
+}
+
+pub fn expand_log_template(template: &str, host: &str) -> String {
+    let now = Zoned::now();
+    let safe_host: String = host
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let safe_host = if safe_host.trim_matches('_').is_empty() {
+        "session".to_string()
+    } else {
+        safe_host
+    };
+    template
+        .replace("%Y", &format!("{:04}", now.year()))
+        .replace("%M", &format!("{:02}", now.month()))
+        .replace("%D", &format!("{:02}", now.day()))
+        .replace("%h", &format!("{:02}", now.hour()))
+        .replace("%m", &format!("{:02}", now.minute()))
+        .replace("%s", &format!("{:02}", now.second()))
+        .replace("%H", &safe_host)
+}
+
+fn default_logs_dir() -> PathBuf {
+    #[cfg(target_os = "windows")]
+    let base = std::env::var_os("USERPROFILE")
+        .map(PathBuf::from)
+        .map(|p| p.join("Downloads"))
+        .unwrap_or_else(std::env::temp_dir);
+    #[cfg(not(target_os = "windows"))]
+    let base = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .map(|p| p.join("Downloads"))
+        .unwrap_or_else(std::env::temp_dir);
+    base.join("NetPulse-Logs")
+}
+
+fn default_sftp_downloads_dir() -> PathBuf {
+    #[cfg(target_os = "windows")]
+    let base = std::env::var_os("USERPROFILE")
+        .map(PathBuf::from)
+        .map(|p| p.join("Downloads"))
+        .unwrap_or_else(std::env::temp_dir);
+    #[cfg(not(target_os = "windows"))]
+    let base = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .map(|p| p.join("Downloads"))
+        .unwrap_or_else(std::env::temp_dir);
+    base.join("NetPulse-SFTP")
+}
+
+fn sanitize_filename(raw: &str, fallback: &str) -> String {
+    let base = raw
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(fallback)
+        .trim();
+    let cleaned: String = base
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_' | ' ') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let trimmed = cleaned.trim().trim_start_matches('.');
+    if trimmed.is_empty() {
+        fallback.to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+struct TermLogRecorder {
+    path: String,
+    writer: BufWriter<File>,
+    strip_ansi: bool,
+    timestamp_lines: bool,
+    at_line_start: bool,
+}
+
+impl TermLogRecorder {
+    fn open(path: PathBuf, strip_ansi: bool, timestamp_lines: bool) -> Result<Self, String> {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).map_err(|e| format!("创建日志目录失败：{e}"))?;
+        }
+        let file = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&path)
+            .map_err(|e| format!("打开日志文件失败：{e}"))?;
+        Ok(Self {
+            path: path.to_string_lossy().into_owned(),
+            writer: BufWriter::new(file),
+            strip_ansi,
+            timestamp_lines,
+            at_line_start: true,
+        })
+    }
+
+    fn write_chunk(&mut self, chunk: &str) {
+        if chunk.is_empty() {
+            return;
+        }
+        let cleaned = if self.strip_ansi {
+            strip_ansi_codes(chunk).replace('\r', "")
+        } else {
+            chunk.to_string()
+        };
+        if !self.timestamp_lines {
+            let _ = self.writer.write_all(cleaned.as_bytes());
+            let _ = self.writer.flush();
+            return;
+        }
+        let now = Zoned::now();
+        let stamp = format!(
+            "[{:04}-{:02}-{:02} {:02}:{:02}:{:02}] ",
+            now.year(),
+            now.month(),
+            now.day(),
+            now.hour(),
+            now.minute(),
+            now.second()
+        );
+        let parts: Vec<&str> = cleaned.split('\n').collect();
+        for (idx, part) in parts.iter().enumerate() {
+            if self.at_line_start && (!part.is_empty() || idx + 1 < parts.len()) {
+                let _ = self.writer.write_all(stamp.as_bytes());
+                self.at_line_start = false;
+            }
+            let _ = self.writer.write_all(part.as_bytes());
+            if idx + 1 < parts.len() {
+                let _ = self.writer.write_all(b"\n");
+                self.at_line_start = true;
+            }
+        }
+        let _ = self.writer.flush();
+    }
+}
+
+fn format_hex_dump(bytes: &[u8]) -> String {
+    let hex_str: Vec<String> = bytes.iter().map(|b| format!("{b:02X}")).collect();
+    format!("\x1b[90m[RX {}B]\x1b[0m {}\r\n", bytes.len(), hex_str.join(" "))
+}
+
+pub fn native_term_save_log_file(suggested_name: String, content: String) -> Result<String, String> {
+    let dir = default_logs_dir();
+    fs::create_dir_all(&dir).map_err(|e| format!("创建日志目录失败：{e}"))?;
+    let safe_name = sanitize_filename(&suggested_name, "netpulse-session.log");
+    let mut target = dir.join(&safe_name);
+    if target.exists() {
+        let stem = target
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("netpulse-session")
+            .to_string();
+        let ext = target
+            .extension()
+            .and_then(|s| s.to_str())
+            .unwrap_or("log")
+            .to_string();
+        for idx in 1..=999 {
+            let candidate = dir.join(format!("{stem}_{idx}.{ext}"));
+            if !candidate.exists() {
+                target = candidate;
+                break;
+            }
+        }
+    }
+    fs::write(&target, content.as_bytes()).map_err(|e| format!("导出日志文件失败：{e}"))?;
+    Ok(target.to_string_lossy().into_owned())
+}
+
+pub fn native_term_open_log_dir() -> Result<String, String> {
+    let dir = default_logs_dir();
+    fs::create_dir_all(&dir).map_err(|e| format!("创建日志目录失败：{e}"))?;
+    let path_str = dir.to_string_lossy().into_owned();
+    #[cfg(target_os = "windows")]
+    {
+        let _ = std::process::Command::new("explorer.exe").arg(&dir).spawn();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = std::process::Command::new("open").arg(&dir).spawn();
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let _ = std::process::Command::new("xdg-open").arg(&dir).spawn();
+    }
+    Ok(path_str)
+}
+
+// =============================================================================
+// Session Registry & Commands
+// =============================================================================
+
 enum TermCmd {
-    Write(Vec<u8>),
+    WriteText(String),
     Resize(u16, u16),
+    SetCharset(TermCharset),
+    SetHexMode(bool),
+    SendBreak,
+    KeepAlive,
     Close,
 }
 
+#[derive(Debug, Clone)]
+enum TofuOutcome {
+    Accepted { key_type: String, fingerprint: String },
+    Unknown { key_type: String, fingerprint: String },
+    Mismatch { key_type: String, fingerprint: String, expected: String },
+}
+
 struct SshClientHandler {
-    fingerprint_slot: Arc<Mutex<Option<String>>>,
+    known_fingerprint: Option<String>,
+    trust_new_host: Option<bool>,
+    tofu_slot: Arc<Mutex<Option<TofuOutcome>>>,
 }
 
 impl client::Handler for SshClientHandler {
@@ -101,24 +733,73 @@ impl client::Handler for SshClientHandler {
         &mut self,
         server_public_key: &PublicKeyOrCertificate,
     ) -> Result<bool, Self::Error> {
-        let fp = match server_public_key {
-            PublicKeyOrCertificate::PublicKey { key, .. } => {
-                key.fingerprint(HashAlg::Sha256).to_string()
-            }
-            PublicKeyOrCertificate::Certificate(cert) => {
-                cert.public_key().fingerprint(HashAlg::Sha256).to_string()
-            }
+        let (key_type, fp) = match server_public_key {
+            PublicKeyOrCertificate::PublicKey { key, .. } => (
+                key.algorithm().as_str().to_string(),
+                key.fingerprint(HashAlg::Sha256).to_string(),
+            ),
+            PublicKeyOrCertificate::Certificate(cert) => (
+                cert.public_key().algorithm().as_str().to_string(),
+                cert.public_key().fingerprint(HashAlg::Sha256).to_string(),
+            ),
         };
-        if let Ok(mut guard) = self.fingerprint_slot.lock() {
-            *guard = Some(fp);
+
+        let (allow, outcome) = if self.trust_new_host == Some(true) {
+            (
+                true,
+                TofuOutcome::Accepted {
+                    key_type,
+                    fingerprint: fp,
+                },
+            )
+        } else if let Some(expected) = self.known_fingerprint.as_deref() {
+            if expected == fp {
+                (
+                    true,
+                    TofuOutcome::Accepted {
+                        key_type,
+                        fingerprint: fp,
+                    },
+                )
+            } else {
+                (
+                    false,
+                    TofuOutcome::Mismatch {
+                        key_type,
+                        fingerprint: fp,
+                        expected: expected.to_string(),
+                    },
+                )
+            }
+        } else if self.trust_new_host == Some(false) {
+            (
+                false,
+                TofuOutcome::Unknown {
+                    key_type,
+                    fingerprint: fp,
+                },
+            )
+        } else {
+            (
+                true,
+                TofuOutcome::Accepted {
+                    key_type,
+                    fingerprint: fp,
+                },
+            )
+        };
+
+        if let Ok(mut guard) = self.tofu_slot.lock() {
+            *guard = Some(outcome);
         }
-        Ok(true)
+        Ok(allow)
     }
 }
 
 struct TermSessionEntry {
     cmd_tx: mpsc::UnboundedSender<TermCmd>,
     ssh_handle: Option<Arc<AsyncMutex<Handle<SshClientHandler>>>>,
+    recorder: Arc<Mutex<Option<TermLogRecorder>>>,
 }
 
 static SESSIONS: OnceLock<Mutex<HashMap<String, TermSessionEntry>>> = OnceLock::new();
@@ -135,6 +816,14 @@ fn next_session_id() -> String {
 fn remove_session(id: &str) {
     if let Ok(mut m) = sessions_map().lock() {
         m.remove(id);
+    }
+}
+
+fn record_session_text(recorder: &Arc<Mutex<Option<TermLogRecorder>>>, text: &str) {
+    if let Ok(mut guard) = recorder.lock() {
+        if let Some(rec) = guard.as_mut() {
+            rec.write_chunk(text);
+        }
     }
 }
 
@@ -180,7 +869,7 @@ pub fn native_term_list_serial_ports() -> Result<Vec<SerialPortRow>, String> {
 }
 
 // =============================================================================
-// Telnet RFC 854 IAC & NAWS Negotiator
+// Telnet RFC 854 + RFC 1143 (Q-Method) IAC / NAWS / TTYPE Processor
 // =============================================================================
 
 const IAC: u8 = 255;
@@ -189,6 +878,8 @@ const DO: u8 = 253;
 const WONT: u8 = 252;
 const WILL: u8 = 251;
 const SB: u8 = 250;
+const BRK: u8 = 243;
+const NOP: u8 = 241;
 const SE: u8 = 240;
 
 const OPT_ECHO: u8 = 1;
@@ -198,10 +889,13 @@ const OPT_NAWS: u8 = 31;
 
 const TTYPE_IS: u8 = 0;
 const TTYPE_SEND: u8 = 1;
+const TTYPE_CYCLE: [&[u8]; 3] = [b"xterm-256color", b"xterm", b"vt100"];
 
 pub fn build_telnet_naws(cols: u16, rows: u16) -> Vec<u8> {
+    let c = cols.clamp(20, 500);
+    let r = rows.clamp(5, 200);
     let mut out = vec![IAC, SB, OPT_NAWS];
-    for b in cols.to_be_bytes().into_iter().chain(rows.to_be_bytes()) {
+    for b in c.to_be_bytes().into_iter().chain(r.to_be_bytes()) {
         out.push(b);
         if b == IAC {
             out.push(IAC);
@@ -211,26 +905,21 @@ pub fn build_telnet_naws(cols: u16, rows: u16) -> Vec<u8> {
     out
 }
 
-/// Prepares client input bytes for an RFC 854 Telnet stream:
-/// - Escapes literal `0xFF` (`IAC`) as `0xFF 0xFF`
-/// - Converts bare CR (`\r`, Enter key from xterm) into NVT CRLF (`\r\n`) without doubling `\r\n`
+/// Prepares client outbound bytes for RFC 854 Telnet:
+/// ONLY escapes literal `0xFF` (`IAC`) as `0xFF 0xFF`.
+/// Intentionally does NOT expand bare `\r` into `\r\n`, because character-mode network switches
+/// (H3C Comware / Huawei VRP / Cisco IOS) interpret `\r\n` as TWO Enter keystrokes (causing
+/// empty-password submission after username).
 pub fn encode_telnet_outbound(input: &[u8]) -> Vec<u8> {
+    if !input.contains(&IAC) {
+        return input.to_vec();
+    }
     let mut out = Vec::with_capacity(input.len() + 4);
-    let mut i = 0;
-    while i < input.len() {
-        let b = input[i];
+    for &b in input {
+        out.push(b);
         if b == IAC {
             out.push(IAC);
-            out.push(IAC);
-        } else if b == b'\r' {
-            out.push(b'\r');
-            if input.get(i + 1) != Some(&b'\n') {
-                out.push(b'\n');
-            }
-        } else {
-            out.push(b);
         }
-        i += 1;
     }
     out
 }
@@ -244,11 +933,21 @@ enum TelnetState {
     SubnegIac,
 }
 
-/// Stateful RFC 854 Telnet IAC/NAWS/TTYPE parser that survives split TCP frames.
+/// Stateful RFC 854 + RFC 1143 (Q-Method) Telnet processor:
+/// - Tracks per-option local/remote negotiation state (never ping-pongs on `WONT`/`DONT` or duplicates `DO`/`WILL`).
+/// - Gates `SB NAWS` resize frames behind `naws_enabled` (never blasts unsolicited NAWS to H3C/Cisco switches).
+/// - Strips RFC 854 NVT `CR NUL` (`\r\x00`) and stray `0x00` padding bytes.
+/// - Cycles RFC 1091 `TTYPE` through `xterm-256color -> xterm -> vt100`.
+/// - Safely recovers from embedded IAC commands inside malformed subnegotiations.
 #[derive(Debug)]
 pub struct TelnetParser {
     state: TelnetState,
     subneg_buf: Vec<u8>,
+    local_opt: HashMap<u8, bool>,
+    remote_opt: HashMap<u8, bool>,
+    naws_enabled: bool,
+    ttype_index: usize,
+    pending_cr: bool,
 }
 
 impl TelnetParser {
@@ -256,6 +955,105 @@ impl TelnetParser {
         Self {
             state: TelnetState::Normal,
             subneg_buf: Vec::new(),
+            local_opt: HashMap::new(),
+            remote_opt: HashMap::new(),
+            naws_enabled: false,
+            ttype_index: 0,
+            pending_cr: false,
+        }
+    }
+
+    pub fn naws_enabled(&self) -> bool {
+        self.naws_enabled
+    }
+
+    fn emit_byte(&mut self, b: u8, display: &mut Vec<u8>) {
+        if self.pending_cr {
+            self.pending_cr = false;
+            // RFC 854 NVT: CR followed by NUL represents bare CR; strip the NUL.
+            if b == 0x00 {
+                return;
+            }
+        }
+        if b == 0x00 {
+            return;
+        }
+        if b == b'\r' {
+            self.pending_cr = true;
+        }
+        display.push(b);
+    }
+
+    fn handle_negotiation(&mut self, cmd: u8, opt: u8, cols: u16, rows: u16, reply: &mut Vec<u8>) {
+        match cmd {
+            DO => {
+                let supported_local = matches!(opt, OPT_TTYPE | OPT_SGA | OPT_NAWS);
+                if supported_local {
+                    if self.local_opt.get(&opt).copied() != Some(true) {
+                        self.local_opt.insert(opt, true);
+                        reply.extend_from_slice(&[IAC, WILL, opt]);
+                        if opt == OPT_NAWS {
+                            self.naws_enabled = true;
+                            reply.extend_from_slice(&build_telnet_naws(cols, rows));
+                        }
+                    }
+                } else if self.local_opt.get(&opt).copied() != Some(false) {
+                    self.local_opt.insert(opt, false);
+                    reply.extend_from_slice(&[IAC, WONT, opt]);
+                }
+            }
+            DONT => {
+                // RFC 1143: ONLY reply WONT when transitioning YES -> NO.
+                if self.local_opt.get(&opt).copied() == Some(true) {
+                    self.local_opt.insert(opt, false);
+                    if opt == OPT_NAWS {
+                        self.naws_enabled = false;
+                    }
+                    reply.extend_from_slice(&[IAC, WONT, opt]);
+                } else {
+                    self.local_opt.insert(opt, false);
+                    if opt == OPT_NAWS {
+                        self.naws_enabled = false;
+                    }
+                }
+            }
+            WILL => {
+                let supported_remote = matches!(opt, OPT_ECHO | OPT_SGA);
+                if supported_remote {
+                    if self.remote_opt.get(&opt).copied() != Some(true) {
+                        self.remote_opt.insert(opt, true);
+                        reply.extend_from_slice(&[IAC, DO, opt]);
+                    }
+                } else if self.remote_opt.get(&opt).copied() != Some(false) {
+                    self.remote_opt.insert(opt, false);
+                    reply.extend_from_slice(&[IAC, DONT, opt]);
+                }
+            }
+            WONT => {
+                // RFC 1143: ONLY reply DONT when transitioning YES -> NO.
+                if self.remote_opt.get(&opt).copied() == Some(true) {
+                    self.remote_opt.insert(opt, false);
+                    reply.extend_from_slice(&[IAC, DONT, opt]);
+                } else {
+                    self.remote_opt.insert(opt, false);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn handle_subnegotiation(&mut self, reply: &mut Vec<u8>) {
+        if self.subneg_buf.len() >= 2
+            && self.subneg_buf[0] == OPT_TTYPE
+            && self.subneg_buf[1] == TTYPE_SEND
+        {
+            let name = TTYPE_CYCLE[self.ttype_index.min(TTYPE_CYCLE.len() - 1)];
+            if self.ttype_index + 1 < TTYPE_CYCLE.len() {
+                self.ttype_index += 1;
+            }
+            reply.extend_from_slice(&[IAC, SB, OPT_TTYPE, TTYPE_IS]);
+            reply.extend_from_slice(name);
+            reply.extend_from_slice(&[IAC, SE]);
         }
     }
 
@@ -268,12 +1066,12 @@ impl TelnetParser {
                     if b == IAC {
                         self.state = TelnetState::Iac;
                     } else {
-                        display.push(b);
+                        self.emit_byte(b, &mut display);
                     }
                 }
                 TelnetState::Iac => match b {
                     IAC => {
-                        display.push(IAC);
+                        self.emit_byte(IAC, &mut display);
                         self.state = TelnetState::Normal;
                     }
                     DO | DONT | WILL | WONT => {
@@ -288,56 +1086,38 @@ impl TelnetParser {
                     }
                 },
                 TelnetState::Option(cmd) => {
-                    match (cmd, b) {
-                        (DO, OPT_NAWS) => {
-                            reply.extend_from_slice(&[IAC, WILL, OPT_NAWS]);
-                            reply.extend_from_slice(&build_telnet_naws(cols, rows));
-                        }
-                        (DO, OPT_SGA) | (DO, OPT_TTYPE) => {
-                            reply.extend_from_slice(&[IAC, WILL, b]);
-                        }
-                        (DO, _) => {
-                            reply.extend_from_slice(&[IAC, WONT, b]);
-                        }
-                        (WILL, OPT_ECHO) | (WILL, OPT_SGA) => {
-                            reply.extend_from_slice(&[IAC, DO, b]);
-                        }
-                        (WILL, _) => {
-                            reply.extend_from_slice(&[IAC, DONT, b]);
-                        }
-                        _ => {}
-                    }
+                    self.handle_negotiation(cmd, b, cols, rows, &mut reply);
                     self.state = TelnetState::Normal;
                 }
                 TelnetState::Subneg => {
                     if b == IAC {
                         self.state = TelnetState::SubnegIac;
-                    } else if self.subneg_buf.len() < 128 {
+                    } else if self.subneg_buf.len() < 512 {
                         self.subneg_buf.push(b);
                     }
                 }
-                TelnetState::SubnegIac => {
-                    if b == SE {
-                        if self.subneg_buf.len() >= 2
-                            && self.subneg_buf[0] == OPT_TTYPE
-                            && self.subneg_buf[1] == TTYPE_SEND
-                        {
-                            reply.extend_from_slice(&[IAC, SB, OPT_TTYPE, TTYPE_IS]);
-                            reply.extend_from_slice(b"xterm-256color");
-                            reply.extend_from_slice(&[IAC, SE]);
-                        }
-                        self.subneg_buf.clear();
-                        self.state = TelnetState::Normal;
-                    } else if b == IAC {
-                        if self.subneg_buf.len() < 128 {
-                            self.subneg_buf.push(IAC);
-                        }
-                        self.state = TelnetState::Subneg;
-                    } else {
+                TelnetState::SubnegIac => match b {
+                    SE => {
+                        self.handle_subnegotiation(&mut reply);
                         self.subneg_buf.clear();
                         self.state = TelnetState::Normal;
                     }
-                }
+                    IAC => {
+                        if self.subneg_buf.len() < 512 {
+                            self.subneg_buf.push(IAC);
+                        }
+                        self.state = TelnetState::Subneg;
+                    }
+                    DO | DONT | WILL | WONT => {
+                        // Embedded negotiation inside broken subnegotiation: recover cleanly without leaking bytes.
+                        self.subneg_buf.clear();
+                        self.state = TelnetState::Option(b);
+                    }
+                    _ => {
+                        // Ignore embedded 2-byte IAC command inside SB and wait for IAC SE.
+                        self.state = TelnetState::Subneg;
+                    }
+                },
             }
         }
         (display, reply)
@@ -357,7 +1137,7 @@ pub fn process_telnet_bytes(input: &[u8], cols: u16, rows: u16) -> (Vec<u8>, Vec
 }
 
 // =============================================================================
-// Unified Open / Write / Resize / Close
+// Unified Open / Write / Resize / Charset / Hex / Break / Log / Close
 // =============================================================================
 
 pub async fn native_term_open<F>(
@@ -377,7 +1157,9 @@ where
         "telnet" => open_telnet_session(req, cols, rows, on_event).await,
         "serial" => open_serial_session(req, on_event),
         "local" => open_local_shell_session(req, cols, rows, on_event),
-        other => Err(format!("不支持的终端协议：{other}（支持 ssh / telnet / serial / local）")),
+        other => Err(format!(
+            "不支持的终端协议：{other}（支持 ssh / telnet / serial / local）"
+        )),
     }
 }
 
@@ -401,6 +1183,8 @@ async fn open_ssh_session(
         .ok_or_else(|| "SSH 用户名不能为空".to_string())?
         .to_string();
     let timeout = Duration::from_millis(req.timeout_ms.unwrap_or(10_000).clamp(2000, 30_000));
+    let keepalive_sec = req.anti_idle_sec.unwrap_or(20);
+    let initial_charset = TermCharset::parse(req.charset.as_deref());
 
     let mut kex_list = Preferred::DEFAULT.kex.to_vec();
     for alg in [kex::DH_GEX_SHA1, kex::DH_G14_SHA1, kex::DH_G1_SHA1] {
@@ -423,7 +1207,11 @@ async fn open_ssh_session(
 
     let mut cfg = client::Config::default();
     cfg.inactivity_timeout = Some(Duration::from_secs(3600));
-    cfg.keepalive_interval = Some(Duration::from_secs(20));
+    cfg.keepalive_interval = if keepalive_sec > 0 {
+        Some(Duration::from_secs(keepalive_sec.clamp(5, 300)))
+    } else {
+        None
+    };
     cfg.keepalive_max = 3;
     cfg.preferred = Preferred {
         kex: Cow::Owned(kex_list),
@@ -433,9 +1221,11 @@ async fn open_ssh_session(
     };
     let config = Arc::new(cfg);
 
-    let fp_slot = Arc::new(Mutex::new(None::<String>));
+    let tofu_slot = Arc::new(Mutex::new(None::<TofuOutcome>));
     let handler = SshClientHandler {
-        fingerprint_slot: Arc::clone(&fp_slot),
+        known_fingerprint: req.known_fingerprint.clone(),
+        trust_new_host: req.trust_new_host,
+        tofu_slot: Arc::clone(&tofu_slot),
     };
 
     let addr = if host.contains(':') && !host.starts_with('[') {
@@ -444,12 +1234,36 @@ async fn open_ssh_session(
         format!("{host}:{port}")
     };
 
-    let mut handle = tokio::time::timeout(timeout, client::connect(config, addr.as_str(), handler))
+    let connect_res = tokio::time::timeout(timeout, client::connect(config, addr.as_str(), handler))
         .await
-        .map_err(|_| format!("连接 SSH {host}:{port} 超时"))?
-        .map_err(|e| format!("SSH 握手失败：{e}"))?;
+        .map_err(|_| format!("连接 SSH {host}:{port} 超时"))?;
 
-    // Authenticate: Private Key PEM/PPK (if provided) -> Password (+ keyboard-interactive fallback) -> None
+    let mut handle = match connect_res {
+        Ok(h) => h,
+        Err(e) => {
+            if let Ok(guard) = tofu_slot.lock() {
+                match guard.as_ref() {
+                    Some(TofuOutcome::Unknown {
+                        key_type,
+                        fingerprint,
+                    }) => {
+                        return Err(format!("TOFU_UNKNOWN|{key_type}|{fingerprint}"));
+                    }
+                    Some(TofuOutcome::Mismatch {
+                        key_type,
+                        fingerprint,
+                        expected,
+                    }) => {
+                        return Err(format!("TOFU_MISMATCH|{key_type}|{fingerprint}|{expected}"));
+                    }
+                    _ => {}
+                }
+            }
+            return Err(format!("SSH 握手失败：{e}"));
+        }
+    };
+
+    // Authenticate: Private Key PEM/PPK -> Password (+ keyboard-interactive fallback) -> None
     let authed = if let Some(pem) = req
         .private_key_pem
         .as_deref()
@@ -487,7 +1301,6 @@ async fn open_ssh_session(
         if pw_ok {
             true
         } else {
-            // Fallback to keyboard-interactive (required by many Huawei/H3C/Cisco switches & PAM Linux)
             let mut kbi_ok = false;
             if let Ok(mut resp) = handle
                 .authenticate_keyboard_interactive_start(username.clone(), None)
@@ -538,10 +1351,22 @@ async fn open_ssh_session(
         .await
         .map_err(|e| format!("启动远端交互 Shell 失败：{e}"))?;
 
-    let host_fingerprint = fp_slot.lock().ok().and_then(|g| g.clone());
+    let (host_key_type, host_fingerprint) = tofu_slot
+        .lock()
+        .ok()
+        .and_then(|g| match g.as_ref() {
+            Some(TofuOutcome::Accepted {
+                key_type,
+                fingerprint,
+            }) => Some((Some(key_type.clone()), Some(fingerprint.clone()))),
+            _ => None,
+        })
+        .unwrap_or((None, None));
+
     let session_id = next_session_id();
     let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel::<TermCmd>();
     let handle_arc = Arc::new(AsyncMutex::new(handle));
+    let recorder: Arc<Mutex<Option<TermLogRecorder>>> = Arc::new(Mutex::new(None));
 
     if let Ok(mut m) = sessions_map().lock() {
         m.insert(
@@ -549,19 +1374,23 @@ async fn open_ssh_session(
             TermSessionEntry {
                 cmd_tx,
                 ssh_handle: Some(Arc::clone(&handle_arc)),
+                recorder: Arc::clone(&recorder),
             },
         );
     }
 
     let sid = session_id.clone();
     tokio::spawn(async move {
+        let mut codec = TerminalStreamCodec::new(initial_charset);
+        let mut hex_mode = false;
         let mut reason = "远端已关闭 SSH 会话".to_string();
         loop {
             tokio::select! {
                 cmd = cmd_rx.recv() => {
                     match cmd {
-                        Some(TermCmd::Write(bytes)) => {
-                            if channel.data(&bytes[..]).await.is_err() {
+                        Some(TermCmd::WriteText(text)) => {
+                            let bytes = codec.encode(&text);
+                            if !bytes.is_empty() && channel.data(&bytes[..]).await.is_err() {
                                 reason = "写入 SSH 通道失败".to_string();
                                 break;
                             }
@@ -569,6 +1398,16 @@ async fn open_ssh_session(
                         Some(TermCmd::Resize(c, r)) => {
                             let _ = channel.window_change(c as u32, r as u32, 0, 0).await;
                         }
+                        Some(TermCmd::SetCharset(cs)) => {
+                            codec.set_charset(cs);
+                        }
+                        Some(TermCmd::SetHexMode(en)) => {
+                            hex_mode = en;
+                        }
+                        Some(TermCmd::SendBreak) => {
+                            let _ = channel.data(&[0x03][..]).await;
+                        }
+                        Some(TermCmd::KeepAlive) => {}
                         Some(TermCmd::Close) | None => {
                             let _ = channel.eof().await;
                             let _ = channel.close().await;
@@ -579,19 +1418,19 @@ async fn open_ssh_session(
                 }
                 msg = channel.wait() => {
                     match msg {
-                        Some(ChannelMsg::Data { data }) => {
-                            let text = decode_os_bytes(&data);
-                            on_event(TermStreamEvent::Data {
-                                session_id: sid.clone(),
-                                text,
-                            });
-                        }
-                        Some(ChannelMsg::ExtendedData { data, .. }) => {
-                            let text = decode_os_bytes(&data);
-                            on_event(TermStreamEvent::Data {
-                                session_id: sid.clone(),
-                                text,
-                            });
+                        Some(ChannelMsg::Data { data }) | Some(ChannelMsg::ExtendedData { data, .. }) => {
+                            let text = if hex_mode {
+                                format_hex_dump(&data)
+                            } else {
+                                codec.decode(&data)
+                            };
+                            if !text.is_empty() {
+                                record_session_text(&recorder, &text);
+                                on_event(TermStreamEvent::Data {
+                                    session_id: sid.clone(),
+                                    text,
+                                });
+                            }
                         }
                         Some(ChannelMsg::ExitStatus { exit_status }) => {
                             reason = format!("远端 Shell 退出 (code={exit_status})");
@@ -617,6 +1456,7 @@ async fn open_ssh_session(
         title: format!("{username}@{host}:{port}"),
         sftp_supported: true,
         host_fingerprint,
+        host_key_type,
     })
 }
 
@@ -633,6 +1473,8 @@ async fn open_telnet_session(
     let host = validate_host(raw_host)?;
     let port = req.port.unwrap_or(23);
     let timeout = Duration::from_millis(req.timeout_ms.unwrap_or(6000).clamp(1000, 20_000));
+    let initial_charset = TermCharset::parse(req.charset.as_deref());
+    let keepalive_sec = req.anti_idle_sec.unwrap_or(30);
     let addr = if host.contains(':') && !host.starts_with('[') {
         format!("[{host}]:{port}")
     } else {
@@ -647,6 +1489,7 @@ async fn open_telnet_session(
 
     let session_id = next_session_id();
     let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel::<TermCmd>();
+    let recorder: Arc<Mutex<Option<TermLogRecorder>>> = Arc::new(Mutex::new(None));
 
     if let Ok(mut m) = sessions_map().lock() {
         m.insert(
@@ -654,6 +1497,7 @@ async fn open_telnet_session(
             TermSessionEntry {
                 cmd_tx,
                 ssh_handle: None,
+                recorder: Arc::clone(&recorder),
             },
         );
     }
@@ -665,24 +1509,57 @@ async fn open_telnet_session(
         let mut cur_rows = rows;
         let mut buf = [0u8; 4096];
         let mut parser = TelnetParser::new();
+        let mut codec = TerminalStreamCodec::new(initial_charset);
+        let mut hex_mode = false;
         let mut reason = "远端已断开 Telnet 连接".to_string();
+        let mut keepalive_interval = if keepalive_sec > 0 {
+            let mut iv = tokio::time::interval(Duration::from_secs(keepalive_sec.clamp(10, 300)));
+            iv.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            Some(iv)
+        } else {
+            None
+        };
+        if let Some(iv) = keepalive_interval.as_mut() {
+            iv.tick().await; // consume immediate initial tick
+        }
 
         loop {
             tokio::select! {
                 cmd = cmd_rx.recv() => {
                     match cmd {
-                        Some(TermCmd::Write(bytes)) => {
-                            let wire = encode_telnet_outbound(&bytes);
-                            if wr.write_all(&wire).await.is_err() {
-                                reason = "写入 Telnet 失败".to_string();
-                                break;
+                        Some(TermCmd::WriteText(text)) => {
+                            let encoded = codec.encode(&text);
+                            let wire = encode_telnet_outbound(&encoded);
+                            if !wire.is_empty() {
+                                if wr.write_all(&wire).await.is_err() {
+                                    reason = "写入 Telnet 失败".to_string();
+                                    break;
+                                }
+                                let _ = wr.flush().await;
                             }
-                            let _ = wr.flush().await;
                         }
                         Some(TermCmd::Resize(c, r)) => {
                             cur_cols = c;
                             cur_rows = r;
-                            let _ = wr.write_all(&build_telnet_naws(c, r)).await;
+                            // CRITICAL: Only send NAWS subnegotiation after remote peer negotiated DO NAWS.
+                            if parser.naws_enabled() {
+                                let _ = wr.write_all(&build_telnet_naws(c, r)).await;
+                                let _ = wr.flush().await;
+                            }
+                        }
+                        Some(TermCmd::SetCharset(cs)) => {
+                            codec.set_charset(cs);
+                        }
+                        Some(TermCmd::SetHexMode(en)) => {
+                            hex_mode = en;
+                        }
+                        Some(TermCmd::SendBreak) => {
+                            let _ = wr.write_all(&[IAC, BRK]).await;
+                            let _ = wr.flush().await;
+                        }
+                        Some(TermCmd::KeepAlive) => {
+                            let _ = wr.write_all(&[IAC, NOP]).await;
+                            let _ = wr.flush().await;
                         }
                         Some(TermCmd::Close) | None => {
                             let _ = wr.shutdown().await;
@@ -690,6 +1567,16 @@ async fn open_telnet_session(
                             break;
                         }
                     }
+                }
+                _ = async {
+                    if let Some(iv) = keepalive_interval.as_mut() {
+                        iv.tick().await;
+                    } else {
+                        std::future::pending::<()>().await;
+                    }
+                } => {
+                    let _ = wr.write_all(&[IAC, NOP]).await;
+                    let _ = wr.flush().await;
                 }
                 res = rd.read(&mut buf) => {
                     match res {
@@ -701,10 +1588,18 @@ async fn open_telnet_session(
                                 let _ = wr.flush().await;
                             }
                             if !display.is_empty() {
-                                on_event(TermStreamEvent::Data {
-                                    session_id: sid.clone(),
-                                    text: decode_os_bytes(&display),
-                                });
+                                let text = if hex_mode {
+                                    format_hex_dump(&display)
+                                } else {
+                                    codec.decode(&display)
+                                };
+                                if !text.is_empty() {
+                                    record_session_text(&recorder, &text);
+                                    on_event(TermStreamEvent::Data {
+                                        session_id: sid.clone(),
+                                        text,
+                                    });
+                                }
                             }
                         }
                     }
@@ -724,6 +1619,7 @@ async fn open_telnet_session(
         title: format!("telnet://{host}:{port}"),
         sftp_supported: false,
         host_fingerprint: None,
+        host_key_type: None,
     })
 }
 
@@ -742,20 +1638,54 @@ fn open_serial_session(
             .ok_or_else(|| "请选择或输入串口设备名（如 COM3 或 /dev/cu.usbserial-*）".to_string())?
             .to_string();
         let baud = req.baud_rate.unwrap_or(9600).clamp(1200, 921_600);
+        let initial_charset = TermCharset::parse(req.charset.as_deref());
+
+        let data_bits = match req.data_bits.unwrap_or(8) {
+            5 => serialport::DataBits::Five,
+            6 => serialport::DataBits::Six,
+            7 => serialport::DataBits::Seven,
+            _ => serialport::DataBits::Eight,
+        };
+        let parity = match req.parity.as_deref().unwrap_or("none").to_ascii_lowercase().as_str() {
+            "odd" => serialport::Parity::Odd,
+            "even" => serialport::Parity::Even,
+            _ => serialport::Parity::None,
+        };
+        let stop_bits = match req.stop_bits.unwrap_or(1) {
+            2 => serialport::StopBits::Two,
+            _ => serialport::StopBits::One,
+        };
+        let flow_control = match req
+            .flow_control
+            .as_deref()
+            .unwrap_or("none")
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "software" | "xonxoff" => serialport::FlowControl::Software,
+            "hardware" | "rtscts" => serialport::FlowControl::Hardware,
+            _ => serialport::FlowControl::None,
+        };
 
         let mut port = serialport::new(&dev, baud)
+            .data_bits(data_bits)
+            .parity(parity)
+            .stop_bits(stop_bits)
+            .flow_control(flow_control)
             .timeout(Duration::from_millis(80))
             .open()
             .map_err(|e| format!("打开串口 {dev} ({baud} bps) 失败：{e}"))?;
 
         let session_id = next_session_id();
         let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel::<TermCmd>();
+        let recorder: Arc<Mutex<Option<TermLogRecorder>>> = Arc::new(Mutex::new(None));
         if let Ok(mut m) = sessions_map().lock() {
             m.insert(
                 session_id.clone(),
                 TermSessionEntry {
                     cmd_tx,
                     ssh_handle: None,
+                    recorder: Arc::clone(&recorder),
                 },
             );
         }
@@ -763,22 +1693,34 @@ fn open_serial_session(
         let sid = session_id.clone();
         std::thread::spawn(move || {
             let mut buf = [0u8; 2048];
+            let mut codec = TerminalStreamCodec::new(initial_charset);
+            let mut hex_mode = false;
             let reason;
             loop {
                 while let Ok(cmd) = cmd_rx.try_recv() {
                     match cmd {
-                        TermCmd::Write(bytes) => {
-                            if port.write_all(&bytes).is_err() {
-                                remove_session(&sid);
-                                on_event(TermStreamEvent::Closed {
-                                    session_id: sid,
-                                    reason: "写入串口失败".to_string(),
-                                });
-                                return;
+                        TermCmd::WriteText(text) => {
+                            let bytes = codec.encode(&text);
+                            if !bytes.is_empty() {
+                                if port.write_all(&bytes).is_err() {
+                                    remove_session(&sid);
+                                    on_event(TermStreamEvent::Closed {
+                                        session_id: sid,
+                                        reason: "写入串口失败".to_string(),
+                                    });
+                                    return;
+                                }
+                                let _ = port.flush();
                             }
-                            let _ = port.flush();
                         }
-                        TermCmd::Resize(_, _) => {}
+                        TermCmd::SetCharset(cs) => codec.set_charset(cs),
+                        TermCmd::SetHexMode(en) => hex_mode = en,
+                        TermCmd::SendBreak => {
+                            let _ = port.set_break();
+                            std::thread::sleep(Duration::from_millis(250));
+                            let _ = port.clear_break();
+                        }
+                        TermCmd::Resize(_, _) | TermCmd::KeepAlive => {}
                         TermCmd::Close => {
                             remove_session(&sid);
                             on_event(TermStreamEvent::Closed {
@@ -791,10 +1733,18 @@ fn open_serial_session(
                 }
                 match port.read(&mut buf) {
                     Ok(n) if n > 0 => {
-                        on_event(TermStreamEvent::Data {
-                            session_id: sid.clone(),
-                            text: decode_os_bytes(&buf[..n]),
-                        });
+                        let text = if hex_mode {
+                            format_hex_dump(&buf[..n])
+                        } else {
+                            codec.decode(&buf[..n])
+                        };
+                        if !text.is_empty() {
+                            record_session_text(&recorder, &text);
+                            on_event(TermStreamEvent::Data {
+                                session_id: sid.clone(),
+                                text,
+                            });
+                        }
                     }
                     Ok(_) => {}
                     Err(e) if e.kind() == std::io::ErrorKind::TimedOut => {}
@@ -811,12 +1761,22 @@ fn open_serial_session(
             });
         });
 
+        let parity_ch = match req.parity.as_deref().unwrap_or("none") {
+            "odd" => 'O',
+            "even" => 'E',
+            _ => 'N',
+        };
         Ok(TermSessionInfo {
             session_id,
             protocol: "serial".to_string(),
-            title: format!("{dev} @ {baud}"),
+            title: format!(
+                "{dev} @ {baud}-{}-{parity_ch}-{}",
+                req.data_bits.unwrap_or(8),
+                req.stop_bits.unwrap_or(1)
+            ),
             sftp_supported: false,
             host_fingerprint: None,
+            host_key_type: None,
         })
     }
     #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
@@ -837,6 +1797,7 @@ fn open_local_shell_session(
         use portable_pty::{native_pty_system, CommandBuilder, PtySize};
         use std::io::{Read, Write};
 
+        let initial_charset = TermCharset::parse(req.charset.as_deref());
         let pty_system = native_pty_system();
         let pair = pty_system
             .openpty(PtySize {
@@ -885,26 +1846,37 @@ fn open_local_shell_session(
 
         let session_id = next_session_id();
         let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel::<TermCmd>();
+        let recorder: Arc<Mutex<Option<TermLogRecorder>>> = Arc::new(Mutex::new(None));
+        let shared_codec = Arc::new(Mutex::new(TerminalStreamCodec::new(initial_charset)));
+        let shared_hex = Arc::new(std::sync::atomic::AtomicBool::new(false));
         if let Ok(mut m) = sessions_map().lock() {
             m.insert(
                 session_id.clone(),
                 TermSessionEntry {
                     cmd_tx,
                     ssh_handle: None,
+                    recorder: Arc::clone(&recorder),
                 },
             );
         }
 
-        // Writer + Resize loop
         let sid_wr = session_id.clone();
+        let codec_wr = Arc::clone(&shared_codec);
+        let hex_wr = Arc::clone(&shared_hex);
         std::thread::spawn(move || {
             while let Some(c) = cmd_rx.blocking_recv() {
                 match c {
-                    TermCmd::Write(bytes) => {
-                        if writer.write_all(&bytes).is_err() {
-                            break;
+                    TermCmd::WriteText(text) => {
+                        let bytes = codec_wr
+                            .lock()
+                            .map(|c| c.encode(&text))
+                            .unwrap_or_else(|_| text.into_bytes());
+                        if !bytes.is_empty() {
+                            if writer.write_all(&bytes).is_err() {
+                                break;
+                            }
+                            let _ = writer.flush();
                         }
-                        let _ = writer.flush();
                     }
                     TermCmd::Resize(cols, rows) => {
                         let _ = master.resize(PtySize {
@@ -914,6 +1886,19 @@ fn open_local_shell_session(
                             pixel_height: 0,
                         });
                     }
+                    TermCmd::SetCharset(cs) => {
+                        if let Ok(mut g) = codec_wr.lock() {
+                            g.set_charset(cs);
+                        }
+                    }
+                    TermCmd::SetHexMode(en) => {
+                        hex_wr.store(en, Ordering::Relaxed);
+                    }
+                    TermCmd::SendBreak => {
+                        let _ = writer.write_all(&[0x03]);
+                        let _ = writer.flush();
+                    }
+                    TermCmd::KeepAlive => {}
                     TermCmd::Close => {
                         let _ = child.kill();
                         break;
@@ -924,7 +1909,6 @@ fn open_local_shell_session(
             remove_session(&sid_wr);
         });
 
-        // Reader loop
         let sid_rd = session_id.clone();
         std::thread::spawn(move || {
             let mut buf = [0u8; 4096];
@@ -932,10 +1916,20 @@ fn open_local_shell_session(
                 match reader.read(&mut buf) {
                     Ok(0) | Err(_) => break,
                     Ok(n) => {
-                        on_event(TermStreamEvent::Data {
-                            session_id: sid_rd.clone(),
-                            text: decode_os_bytes(&buf[..n]),
-                        });
+                        let text = if shared_hex.load(Ordering::Relaxed) {
+                            format_hex_dump(&buf[..n])
+                        } else if let Ok(mut g) = shared_codec.lock() {
+                            g.decode(&buf[..n])
+                        } else {
+                            String::from_utf8_lossy(&buf[..n]).into_owned()
+                        };
+                        if !text.is_empty() {
+                            record_session_text(&recorder, &text);
+                            on_event(TermStreamEvent::Data {
+                                session_id: sid_rd.clone(),
+                                text,
+                            });
+                        }
                     }
                 }
             }
@@ -952,6 +1946,7 @@ fn open_local_shell_session(
             title: format!("Local ({shell_cmd})"),
             sftp_supported: false,
             host_fingerprint: None,
+            host_key_type: None,
         })
     }
     #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
@@ -970,7 +1965,7 @@ pub fn native_term_write(session_id: String, data: String) -> Result<(), String>
         .ok_or_else(|| "终端会话不存在或已关闭".to_string())?;
     entry
         .cmd_tx
-        .send(TermCmd::Write(data.into_bytes()))
+        .send(TermCmd::WriteText(data))
         .map_err(|_| "终端写入通道已关闭".to_string())
 }
 
@@ -979,9 +1974,99 @@ pub fn native_term_resize(session_id: String, cols: u16, rows: u16) -> Result<()
         .lock()
         .map_err(|_| "终端会话锁异常".to_string())?;
     if let Some(entry) = m.get(&session_id) {
-        let _ = entry.cmd_tx.send(TermCmd::Resize(cols.clamp(20, 400), rows.clamp(8, 200)));
+        let _ = entry
+            .cmd_tx
+            .send(TermCmd::Resize(cols.clamp(20, 400), rows.clamp(8, 200)));
     }
     Ok(())
+}
+
+pub fn native_term_set_charset(session_id: String, charset: String) -> Result<(), String> {
+    let m = sessions_map()
+        .lock()
+        .map_err(|_| "终端会话锁异常".to_string())?;
+    if let Some(entry) = m.get(&session_id) {
+        let _ = entry
+            .cmd_tx
+            .send(TermCmd::SetCharset(TermCharset::parse(Some(&charset))));
+    }
+    Ok(())
+}
+
+pub fn native_term_set_hex_mode(session_id: String, enabled: bool) -> Result<(), String> {
+    let m = sessions_map()
+        .lock()
+        .map_err(|_| "终端会话锁异常".to_string())?;
+    if let Some(entry) = m.get(&session_id) {
+        let _ = entry.cmd_tx.send(TermCmd::SetHexMode(enabled));
+    }
+    Ok(())
+}
+
+pub fn native_term_send_break(session_id: String) -> Result<(), String> {
+    let m = sessions_map()
+        .lock()
+        .map_err(|_| "终端会话锁异常".to_string())?;
+    let entry = m
+        .get(&session_id)
+        .ok_or_else(|| "终端会话不存在或已关闭".to_string())?;
+    entry
+        .cmd_tx
+        .send(TermCmd::SendBreak)
+        .map_err(|_| "发送 BREAK 失败".to_string())
+}
+
+pub fn native_term_keepalive(session_id: String) -> Result<(), String> {
+    let m = sessions_map()
+        .lock()
+        .map_err(|_| "终端会话锁异常".to_string())?;
+    if let Some(entry) = m.get(&session_id) {
+        let _ = entry.cmd_tx.send(TermCmd::KeepAlive);
+    }
+    Ok(())
+}
+
+pub fn native_term_log_start(
+    session_id: String,
+    template: String,
+    host: String,
+    strip_ansi: bool,
+    timestamp_lines: bool,
+) -> Result<String, String> {
+    let recorder_arc = {
+        let m = sessions_map()
+            .lock()
+            .map_err(|_| "终端会话锁异常".to_string())?;
+        m.get(&session_id)
+            .map(|e| Arc::clone(&e.recorder))
+            .ok_or_else(|| "终端会话不存在或已关闭".to_string())?
+    };
+    let expanded = expand_log_template(&template, &host);
+    let filename = sanitize_filename(&expanded, "netpulse-session.log");
+    let path = default_logs_dir().join(filename);
+    let rec = TermLogRecorder::open(path, strip_ansi, timestamp_lines)?;
+    let saved_path = rec.path.clone();
+    if let Ok(mut guard) = recorder_arc.lock() {
+        *guard = Some(rec);
+    }
+    Ok(saved_path)
+}
+
+pub fn native_term_log_stop(session_id: String) -> Result<Option<String>, String> {
+    let recorder_arc = {
+        let m = sessions_map()
+            .lock()
+            .map_err(|_| "终端会话锁异常".to_string())?;
+        match m.get(&session_id) {
+            Some(e) => Arc::clone(&e.recorder),
+            None => return Ok(None),
+        }
+    };
+    let prev = recorder_arc.lock().ok().and_then(|mut g| g.take());
+    Ok(prev.map(|mut r| {
+        let _ = r.writer.flush();
+        r.path
+    }))
 }
 
 pub fn native_term_close(session_id: String) -> Result<(), String> {
@@ -990,6 +2075,11 @@ pub fn native_term_close(session_id: String) -> Result<(), String> {
         .map_err(|_| "终端会话锁异常".to_string())?
         .remove(&session_id);
     if let Some(e) = entry {
+        if let Ok(mut g) = e.recorder.lock() {
+            if let Some(mut rec) = g.take() {
+                let _ = rec.writer.flush();
+            }
+        }
         let _ = e.cmd_tx.send(TermCmd::Close);
     }
     Ok(())
@@ -998,6 +2088,32 @@ pub fn native_term_close(session_id: String) -> Result<(), String> {
 // =============================================================================
 // SFTP over Existing Live SSH Session
 // =============================================================================
+
+pub fn decode_base64_bytes(input: &str) -> Result<Vec<u8>, String> {
+    let mut out = Vec::with_capacity(input.len() * 3 / 4);
+    let mut buf: u32 = 0;
+    let mut bits: u8 = 0;
+    for b in input.bytes() {
+        if b.is_ascii_whitespace() || b == b'=' {
+            continue;
+        }
+        let val = match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a' + 26,
+            b'0'..=b'9' => b - b'0' + 52,
+            b'+' | b'-' => 62,
+            b'/' | b'_' => 63,
+            _ => return Err(format!("Base64 包含非法字符：0x{b:02X}")),
+        };
+        buf = (buf << 6) | (val as u32);
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push(((buf >> bits) & 0xFF) as u8);
+        }
+    }
+    Ok(out)
+}
 
 async fn open_sftp_on_session(session_id: &str) -> Result<SftpSession, String> {
     let handle_arc = {
@@ -1092,11 +2208,19 @@ pub async fn native_term_sftp_write_text(
     session_id: String,
     path: String,
     content: String,
+    backup_bak: Option<bool>,
 ) -> Result<usize, String> {
+    let remote = path.trim().to_string();
     let bytes = content.into_bytes();
     let len = bytes.len();
     let sftp = open_sftp_on_session(&session_id).await?;
-    sftp.write(path.trim().to_string(), &bytes)
+    if backup_bak == Some(true) {
+        if let Ok(existing) = sftp.read(remote.clone()).await {
+            let bak_path = format!("{remote}.bak");
+            let _ = sftp.write(bak_path, &existing).await;
+        }
+    }
+    sftp.write(remote, &bytes)
         .await
         .map_err(|e| format!("写入远端文件失败：{e}"))?;
     Ok(len)
@@ -1126,6 +2250,98 @@ pub async fn native_term_sftp_remove(
     }
 }
 
+pub async fn native_term_sftp_rename(
+    session_id: String,
+    old_path: String,
+    new_path: String,
+) -> Result<(), String> {
+    let sftp = open_sftp_on_session(&session_id).await?;
+    sftp.rename(old_path.trim().to_string(), new_path.trim().to_string())
+        .await
+        .map_err(|e| format!("重命名远端文件失败：{e}"))
+}
+
+pub async fn native_term_sftp_chmod(
+    session_id: String,
+    path: String,
+    mode_octal: String,
+) -> Result<(), String> {
+    let cleaned = mode_octal.trim().trim_start_matches('0');
+    let parsed = u32::from_str_radix(if cleaned.is_empty() { "0" } else { cleaned }, 8)
+        .map_err(|_| format!("无效的八进制权限：{mode_octal}（示例：644 或 755）"))?;
+    if parsed > 0o7777 {
+        return Err("八进制权限范围必须为 0000–7777".to_string());
+    }
+    let sftp = open_sftp_on_session(&session_id).await?;
+    let attrs = FileAttributes {
+        permissions: Some(parsed),
+        ..Default::default()
+    };
+    sftp.set_metadata(path.trim().to_string(), attrs)
+        .await
+        .map_err(|e| format!("修改远端文件权限失败：{e}"))
+}
+
+pub async fn native_term_sftp_upload_base64(
+    session_id: String,
+    remote_path: String,
+    content_base64: String,
+) -> Result<usize, String> {
+    let bytes = decode_base64_bytes(&content_base64)?;
+    if bytes.len() > 64 * 1024 * 1024 {
+        return Err("单文件上传超过 64 MB 上限".to_string());
+    }
+    let len = bytes.len();
+    let sftp = open_sftp_on_session(&session_id).await?;
+    sftp.write(remote_path.trim().to_string(), &bytes)
+        .await
+        .map_err(|e| format!("上传远端文件失败：{e}"))?;
+    Ok(len)
+}
+
+pub async fn native_term_sftp_download_to_local(
+    session_id: String,
+    remote_path: String,
+) -> Result<SftpDownloadResult, String> {
+    let sftp = open_sftp_on_session(&session_id).await?;
+    let data = sftp
+        .read(remote_path.trim().to_string())
+        .await
+        .map_err(|e| format!("下载远端文件失败：{e}"))?;
+    let dir = default_sftp_downloads_dir();
+    fs::create_dir_all(&dir).map_err(|e| format!("创建下载目录失败：{e}"))?;
+    let safe_name = sanitize_filename(&remote_path, "downloaded.bin");
+    let mut target = dir.join(&safe_name);
+    if target.exists() {
+        let stem = target
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("downloaded")
+            .to_string();
+        let ext = target
+            .extension()
+            .and_then(|s| s.to_str())
+            .map(|e| format!(".{e}"))
+            .unwrap_or_default();
+        for idx in 1..=999 {
+            let candidate = dir.join(format!("{stem}_{idx}{ext}"));
+            if !candidate.exists() {
+                target = candidate;
+                break;
+            }
+        }
+    }
+    fs::write(&target, &data).map_err(|e| format!("保存本地文件失败：{e}"))?;
+    Ok(SftpDownloadResult {
+        saved_path: target.to_string_lossy().into_owned(),
+        bytes: data.len(),
+    })
+}
+
+// =============================================================================
+// Unit Tests
+// =============================================================================
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1152,26 +2368,85 @@ mod tests {
     }
 
     #[test]
-    fn handles_telnet_iac_and_naws_negotiation() {
-        let input = [IAC, DO, OPT_NAWS, IAC, WILL, OPT_ECHO, b'O', b'K', IAC, IAC];
-        let (disp, reply) = process_telnet_bytes(&input, 120, 40);
-        assert_eq!(disp, vec![b'O', b'K', IAC]);
-        assert!(reply.starts_with(&[IAC, WILL, OPT_NAWS, IAC, SB, OPT_NAWS]));
-        assert!(reply.ends_with(&[IAC, DO, OPT_ECHO]));
-
-        // Verify stateful parser handles split IAC frames and TTYPE subnegotiation cleanly
+    fn telnet_parser_implements_rfc1143_q_method_strips_nul_and_cycles_ttype() {
         let mut p = TelnetParser::new();
-        let (d1, r1) = p.feed(&[b'A', IAC, DO], 80, 24);
-        assert_eq!(d1, b"A");
-        assert!(r1.is_empty());
-        let (d2, r2) = p.feed(&[OPT_TTYPE, IAC, SB, OPT_TTYPE, TTYPE_SEND, IAC, SE, b'B'], 80, 24);
-        assert_eq!(d2, b"B");
-        assert!(r2.starts_with(&[IAC, WILL, OPT_TTYPE, IAC, SB, OPT_TTYPE, TTYPE_IS]));
+        assert!(!p.naws_enabled());
 
-        // Verify outbound CR -> CRLF & IAC escaping
-        assert_eq!(encode_telnet_outbound(b"show ver\r"), b"show ver\r\n");
-        assert_eq!(encode_telnet_outbound(b"a\r\nb"), b"a\r\nb");
+        // WONT/DONT for already-disabled options must NEVER trigger reply ping-pong.
+        let (d0, r0) = p.feed(&[IAC, WONT, 37, IAC, DONT, 38, IAC, WONT, 0, IAC, DONT, 0], 120, 36);
+        assert!(d0.is_empty());
+        assert!(r0.is_empty());
+
+        // WILL ECHO & WILL SGA acknowledged only once each.
+        let (_, r1) = p.feed(&[IAC, WILL, OPT_ECHO, IAC, WILL, OPT_SGA], 120, 36);
+        assert_eq!(r1, vec![IAC, DO, OPT_ECHO, IAC, DO, OPT_SGA]);
+        let (_, r1_dup) = p.feed(&[IAC, WILL, OPT_ECHO, IAC, WILL, OPT_SGA], 120, 36);
+        assert!(r1_dup.is_empty());
+
+        // DO NAWS enables naws_enabled and sends WILL NAWS + SB NAWS only once.
+        let (_, r2) = p.feed(&[IAC, DO, OPT_NAWS], 120, 36);
+        assert!(p.naws_enabled());
+        assert!(r2.starts_with(&[IAC, WILL, OPT_NAWS, IAC, SB, OPT_NAWS]));
+        let (_, r2_dup) = p.feed(&[IAC, DO, OPT_NAWS], 120, 36);
+        assert!(r2_dup.is_empty());
+
+        // NVT CR-NUL, stray NUL, TTYPE cycle (xterm-256color -> xterm -> vt100), and broken SB recovery.
+        let mut payload = Vec::new();
+        payload.extend_from_slice(b"Password:\r");
+        payload.push(0x00); // CR NUL
+        payload.push(0x00); // stray NUL
+        for _ in 0..4 {
+            payload.extend_from_slice(&[IAC, SB, OPT_TTYPE, TTYPE_SEND, IAC, SE]);
+        }
+        // Embedded IAC WILL ECHO inside broken SB must recover cleanly without leaking bytes
+        payload.extend_from_slice(&[IAC, SB, 39, 1, IAC, WILL, OPT_ECHO]);
+        payload.extend_from_slice(b"<WX-4F-187>");
+
+        let (disp, r3) = p.feed(&payload, 120, 36);
+        assert_eq!(String::from_utf8(disp).unwrap(), "Password:\r<WX-4F-187>");
+        let r3_str = String::from_utf8_lossy(&r3);
+        assert!(r3_str.contains("xterm-256color"));
+        assert!(r3_str.contains("xterm"));
+        assert!(r3_str.contains("vt100"));
+
+        // Outbound must NOT double bare CR into CRLF (fixes H3C triple-login bug), only escape 0xFF.
+        assert_eq!(encode_telnet_outbound(b"watone\r"), b"watone\r");
         assert_eq!(encode_telnet_outbound(&[IAC]), &[IAC, IAC]);
+    }
+
+    #[test]
+    fn stream_codec_handles_split_utf8_gbk_and_sanitizes_reflected_high_bytes() {
+        // 1. Split UTF-8 across chunk boundary
+        let mut c1 = TerminalStreamCodec::new(TermCharset::Auto);
+        let utf8_bytes = "接口状态：正常".as_bytes();
+        let p1 = c1.decode(&utf8_bytes[..4]);
+        let p2 = c1.decode(&utf8_bytes[4..]);
+        assert_eq!(format!("{p1}{p2}"), "接口状态：正常");
+        assert_eq!(c1.encode("配置"), "配置".as_bytes());
+
+        // 2. Split GBK across chunk boundary + auto-adapt outgoing encode
+        let mut c2 = TerminalStreamCodec::new(TermCharset::Auto);
+        let gbk_bytes = encoding_rs::GBK.encode("华为交换机状态正常").0.into_owned();
+        let g1 = c2.decode(&gbk_bytes[..3]);
+        let g2 = c2.decode(&gbk_bytes[3..]);
+        assert_eq!(format!("{g1}{g2}"), "华为交换机状态正常");
+        assert!(c2.auto_detected_gbk());
+        assert_eq!(c2.encode("保存"), encoding_rs::GBK.encode("保存").0.as_ref());
+
+        // 3. Orphan reflected Telnet/control high bytes right before switch prompt -> zero U+FFFD & zero PUA mojibake
+        let mut c3 = TerminalStreamCodec::new(TermCharset::Auto);
+        let mut raw = vec![0xFF, 0xFB, 0x01, 0xFF, 0xFD, 0x18, 0xFA, 0xFE];
+        raw.extend_from_slice(b"<WX-4F-187>dis this");
+        let decoded = c3.decode(&raw);
+        assert!(!decoded.contains('\u{FFFD}'), "got U+FFFD in: {decoded:?}");
+        assert!(decoded.ends_with("<WX-4F-187>dis this"));
+    }
+
+    #[test]
+    fn strips_ansi_and_decodes_base64() {
+        let s = "\x1b[1;32mUP\x1b[0m \x1b]0;title\x07<WX-4F-187>";
+        assert_eq!(strip_ansi_codes(s), "UP <WX-4F-187>");
+        assert_eq!(decode_base64_bytes("SGVsbG8gV29ybGQ=").unwrap(), b"Hello World");
     }
 
     #[tokio::test]
@@ -1180,7 +2455,7 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         tokio::spawn(async move {
             if let Ok((mut s, _)) = listener.accept().await {
-                let _ = s.write_all(&[IAC, DO, OPT_NAWS, b'H', b'i', b'\n']).await;
+                let _ = s.write_all(&[IAC, DO, OPT_NAWS, b'H', b'i', b'\r', 0x00, b'\n']).await;
                 let mut buf = [0u8; 128];
                 while let Ok(n) = s.read(&mut buf).await {
                     if n == 0 {
@@ -1200,16 +2475,10 @@ mod tests {
                 protocol: "telnet".to_string(),
                 host: Some("127.0.0.1".to_string()),
                 port: Some(port),
-                username: None,
-                password: None,
-                private_key_pem: None,
-                key_passphrase: None,
-                serial_port: None,
-                baud_rate: None,
-                shell: None,
                 cols: Some(80),
                 rows: Some(24),
                 timeout_ms: Some(3000),
+                ..Default::default()
             },
             move |ev| {
                 if let TermStreamEvent::Data { text, .. } = ev {
@@ -1223,12 +2492,13 @@ mod tests {
         .unwrap();
 
         tokio::time::sleep(Duration::from_millis(80)).await;
-        native_term_write(info.session_id.clone(), "ping\n".to_string()).unwrap();
+        native_term_write(info.session_id.clone(), "ping\r".to_string()).unwrap();
         tokio::time::sleep(Duration::from_millis(80)).await;
         native_term_close(info.session_id).unwrap();
 
         let out = collected.lock().unwrap().clone();
         assert!(out.contains("Hi"), "expected Hi in output: {out:?}");
+        assert!(!out.contains('\0'), "NUL bytes must be stripped");
         assert!(out.contains("ping"), "expected echoed ping in output: {out:?}");
     }
 }

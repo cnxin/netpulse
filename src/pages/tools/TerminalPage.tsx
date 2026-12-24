@@ -1,23 +1,35 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Terminal as XTerm } from '@xterm/xterm';
-import { FitAddon } from '@xterm/addon-fit';
-import '@xterm/xterm/css/xterm.css';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bookmark,
+  Check,
+  ChevronDown,
   ChevronLeft,
+  ChevronUp,
+  Columns2,
   Copy,
+  Download,
+  Edit3,
   FileCode2,
   Folder,
   FolderOpen,
   FolderPlus,
   HardDrive,
+  Home,
   KeyRound,
+  Lock,
+  Maximize2,
+  Minimize2,
+  MoreHorizontal,
   Plus,
+  Radio,
   RefreshCw,
+  RotateCcw,
   Save,
+  Search,
   Send,
   Terminal as TerminalIcon,
   Trash2,
+  Upload,
   Usb,
   X,
 } from 'lucide-react';
@@ -26,55 +38,153 @@ import {
   nativeBridge,
   type SerialPortRow,
   type SftpFileEntry,
+  type TermCharset,
   type TermOpenRequest,
 } from '../../services/nativeBridge';
 import { Banner, PageHeader, Pill } from '../../components/ui';
 import { copyText } from '../../utils/format';
 import { useApp } from '../../context/AppContext';
+import {
+  XtermPane,
+  type SearchMatch,
+  type XtermPaneApi,
+} from '../../components/terminal/XtermPane';
+import {
+  AddQuickButtonModal,
+  BroadcastConfirmModal,
+  HighlightRulesModal,
+  LogModal,
+  PasteConfirmModal,
+  ProfileImportModal,
+  SlowPasteModal,
+  SnapshotCaptureModal,
+  TofuConfirmModal,
+} from '../../components/terminal/TerminalModals';
+import {
+  analyzePasteText,
+  DEFAULT_HIGHLIGHT_RULES,
+  DEFAULT_QUICK_BUTTONS,
+  formatForDirectPaste,
+  formatQuickCommandForEditor,
+  formatTimestampedLog,
+  isDangerousCommand,
+  lineEndingToEol,
+  parseQuickButtonSteps,
+  saveTerminalSnapshotToAssets,
+  stripAnsi,
+  writeDiffHandoff,
+  type HighlightRule,
+  type LineEndingMode,
+  type PastePlan,
+  type QuickButton,
+} from '../../utils/terminalHelpers';
 
 type Proto = 'ssh' | 'telnet' | 'serial' | 'local';
 
 interface SavedProfile {
   id: string;
   name: string;
+  group: string;
   protocol: Proto;
   host?: string;
   port?: number;
   username?: string;
   serialPort?: string;
   baudRate?: number;
+  dataBits?: 5 | 6 | 7 | 8;
+  parity?: 'none' | 'odd' | 'even';
+  stopBits?: 1 | 2;
+  flowControl?: 'none' | 'software' | 'hardware';
+  charset?: TermCharset;
+  antiIdleSec?: number;
+}
+
+interface KnownHostEntry {
+  endpoint: string;
+  keyType: string;
+  fingerprint: string;
+  updatedAt: string;
 }
 
 interface LiveTab {
   sessionId: string;
   protocol: Proto;
   title: string;
+  hostLabel: string;
   sftpSupported: boolean;
   hostFingerprint: string | null;
   status: 'open' | 'closed';
   closedReason?: string;
+  charset: TermCharset;
+  lineEnding: LineEndingMode;
+  backspaceAsBs: boolean;
+  localEcho: boolean;
+  highlightEnabled: boolean;
+  timestampsEnabled: boolean;
+  hexMode: boolean;
+  recordingPath: string | null;
+  dims: { cols: number; rows: number };
+  commandHistory: string[];
+  /** Kept strictly in memory for one-click reconnect; never persisted. */
+  connectReq: TermOpenRequest;
 }
 
-const PROFILE_STORAGE_KEY = 'netpulse.terminal.profiles.v1';
+const PROFILE_STORAGE_KEY = 'netpulse.terminal.profiles.v2';
+const LEGACY_PROFILE_KEY = 'netpulse.terminal.profiles.v1';
+const KNOWN_HOSTS_KEY = 'netpulse.terminal.known_hosts.v1';
+const QUICK_BUTTONS_KEY = 'netpulse.terminal.quick_buttons.v1';
+const HIGHLIGHT_RULES_KEY = 'netpulse.terminal.highlight_rules.v1';
+const UI_PREFS_KEY = 'netpulse.terminal.ui_prefs.v1';
 
-const QUICK_SNIPPETS: Array<{ label: string; cmd: string }> = [
-  { label: '华为不分页', cmd: 'screen-length 0 temporary\r' },
-  { label: '思科不分页', cmd: 'terminal length 0\r' },
-  { label: '华为查看配置', cmd: 'display current-configuration\r' },
-  { label: '思科查看配置', cmd: 'show running-config\r' },
-  { label: '华为接口摘要', cmd: 'display interface brief\r' },
-  { label: '思科接口摘要', cmd: 'show ip interface brief\r' },
-  { label: 'Ctrl+C', cmd: '\x03' },
+const BAUD_PRESETS = [1200, 2400, 4800, 9600, 19200, 38400, 57600, 115200, 230400, 460800, 921600];
+
+const CHARSET_OPTIONS: Array<{ value: TermCharset; label: string }> = [
+  { value: 'auto', label: '自动 (UTF-8/GBK)' },
+  { value: 'utf8', label: 'UTF-8' },
+  { value: 'gbk', label: 'GBK' },
+  { value: 'latin1', label: 'Latin-1' },
 ];
 
-const BAUD_PRESETS = [9600, 19200, 38400, 57600, 115200, 230400];
+function sanitizeProfile(raw: Partial<SavedProfile>): SavedProfile | null {
+  if (!raw || !raw.name) return null;
+  const proto: Proto =
+    raw.protocol === 'telnet' || raw.protocol === 'serial' || raw.protocol === 'local'
+      ? raw.protocol
+      : 'ssh';
+  return {
+    id: String(raw.id || `p-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`),
+    name: String(raw.name),
+    group: String(raw.group || '默认分组'),
+    protocol: proto,
+    host: raw.host ? String(raw.host) : undefined,
+    port: typeof raw.port === 'number' && Number.isFinite(raw.port) ? raw.port : undefined,
+    username: raw.username ? String(raw.username) : undefined,
+    serialPort: raw.serialPort ? String(raw.serialPort) : undefined,
+    baudRate: typeof raw.baudRate === 'number' ? raw.baudRate : undefined,
+    dataBits: raw.dataBits === 5 || raw.dataBits === 6 || raw.dataBits === 7 || raw.dataBits === 8 ? raw.dataBits : undefined,
+    parity: raw.parity === 'odd' || raw.parity === 'even' ? raw.parity : raw.parity === 'none' ? 'none' : undefined,
+    stopBits: raw.stopBits === 2 ? 2 : raw.stopBits === 1 ? 1 : undefined,
+    flowControl:
+      raw.flowControl === 'software' || raw.flowControl === 'hardware'
+        ? raw.flowControl
+        : raw.flowControl === 'none'
+          ? 'none'
+          : undefined,
+    charset:
+      raw.charset === 'utf8' || raw.charset === 'gbk' || raw.charset === 'latin1'
+        ? raw.charset
+        : 'auto',
+    antiIdleSec: typeof raw.antiIdleSec === 'number' ? raw.antiIdleSec : undefined,
+  };
+}
 
 function loadProfiles(): SavedProfile[] {
   try {
-    const raw = localStorage.getItem(PROFILE_STORAGE_KEY);
+    const raw = localStorage.getItem(PROFILE_STORAGE_KEY) || localStorage.getItem(LEGACY_PROFILE_KEY);
     if (!raw) return [];
     const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
+    if (!Array.isArray(parsed)) return [];
+    return parsed.map((x) => sanitizeProfile(x)).filter((x): x is SavedProfile => x !== null);
   } catch {
     return [];
   }
@@ -82,20 +192,90 @@ function loadProfiles(): SavedProfile[] {
 
 function saveProfiles(list: SavedProfile[]): void {
   try {
-    // Strictly persist non-secret connection coordinates only.
-    const clean = list.map((p) => ({
-      id: p.id,
-      name: p.name,
-      protocol: p.protocol,
-      host: p.host,
-      port: p.port,
-      username: p.username,
-      serialPort: p.serialPort,
-      baudRate: p.baudRate,
-    }));
+    const clean = list.map((p) => sanitizeProfile(p)).filter((x): x is SavedProfile => x !== null);
     localStorage.setItem(PROFILE_STORAGE_KEY, JSON.stringify(clean));
   } catch {
-    // ignore storage quota errors
+    // ignore quota errors
+  }
+}
+
+function loadKnownHosts(): Record<string, KnownHostEntry> {
+  try {
+    const raw = localStorage.getItem(KNOWN_HOSTS_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, KnownHostEntry>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveKnownHosts(map: Record<string, KnownHostEntry>): void {
+  try {
+    localStorage.setItem(KNOWN_HOSTS_KEY, JSON.stringify(map));
+  } catch {
+    // ignore
+  }
+}
+
+function loadQuickButtons(): QuickButton[] {
+  try {
+    const raw = localStorage.getItem(QUICK_BUTTONS_KEY);
+    if (!raw) return DEFAULT_QUICK_BUTTONS;
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) && parsed.length > 0 ? (parsed as QuickButton[]) : DEFAULT_QUICK_BUTTONS;
+  } catch {
+    return DEFAULT_QUICK_BUTTONS;
+  }
+}
+
+function loadHighlightRules(): HighlightRule[] {
+  try {
+    const raw = localStorage.getItem(HIGHLIGHT_RULES_KEY);
+    if (!raw) return DEFAULT_HIGHLIGHT_RULES;
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as HighlightRule[]) : DEFAULT_HIGHLIGHT_RULES;
+  } catch {
+    return DEFAULT_HIGHLIGHT_RULES;
+  }
+}
+
+interface UiPrefs {
+  fontSize: number;
+  quickBtnDirectSend: boolean;
+  rightClickDirectPaste: boolean;
+  cmdMultiline: boolean;
+  showBottomBar: boolean;
+}
+
+function loadUiPrefs(): UiPrefs {
+  try {
+    const raw = localStorage.getItem(UI_PREFS_KEY);
+    if (!raw) {
+      return {
+        fontSize: 13.5,
+        quickBtnDirectSend: false, // Safe default matching v2: click populates editor first!
+        rightClickDirectPaste: false,
+        cmdMultiline: false,
+        showBottomBar: true,
+      };
+    }
+    const p = JSON.parse(raw) as Partial<UiPrefs>;
+    return {
+      fontSize: typeof p.fontSize === 'number' ? Math.min(22, Math.max(10, p.fontSize)) : 13.5,
+      quickBtnDirectSend: p.quickBtnDirectSend === true,
+      rightClickDirectPaste: p.rightClickDirectPaste === true,
+      cmdMultiline: p.cmdMultiline === true,
+      showBottomBar: p.showBottomBar !== false,
+    };
+  } catch {
+    return {
+      fontSize: 13.5,
+      quickBtnDirectSend: false,
+      rightClickDirectPaste: false,
+      cmdMultiline: false,
+      showBottomBar: true,
+    };
   }
 }
 
@@ -118,162 +298,51 @@ function joinRemote(base: string, name: string): string {
   return base.endsWith('/') ? `${base}${name}` : `${base}/${name}`;
 }
 
-interface XtermPaneProps {
-  sessionId: string;
-  protocol: Proto;
-  localEcho: boolean;
-  active: boolean;
-  onBind: (sessionId: string, api: { write: (text: string) => void; clear: () => void; getTranscript: () => string; fit: () => void; focus: () => void }) => void;
-  onUnbind: (sessionId: string) => void;
+function readFileAsBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const res = typeof reader.result === 'string' ? reader.result : '';
+      const idx = res.indexOf(',');
+      resolve(idx >= 0 ? res.slice(idx + 1) : res);
+    };
+    reader.onerror = () => reject(new Error('读取本地文件失败'));
+    reader.readAsDataURL(file);
+  });
 }
 
-const XtermPane: React.FC<XtermPaneProps> = ({ sessionId, protocol, localEcho, active, onBind, onUnbind }) => {
-  const hostRef = useRef<HTMLDivElement | null>(null);
-  const fitRef = useRef<FitAddon | null>(null);
-  const termRef = useRef<XTerm | null>(null);
-  const transcriptRef = useRef<string>('');
-  const localEchoRef = useRef(localEcho);
-  localEchoRef.current = localEcho;
-
-  useEffect(() => {
-    const el = hostRef.current;
-    if (!el) return;
-
-    const term = new XTerm({
-      cursorBlink: true,
-      convertEol: protocol === 'telnet' || protocol === 'serial',
-      fontSize: 13,
-      lineHeight: 1.25,
-      fontFamily: "'JetBrains Mono', 'SF Mono', Menlo, Consolas, monospace",
-      scrollback: 5000,
-      theme: {
-        background: '#0b1120',
-        foreground: '#e2e8f0',
-        cursor: '#38bdf8',
-        selectionBackground: 'rgba(56, 189, 248, 0.3)',
-        black: '#0f172a',
-        red: '#f87171',
-        green: '#4ade80',
-        yellow: '#fbbf24',
-        blue: '#60a5fa',
-        magenta: '#c084fc',
-        cyan: '#22d3ee',
-        white: '#f1f5f9',
-        brightBlack: '#64748b',
-        brightRed: '#fca5a5',
-        brightGreen: '#86efac',
-        brightYellow: '#fde047',
-        brightBlue: '#93c5fd',
-        brightMagenta: '#d8b4fe',
-        brightCyan: '#67e8f9',
-        brightWhite: '#ffffff',
-      },
-    });
-    const fit = new FitAddon();
-    term.loadAddon(fit);
-    term.open(el);
-    termRef.current = term;
-    fitRef.current = fit;
-
-    const doFit = () => {
-      try {
-        if (el.offsetWidth <= 0 || el.offsetHeight <= 0) return;
-        fit.fit();
-        if (term.cols > 0 && term.rows > 0) {
-          void nativeBridge.termResize(sessionId, term.cols, term.rows).catch(() => {});
-        }
-      } catch {
-        // ignore resize before layout
-      }
-    };
-
-    const dataSub = term.onData((chunk) => {
-      if (localEchoRef.current) {
-        if (chunk === '\r') term.write('\r\n');
-        else if (chunk === '\x7f') term.write('\b \b');
-        else term.write(chunk);
-      }
-      void nativeBridge.termWrite(sessionId, chunk).catch(() => {});
-    });
-
-    const ro = new ResizeObserver(() => {
-      if (el.offsetWidth > 0 && el.offsetHeight > 0) {
-        doFit();
-      }
-    });
-    ro.observe(el);
-
-    onBind(sessionId, {
-      write: (text: string) => {
-        transcriptRef.current = (transcriptRef.current + text).slice(-200_000);
-        term.write(text);
-      },
-      clear: () => {
-        transcriptRef.current = '';
-        term.clear();
-      },
-      getTranscript: () => transcriptRef.current,
-      fit: doFit,
-      focus: () => term.focus(),
-    });
-
-    const raf = requestAnimationFrame(() => {
-      doFit();
-      term.focus();
-    });
-
-    return () => {
-      cancelAnimationFrame(raf);
-      ro.disconnect();
-      dataSub.dispose();
-      onUnbind(sessionId);
-      term.dispose();
-      termRef.current = null;
-      fitRef.current = null;
-    };
-  }, [sessionId, protocol, onBind, onUnbind]);
-
-  useEffect(() => {
-    if (active && fitRef.current && termRef.current) {
-      const id = requestAnimationFrame(() => {
-        try {
-          fitRef.current?.fit();
-          termRef.current?.focus();
-          if (termRef.current && termRef.current.cols > 0 && termRef.current.rows > 0) {
-            void nativeBridge.termResize(sessionId, termRef.current.cols, termRef.current.rows).catch(() => {});
-          }
-        } catch {
-          // ignore
-        }
-      });
-      return () => cancelAnimationFrame(id);
-    }
-    return undefined;
-  }, [active, sessionId]);
-
-  return (
-    <div
-      onClick={() => termRef.current?.focus()}
-      style={{
-        display: active ? 'block' : 'none',
-        width: '100%',
-        height: 460,
-        background: '#0b1120',
-        borderRadius: 10,
-        padding: '10px 12px',
-        boxSizing: 'border-box',
-        overflow: 'hidden',
-        cursor: 'text',
-      }}
-    >
-      <div ref={hostRef} style={{ width: '100%', height: '100%' }} />
-    </div>
-  );
-};
+function sleep(ms: number): Promise<void> {
+  return new Promise((r) => setTimeout(r, ms));
+}
 
 export const TerminalPage: React.FC = () => {
   const native = isTauriNative();
-  const { toast } = useApp();
+  const { toast, navigate } = useApp();
+
+  // Persisted preferences
+  const initialPrefs = useMemo(() => loadUiPrefs(), []);
+  const [fontSize, setFontSize] = useState(initialPrefs.fontSize);
+  const [quickBtnDirectSend, setQuickBtnDirectSend] = useState(initialPrefs.quickBtnDirectSend);
+  const [rightClickDirectPaste, setRightClickDirectPaste] = useState(initialPrefs.rightClickDirectPaste);
+  const [cmdMultiline, setCmdMultiline] = useState(initialPrefs.cmdMultiline);
+  const [showBottomBar, setShowBottomBar] = useState(initialPrefs.showBottomBar);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(
+        UI_PREFS_KEY,
+        JSON.stringify({
+          fontSize,
+          quickBtnDirectSend,
+          rightClickDirectPaste,
+          cmdMultiline,
+          showBottomBar,
+        }),
+      );
+    } catch {
+      // ignore
+    }
+  }, [fontSize, quickBtnDirectSend, rightClickDirectPaste, cmdMultiline, showBottomBar]);
 
   // Connection form state (credentials stay in React state only, never persisted)
   const [protocol, setProtocol] = useState<Proto>('ssh');
@@ -287,26 +356,91 @@ export const TerminalPage: React.FC = () => {
   const [serialPorts, setSerialPorts] = useState<SerialPortRow[]>([]);
   const [serialPort, setSerialPort] = useState('');
   const [baudRate, setBaudRate] = useState(9600);
+  const [customBaud, setCustomBaud] = useState('');
+  const [dataBits, setDataBits] = useState<5 | 6 | 7 | 8>(8);
+  const [parity, setParity] = useState<'none' | 'odd' | 'even'>('none');
+  const [stopBits, setStopBits] = useState<1 | 2>(1);
+  const [flowControl, setFlowControl] = useState<'none' | 'software' | 'hardware'>('none');
   const [localShell, setLocalShell] = useState('');
+  const [connectCharset, setConnectCharset] = useState<TermCharset>('auto');
+  const [antiIdleSec, setAntiIdleSec] = useState(30);
   const [profileName, setProfileName] = useState('');
+  const [profileGroup, setProfileGroup] = useState('默认分组');
+  const [profileGroupFilter, setProfileGroupFilter] = useState('全部');
   const [profiles, setProfiles] = useState<SavedProfile[]>(() => loadProfiles());
+  const [knownHosts, setKnownHosts] = useState<Record<string, KnownHostEntry>>(() => loadKnownHosts());
 
   const [connecting, setConnecting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [showConnectForm, setShowConnectForm] = useState(true);
 
-  // Live sessions
+  // Live sessions & layout modes
   const [tabs, setTabs] = useState<LiveTab[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
-  const [customCmd, setCustomCmd] = useState('');
-  const [localEcho, setLocalEcho] = useState(false);
+  const [splitMode, setSplitMode] = useState<'single' | 'split'>('single');
+  const [secondaryId, setSecondaryId] = useState<string | null>(null);
+  const [zenMode, setZenMode] = useState(false);
 
-  // Terminal handle registry + pending data queue for chunks arriving before Xterm mounts
-  const termApisRef = useRef<
-    Map<string, { write: (t: string) => void; clear: () => void; getTranscript: () => string; fit: () => void; focus: () => void }>
-  >(new Map());
-  const pendingBufRef = useRef<Map<string, string>>(new Map());
-  const openSessionsRef = useRef<Set<string>>(new Set());
+  // Bottom command editor & quick buttons
+  const [cmdText, setCmdText] = useState('');
+  const [cmdHistoryIdx, setCmdHistoryIdx] = useState(-1);
+  const [cmdDraftBackup, setCmdDraftBackup] = useState('');
+  const cmdInputRef = useRef<HTMLInputElement | HTMLTextAreaElement | null>(null);
+  const [quickButtons, setQuickButtons] = useState<QuickButton[]>(() => loadQuickButtons());
+  const [buttonGroup, setButtonGroup] = useState('全部');
+  const [flashedBtnId, setFlashedBtnId] = useState<string | null>(null);
+
+  // Highlight rules
+  const [highlightRules, setHighlightRules] = useState<HighlightRule[]>(() => loadHighlightRules());
+
+  // Buffer search
+  const [showSearch, setShowSearch] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searchMatches, setSearchMatches] = useState<SearchMatch[]>([]);
+  const [searchIdx, setSearchIdx] = useState(0);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Multi-tab broadcast
+  const [showBroadcast, setShowBroadcast] = useState(false);
+  const [broadcastInput, setBroadcastInput] = useState('');
+  const [broadcastSelectedIds, setBroadcastSelectedIds] = useState<string[]>([]);
+  const [broadcastConfirm, setBroadcastConfirm] = useState<{
+    command: string;
+    targets: Array<{ sessionId: string; title: string }>;
+  } | null>(null);
+
+  // Slow-paste runtime
+  const [slowPasteState, setSlowPasteState] = useState<{
+    sessionId: string;
+    sent: number;
+    total: number;
+  } | null>(null);
+  const slowPasteCancelRef = useRef(false);
+
+  // Menus & Modals
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false);
+  const moreMenuRef = useRef<HTMLDivElement | null>(null);
+  const [ctxMenu, setCtxMenu] = useState<{ sessionId: string; x: number; y: number } | null>(null);
+  const [pasteModal, setPasteModal] = useState<{ sessionId: string; plan: PastePlan } | null>(null);
+  const [slowPasteModalText, setSlowPasteModalText] = useState<string | null>(null);
+  const [logModalMode, setLogModalMode] = useState<'export' | 'record' | null>(null);
+  const [highlightModalOpen, setHighlightModalOpen] = useState(false);
+  const [snapshotModalData, setSnapshotModalData] = useState<{
+    device: string;
+    host: string;
+    content: string;
+  } | null>(null);
+  const [addQuickBtnOpen, setAddQuickBtnOpen] = useState(false);
+  const [importProfileOpen, setImportProfileOpen] = useState(false);
+  const [tofuPrompt, setTofuPrompt] = useState<{
+    kind: 'unknown' | 'mismatch';
+    endpoint: string;
+    keyType: string;
+    fingerprint: string;
+    expectedFingerprint?: string;
+    pendingReq: TermOpenRequest;
+    replaceSessionId?: string;
+  } | null>(null);
 
   // SFTP drawer state
   const [sftpOpen, setSftpOpen] = useState(false);
@@ -315,10 +449,60 @@ export const TerminalPage: React.FC = () => {
   const [sftpLoading, setSftpLoading] = useState(false);
   const [sftpErr, setSftpErr] = useState<string | null>(null);
   const [editingFile, setEditingFile] = useState<{ path: string; content: string } | null>(null);
+  const [sftpBackupBak, setSftpBackupBak] = useState(true);
   const [sftpSaving, setSftpSaving] = useState(false);
   const [newDirName, setNewDirName] = useState('');
+  const [sftpAction, setSftpAction] = useState<
+    | { kind: 'rename'; entry: SftpFileEntry; value: string }
+    | { kind: 'chmod'; entry: SftpFileEntry; value: string }
+    | null
+  >(null);
+
+  // Terminal handle registry + pending data queue for chunks arriving before Xterm mounts
+  const termApisRef = useRef<Map<string, XtermPaneApi>>(new Map());
+  const pendingBufRef = useRef<Map<string, string>>(new Map());
+  const openSessionsRef = useRef<Set<string>>(new Set());
 
   const activeTab = tabs.find((t) => t.sessionId === activeId) ?? null;
+  const secondaryTab = useMemo(() => {
+    if (splitMode !== 'split' || tabs.length < 2) return null;
+    if (secondaryId && secondaryId !== activeId) {
+      const found = tabs.find((t) => t.sessionId === secondaryId);
+      if (found) return found;
+    }
+    return tabs.find((t) => t.sessionId !== activeId) ?? null;
+  }, [splitMode, tabs, secondaryId, activeId]);
+
+  const updateTab = useCallback((sessionId: string, updater: (t: LiveTab) => LiveTab) => {
+    setTabs((prev) => prev.map((t) => (t.sessionId === sessionId ? updater(t) : t)));
+  }, []);
+
+  // Dismiss dropdowns on click outside / Escape
+  useEffect(() => {
+    const onDown = (e: MouseEvent) => {
+      if (moreMenuOpen && moreMenuRef.current && !moreMenuRef.current.contains(e.target as Node)) {
+        setMoreMenuOpen(false);
+      }
+      if (ctxMenu) setCtxMenu(null);
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setMoreMenuOpen(false);
+        setCtxMenu(null);
+        if (showSearch) setShowSearch(false);
+      }
+      if (e.key === 'F11' && tabs.length > 0) {
+        e.preventDefault();
+        setZenMode((v) => !v);
+      }
+    };
+    window.addEventListener('mousedown', onDown);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('mousedown', onDown);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [moreMenuOpen, ctxMenu, showSearch, tabs.length]);
 
   const refreshSerialPorts = useCallback(async () => {
     if (!native) return;
@@ -339,10 +523,11 @@ export const TerminalPage: React.FC = () => {
     }
   }, [native, protocol, refreshSerialPorts]);
 
-  // Close all open native terminal sessions on page unmount so no orphan PTY/SSH handles remain
+  // Close all open native terminal sessions on page unmount so no orphan handles remain
   useEffect(() => {
     const sessions = openSessionsRef.current;
     return () => {
+      slowPasteCancelRef.current = true;
       for (const sid of sessions) {
         void nativeBridge.termClose(sid).catch(() => {});
       }
@@ -350,24 +535,27 @@ export const TerminalPage: React.FC = () => {
     };
   }, []);
 
-  const handleBind = useCallback(
-    (
-      sessionId: string,
-      api: { write: (text: string) => void; clear: () => void; getTranscript: () => string; fit: () => void; focus: () => void },
-    ) => {
-      termApisRef.current.set(sessionId, api);
-      const pending = pendingBufRef.current.get(sessionId);
-      if (pending) {
-        api.write(pending);
-        pendingBufRef.current.delete(sessionId);
-      }
-    },
-    [],
-  );
+  const handleBind = useCallback((sessionId: string, api: XtermPaneApi) => {
+    termApisRef.current.set(sessionId, api);
+    const pending = pendingBufRef.current.get(sessionId);
+    if (pending) {
+      api.write(pending);
+      pendingBufRef.current.delete(sessionId);
+    }
+  }, []);
 
   const handleUnbind = useCallback((sessionId: string) => {
     termApisRef.current.delete(sessionId);
   }, []);
+
+  const handleDimsChange = useCallback(
+    (sessionId: string, cols: number, rows: number) => {
+      updateTab(sessionId, (t) =>
+        t.dims.cols === cols && t.dims.rows === rows ? t : { ...t, dims: { cols, rows } },
+      );
+    },
+    [updateTab],
+  );
 
   const switchProtocol = (next: Proto) => {
     setProtocol(next);
@@ -376,13 +564,148 @@ export const TerminalPage: React.FC = () => {
     setError(null);
   };
 
-  const openSession = async () => {
+  const openSessionWithReq = async (
+    req: TermOpenRequest,
+    opts?: { replaceSessionId?: string; trustHostOverride?: boolean },
+  ) => {
     if (!native) return;
     setConnecting(true);
     setError(null);
 
+    const finalReq: TermOpenRequest = { ...req };
+    const endpoint =
+      finalReq.protocol === 'ssh'
+        ? `${finalReq.host ?? ''}:${finalReq.port ?? 22}`
+        : finalReq.protocol === 'telnet'
+          ? `${finalReq.host ?? ''}:${finalReq.port ?? 23}`
+          : finalReq.protocol === 'serial'
+            ? finalReq.serialPort ?? 'serial'
+            : 'local';
+
+    if (finalReq.protocol === 'ssh') {
+      const known = knownHosts[endpoint];
+      if (opts?.trustHostOverride) {
+        finalReq.trustNewHost = true;
+      } else {
+        finalReq.knownFingerprint = known?.fingerprint;
+        finalReq.trustNewHost = false;
+      }
+    }
+
+    try {
+      const info = await nativeBridge.termOpen(finalReq, (ev) => {
+        if (ev.event === 'data') {
+          const api = termApisRef.current.get(ev.data.sessionId);
+          if (api) {
+            api.write(ev.data.text);
+          } else {
+            const prev = pendingBufRef.current.get(ev.data.sessionId) ?? '';
+            pendingBufRef.current.set(ev.data.sessionId, prev + ev.data.text);
+          }
+        } else if (ev.event === 'closed') {
+          openSessionsRef.current.delete(ev.data.sessionId);
+          const api = termApisRef.current.get(ev.data.sessionId);
+          api?.write(`\r\n\x1b[33m[会话已结束：${ev.data.reason}]\x1b[0m\r\n`);
+          setTabs((prev) =>
+            prev.map((t) =>
+              t.sessionId === ev.data.sessionId
+                ? { ...t, status: 'closed', closedReason: ev.data.reason, recordingPath: null }
+                : t,
+            ),
+          );
+        }
+      });
+
+      // Persist newly trusted SSH fingerprint
+      if (finalReq.protocol === 'ssh' && info.hostFingerprint) {
+        const nextKnown = {
+          ...knownHosts,
+          [endpoint]: {
+            endpoint,
+            keyType: info.hostKeyType || 'ssh-key',
+            fingerprint: info.hostFingerprint,
+            updatedAt: new Date().toISOString(),
+          },
+        };
+        setKnownHosts(nextKnown);
+        saveKnownHosts(nextKnown);
+      }
+
+      openSessionsRef.current.add(info.sessionId);
+      const tab: LiveTab = {
+        sessionId: info.sessionId,
+        protocol: (info.protocol as Proto) || (finalReq.protocol as Proto),
+        title: info.title,
+        hostLabel: finalReq.host || finalReq.serialPort || 'local',
+        sftpSupported: info.sftpSupported,
+        hostFingerprint: info.hostFingerprint,
+        status: 'open',
+        charset: finalReq.charset || 'auto',
+        lineEnding: 'cr',
+        backspaceAsBs: false,
+        localEcho: false,
+        highlightEnabled: true,
+        timestampsEnabled: false,
+        hexMode: false,
+        recordingPath: null,
+        dims: { cols: finalReq.cols || 110, rows: finalReq.rows || 30 },
+        commandHistory: [],
+        connectReq: { ...finalReq, trustNewHost: undefined },
+      };
+
+      if (opts?.replaceSessionId) {
+        const oldId = opts.replaceSessionId;
+        openSessionsRef.current.delete(oldId);
+        pendingBufRef.current.delete(oldId);
+        void nativeBridge.termClose(oldId).catch(() => {});
+        setTabs((prev) => prev.map((t) => (t.sessionId === oldId ? tab : t)));
+        if (activeId === oldId) setActiveId(info.sessionId);
+        if (secondaryId === oldId) setSecondaryId(info.sessionId);
+      } else {
+        setTabs((prev) => [...prev, tab]);
+        setActiveId(info.sessionId);
+      }
+      setShowConnectForm(false);
+      setSftpOpen(false);
+      setEditingFile(null);
+      toast(`已连接：${info.title}`);
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      if (msg.startsWith('TOFU_UNKNOWN|')) {
+        const [, keyType, fingerprint] = msg.split('|');
+        setTofuPrompt({
+          kind: 'unknown',
+          endpoint,
+          keyType: keyType || 'ssh',
+          fingerprint: fingerprint || '',
+          pendingReq: finalReq,
+          replaceSessionId: opts?.replaceSessionId,
+        });
+      } else if (msg.startsWith('TOFU_MISMATCH|')) {
+        const [, keyType, fingerprint, expectedFingerprint] = msg.split('|');
+        setTofuPrompt({
+          kind: 'mismatch',
+          endpoint,
+          keyType: keyType || 'ssh',
+          fingerprint: fingerprint || '',
+          expectedFingerprint: expectedFingerprint || '',
+          pendingReq: finalReq,
+          replaceSessionId: opts?.replaceSessionId,
+        });
+      } else {
+        setError(msg);
+      }
+    } finally {
+      setConnecting(false);
+    }
+  };
+
+  const openSession = async () => {
+    const resolvedBaud = customBaud.trim() ? Number(customBaud.trim()) || baudRate : baudRate;
     const req: TermOpenRequest = {
       protocol,
+      charset: connectCharset,
+      antiIdleSec,
       cols: 110,
       rows: 30,
       timeoutMs: 12000,
@@ -403,55 +726,20 @@ export const TerminalPage: React.FC = () => {
       req.port = Number(port) || 23;
     } else if (protocol === 'serial') {
       req.serialPort = serialPort.trim();
-      req.baudRate = baudRate;
+      req.baudRate = resolvedBaud;
+      req.dataBits = dataBits;
+      req.parity = parity;
+      req.stopBits = stopBits;
+      req.flowControl = flowControl;
     } else if (protocol === 'local') {
       if (localShell.trim()) req.shell = localShell.trim();
     }
 
-    try {
-      const info = await nativeBridge.termOpen(req, (ev) => {
-        if (ev.event === 'data') {
-          const api = termApisRef.current.get(ev.data.sessionId);
-          if (api) {
-            api.write(ev.data.text);
-          } else {
-            const prev = pendingBufRef.current.get(ev.data.sessionId) ?? '';
-            pendingBufRef.current.set(ev.data.sessionId, prev + ev.data.text);
-          }
-        } else if (ev.event === 'closed') {
-          openSessionsRef.current.delete(ev.data.sessionId);
-          const api = termApisRef.current.get(ev.data.sessionId);
-          api?.write(`\r\n\x1b[33m[会话已结束：${ev.data.reason}]\x1b[0m\r\n`);
-          setTabs((prev) =>
-            prev.map((t) =>
-              t.sessionId === ev.data.sessionId
-                ? { ...t, status: 'closed', closedReason: ev.data.reason }
-                : t,
-            ),
-          );
-        }
-      });
+    await openSessionWithReq(req);
+  };
 
-      openSessionsRef.current.add(info.sessionId);
-      const tab: LiveTab = {
-        sessionId: info.sessionId,
-        protocol: (info.protocol as Proto) || protocol,
-        title: info.title,
-        sftpSupported: info.sftpSupported,
-        hostFingerprint: info.hostFingerprint,
-        status: 'open',
-      };
-      setTabs((prev) => [...prev, tab]);
-      setActiveId(info.sessionId);
-      setShowConnectForm(false);
-      setSftpOpen(false);
-      setEditingFile(null);
-      toast(`已连接：${info.title}`);
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
-    } finally {
-      setConnecting(false);
-    }
+  const reconnectTab = async (tab: LiveTab) => {
+    await openSessionWithReq(tab.connectReq, { replaceSessionId: tab.sessionId });
   };
 
   const closeTab = async (sessionId: string) => {
@@ -464,21 +752,311 @@ export const TerminalPage: React.FC = () => {
         setActiveId(next.length > 0 ? next[next.length - 1].sessionId : null);
         setSftpOpen(false);
         setEditingFile(null);
-        if (next.length === 0) setShowConnectForm(true);
+        if (next.length === 0) {
+          setShowConnectForm(true);
+          setZenMode(false);
+        }
       }
+      if (secondaryId === sessionId) setSecondaryId(null);
+      if (next.length < 2) setSplitMode('single');
       return next;
     });
   };
 
-  const sendSnippet = async (cmd: string) => {
-    if (!activeTab || activeTab.status !== 'open') return;
+  const putIntoCommandEditor = useCallback((text: string, focusEditor = true) => {
+    const normalized = text.replace(/\r\n|\r/g, '\n');
+    const isMulti = normalized.includes('\n');
+    setShowBottomBar(true);
+    if (isMulti) setCmdMultiline(true);
+    setCmdText(normalized);
+    setCmdHistoryIdx(-1);
+    if (focusEditor) {
+      requestAnimationFrame(() => cmdInputRef.current?.focus());
+    }
+  }, []);
+
+  const runSlowPaste = useCallback(
+    async (sessionId: string, text: string, lineDelayMs: number, charDelayMs: number) => {
+      const tab = tabs.find((t) => t.sessionId === sessionId);
+      if (!tab || tab.status !== 'open') {
+        toast('当前会话未连接');
+        return;
+      }
+      const eol = lineEndingToEol(tab.lineEnding);
+      const lines = text.replace(/\r\n|\r/g, '\n').split('\n');
+      slowPasteCancelRef.current = false;
+      setSlowPasteState({ sessionId, sent: 0, total: lines.length });
+
+      try {
+        for (let i = 0; i < lines.length; i += 1) {
+          if (slowPasteCancelRef.current || !openSessionsRef.current.has(sessionId)) break;
+          const line = lines[i];
+          if (charDelayMs > 0) {
+            for (const ch of line) {
+              if (slowPasteCancelRef.current) break;
+              await nativeBridge.termWrite(sessionId, ch);
+              await sleep(charDelayMs);
+            }
+          } else if (line.length > 0) {
+            await nativeBridge.termWrite(sessionId, line);
+          }
+          if (i < lines.length - 1) {
+            await nativeBridge.termWrite(sessionId, eol);
+            setSlowPasteState({ sessionId, sent: i + 1, total: lines.length });
+            if (lineDelayMs > 0) await sleep(lineDelayMs);
+          } else {
+            setSlowPasteState({ sessionId, sent: lines.length, total: lines.length });
+          }
+        }
+      } catch (e) {
+        toast(e instanceof Error ? e.message : String(e));
+      } finally {
+        setSlowPasteState(null);
+      }
+    },
+    [tabs, toast],
+  );
+
+  const handleSmartPaste = useCallback(
+    (sessionId: string, rawText: string) => {
+      if (!rawText) return;
+      const tab = tabs.find((t) => t.sessionId === sessionId);
+      if (!tab || tab.status !== 'open') {
+        putIntoCommandEditor(rawText);
+        toast('当前会话未连接，已将内容放入底部命令行编辑区');
+        return;
+      }
+      const plan = analyzePasteText(rawText);
+      if (plan.isOnlyBlankNewlines) return;
+      if (plan.isMultiLine || plan.hadTrailingNewline) {
+        setPasteModal({ sessionId, plan });
+        return;
+      }
+      const payload = formatForDirectPaste(plan, lineEndingToEol(tab.lineEnding), true);
+      void nativeBridge.termWrite(sessionId, payload).catch(() => {});
+    },
+    [tabs, putIntoCommandEditor, toast],
+  );
+
+  const triggerQuickButton = async (btn: QuickButton) => {
+    if (!activeTab) return;
+    // Ctrl+C is an immediate interrupt signal, never put into editor
+    if (btn.command === '\x03') {
+      if (activeTab.status === 'open') {
+        await nativeBridge.termWrite(activeTab.sessionId, '\x03').catch(() => {});
+        termApisRef.current.get(activeTab.sessionId)?.focus();
+      }
+      return;
+    }
+
+    const dangerous = isDangerousCommand(btn.command);
+    if (!quickBtnDirectSend || dangerous) {
+      const formatted = formatQuickCommandForEditor(btn.command);
+      putIntoCommandEditor(formatted, true);
+      setFlashedBtnId(btn.id);
+      setTimeout(() => setFlashedBtnId((cur) => (cur === btn.id ? null : cur)), 650);
+      if (dangerous && quickBtnDirectSend) {
+        toast(`高危命令「${btn.label}」已填入命令行，请核对后手动发送`);
+      }
+      return;
+    }
+
+    if (activeTab.status !== 'open') {
+      toast('请先连接会话');
+      return;
+    }
+    setFlashedBtnId(btn.id);
+    setTimeout(() => setFlashedBtnId((cur) => (cur === btn.id ? null : cur)), 550);
+    const steps = parseQuickButtonSteps(btn.command, lineEndingToEol(activeTab.lineEnding));
+    for (const step of steps) {
+      if (!openSessionsRef.current.has(activeTab.sessionId)) break;
+      if (step.type === 'pause') {
+        await sleep(step.ms);
+      } else {
+        await nativeBridge.termWrite(activeTab.sessionId, step.text).catch(() => {});
+      }
+    }
+    termApisRef.current.get(activeTab.sessionId)?.focus();
+  };
+
+  const sendCommandEditor = async (slow: boolean) => {
+    if (!activeTab || !cmdText) return;
+    if (activeTab.status !== 'open') {
+      toast('当前会话未连接，请先重连或新建会话');
+      return;
+    }
+    const normalized = cmdText.replace(/\r\n|\r/g, '\n');
+    const trimmedSingle = normalized.trim();
+    if (!normalized.includes('\n') && trimmedSingle && trimmedSingle.length <= 240) {
+      // Skip storing likely password entries
+      const recentText = termApisRef.current.get(activeTab.sessionId)?.getTranscript().slice(-80) ?? '';
+      const looksLikeSecretPrompt = /(?:password|passphrase|口令|密码)\s*[:：]\s*$/i.test(
+        stripAnsi(recentText),
+      );
+      if (!looksLikeSecretPrompt) {
+        updateTab(activeTab.sessionId, (t) => ({
+          ...t,
+          commandHistory: [trimmedSingle, ...t.commandHistory.filter((x) => x !== trimmedSingle)].slice(0, 50),
+        }));
+      }
+    }
+
+    setCmdText('');
+    setCmdHistoryIdx(-1);
+    setCmdDraftBackup('');
+
+    if (slow) {
+      const payload = normalized.endsWith('\n') ? normalized : `${normalized}\n`;
+      await runSlowPaste(activeTab.sessionId, payload, 120, 0);
+      return;
+    }
+
+    const eol = lineEndingToEol(activeTab.lineEnding);
+    const payload = `${normalized.split('\n').join(eol)}${eol}`;
     try {
-      await nativeBridge.termWrite(activeTab.sessionId, cmd);
+      await nativeBridge.termWrite(activeTab.sessionId, payload);
+      termApisRef.current.get(activeTab.sessionId)?.focus();
     } catch (e) {
       toast(e instanceof Error ? e.message : String(e));
     }
   };
 
+  // Buffer search execution
+  useEffect(() => {
+    if (!showSearch || !activeTab) {
+      setSearchMatches([]);
+      setSearchIdx(0);
+      return;
+    }
+    const api = termApisRef.current.get(activeTab.sessionId);
+    if (!api || !searchQuery.trim()) {
+      setSearchMatches([]);
+      setSearchIdx(0);
+      return;
+    }
+    const matches = api.search(searchQuery);
+    setSearchMatches(matches);
+    setSearchIdx(matches.length > 0 ? matches.length - 1 : 0);
+    if (matches.length > 0) {
+      api.selectMatch(matches[matches.length - 1]);
+    }
+  }, [showSearch, searchQuery, activeTab]);
+
+  const jumpSearch = (delta: number) => {
+    if (!activeTab || searchMatches.length === 0) return;
+    const nextIdx = (searchIdx + delta + searchMatches.length) % searchMatches.length;
+    setSearchIdx(nextIdx);
+    termApisRef.current.get(activeTab.sessionId)?.selectMatch(searchMatches[nextIdx]);
+  };
+
+  // Zoom control
+  const handleZoom = useCallback((delta: number | 'reset') => {
+    setFontSize((cur) => {
+      if (delta === 'reset') return 13.5;
+      return Math.min(22, Math.max(10, Number((cur + delta * 0.5).toFixed(1))));
+    });
+  }, []);
+
+  // Log export & live recording
+  const handleExportLogNow = async (opts: {
+    filename: string;
+    stripAnsi: boolean;
+    timestamps: boolean;
+  }) => {
+    if (!activeTab) return;
+    const raw = termApisRef.current.get(activeTab.sessionId)?.getTranscript() ?? '';
+    if (!raw.trim()) {
+      toast('当前终端缓冲为空，暂无可导出日志');
+      return;
+    }
+    const content = formatTimestampedLog(raw, opts.stripAnsi, opts.timestamps);
+    if (native) {
+      try {
+        const saved = await nativeBridge.termSaveLogFile(opts.filename, content);
+        setLogModalMode(null);
+        toast(`已导出日志：${saved}`);
+      } catch (e) {
+        toast(e instanceof Error ? e.message : String(e));
+      }
+    } else {
+      const blob = new Blob([content], { type: 'text/plain;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = opts.filename;
+      a.click();
+      URL.revokeObjectURL(url);
+      setLogModalMode(null);
+      toast(`已下载日志：${opts.filename}`);
+    }
+  };
+
+  const handleStartLiveRecord = async (opts: {
+    template: string;
+    stripAnsi: boolean;
+    timestamps: boolean;
+  }) => {
+    if (!activeTab) return;
+    try {
+      const path = await nativeBridge.termLogStart(
+        activeTab.sessionId,
+        opts.template,
+        activeTab.hostLabel,
+        opts.stripAnsi,
+        opts.timestamps,
+      );
+      updateTab(activeTab.sessionId, (t) => ({ ...t, recordingPath: path }));
+      setLogModalMode(null);
+      toast(`已开始实时录制日志：${path.split(/[\\/]/).pop()}`);
+    } catch (e) {
+      toast(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const handleStopLiveRecord = async (sessionId: string) => {
+    try {
+      const saved = await nativeBridge.termLogStop(sessionId);
+      updateTab(sessionId, (t) => ({ ...t, recordingPath: null }));
+      setLogModalMode(null);
+      toast(saved ? `已停止录制：${saved.split(/[\\/]/).pop()}` : '已停止日志录制');
+    } catch (e) {
+      toast(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  // Send to Config Diff
+  const sendToDiff = (sessionId: string, side: 'before' | 'after') => {
+    const tab = tabs.find((t) => t.sessionId === sessionId);
+    const api = termApisRef.current.get(sessionId);
+    if (!tab || !api) return;
+    const sel = api.getSelection();
+    const raw = sel || api.getTranscript();
+    const clean = stripAnsi(raw).replace(/\r\n/g, '\n').replace(/\r/g, '').trim();
+    if (!clean) {
+      toast('当前终端缓冲为空');
+      return;
+    }
+    writeDiffHandoff(side, clean, `${tab.hostLabel}-${side === 'before' ? 'A' : 'B'}.cfg`);
+    setZenMode(false);
+    navigate('/tools/config-diff');
+  };
+
+  // Open snapshot capture modal
+  const openSnapshotCapture = (sessionId: string) => {
+    const tab = tabs.find((t) => t.sessionId === sessionId);
+    const api = termApisRef.current.get(sessionId);
+    if (!tab || !api) return;
+    const sel = api.getSelection();
+    const raw = sel || api.getTranscript();
+    const clean = stripAnsi(raw).replace(/\r\n/g, '\n').replace(/\r/g, '').trim();
+    setSnapshotModalData({
+      device: tab.hostLabel,
+      host: tab.connectReq.host || '',
+      content: clean,
+    });
+  };
+
+  // Profiles
   const handleSaveProfile = () => {
     const label =
       profileName.trim() ||
@@ -490,20 +1068,32 @@ export const TerminalPage: React.FC = () => {
             ? `${serialPort}@${baudRate}`
             : '本地 Shell');
     const item: SavedProfile = {
-      id: `${Date.now()}`,
+      id: `p-${Date.now()}`,
       name: label,
+      group: profileGroup.trim() || '默认分组',
       protocol,
       host: protocol === 'ssh' || protocol === 'telnet' ? host.trim() : undefined,
       port: protocol === 'ssh' || protocol === 'telnet' ? Number(port) || undefined : undefined,
       username: protocol === 'ssh' ? username.trim() : undefined,
       serialPort: protocol === 'serial' ? serialPort.trim() : undefined,
-      baudRate: protocol === 'serial' ? baudRate : undefined,
+      baudRate:
+        protocol === 'serial'
+          ? customBaud.trim()
+            ? Number(customBaud.trim()) || baudRate
+            : baudRate
+          : undefined,
+      dataBits: protocol === 'serial' ? dataBits : undefined,
+      parity: protocol === 'serial' ? parity : undefined,
+      stopBits: protocol === 'serial' ? stopBits : undefined,
+      flowControl: protocol === 'serial' ? flowControl : undefined,
+      charset: connectCharset,
+      antiIdleSec,
     };
-    const next = [item, ...profiles.filter((p) => p.name !== label)].slice(0, 24);
+    const next = [item, ...profiles.filter((p) => p.name !== label)].slice(0, 48);
     setProfiles(next);
     saveProfiles(next);
     setProfileName('');
-    toast('已保存无凭据连接配置');
+    toast('已保存无凭据会话模板');
   };
 
   const applyProfile = (p: SavedProfile) => {
@@ -512,9 +1102,23 @@ export const TerminalPage: React.FC = () => {
     if (p.port) setPort(String(p.port));
     if (p.username) setUsername(p.username);
     if (p.serialPort) setSerialPort(p.serialPort);
-    if (p.baudRate) setBaudRate(p.baudRate);
+    if (p.baudRate) {
+      if (BAUD_PRESETS.includes(p.baudRate)) {
+        setBaudRate(p.baudRate);
+        setCustomBaud('');
+      } else {
+        setCustomBaud(String(p.baudRate));
+      }
+    }
+    if (p.dataBits) setDataBits(p.dataBits);
+    if (p.parity) setParity(p.parity);
+    if (p.stopBits) setStopBits(p.stopBits);
+    if (p.flowControl) setFlowControl(p.flowControl);
+    if (p.charset) setConnectCharset(p.charset);
+    if (typeof p.antiIdleSec === 'number') setAntiIdleSec(p.antiIdleSec);
+    setProfileGroup(p.group || '默认分组');
     setShowConnectForm(true);
-    toast(`已载入配置：${p.name}（请填写本次会话凭据）`);
+    toast(`已载入模板：${p.name}（请填写本次会话凭据）`);
   };
 
   const deleteProfile = (id: string) => {
@@ -523,23 +1127,53 @@ export const TerminalPage: React.FC = () => {
     saveProfiles(next);
   };
 
-  // SFTP operations
-  const loadSftpDir = useCallback(
-    async (sessionId: string, path: string) => {
-      setSftpLoading(true);
-      setSftpErr(null);
-      try {
-        const list = await nativeBridge.termSftpList(sessionId, path);
-        setSftpPath(path);
-        setSftpEntries(list);
-      } catch (e) {
-        setSftpErr(e instanceof Error ? e.message : String(e));
-      } finally {
-        setSftpLoading(false);
+  const handleExportProfilesJson = async () => {
+    const json = JSON.stringify(profiles, null, 2);
+    if (await copyText(json)) {
+      toast(`已复制 ${profiles.length} 条会话模板 JSON（已剔除所有密码与私钥）`);
+    }
+  };
+
+  const handleImportProfilesJson = (jsonText: string) => {
+    try {
+      const parsed = JSON.parse(jsonText);
+      const arr = Array.isArray(parsed) ? parsed : [parsed];
+      const imported = arr
+        .map((x) => sanitizeProfile(x as Partial<SavedProfile>))
+        .filter((x): x is SavedProfile => x !== null);
+      if (imported.length === 0) {
+        toast('未解析到有效的会话模板');
+        return;
       }
-    },
-    [],
-  );
+      const existingNames = new Set(profiles.map((p) => p.name));
+      const merged = [
+        ...imported.filter((x) => !existingNames.has(x.name)),
+        ...profiles,
+      ].slice(0, 64);
+      setProfiles(merged);
+      saveProfiles(merged);
+      setImportProfileOpen(false);
+      toast(`已导入 ${imported.length} 条无凭据会话模板`);
+    } catch {
+      toast('JSON 解析失败，请检查格式');
+    }
+  };
+
+  // SFTP operations
+  const loadSftpDir = useCallback(async (sessionId: string, path: string) => {
+    setSftpLoading(true);
+    setSftpErr(null);
+    setSftpAction(null);
+    try {
+      const list = await nativeBridge.termSftpList(sessionId, path);
+      setSftpPath(path);
+      setSftpEntries(list);
+    } catch (e) {
+      setSftpErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setSftpLoading(false);
+    }
+  }, []);
 
   const toggleSftp = () => {
     if (!activeTab || !activeTab.sftpSupported) return;
@@ -580,8 +1214,11 @@ export const TerminalPage: React.FC = () => {
         activeTab.sessionId,
         editingFile.path,
         editingFile.content,
+        sftpBackupBak,
       );
-      toast(`已写入远端文件（${formatBytes(bytes)}）`);
+      toast(
+        `已写入远端文件（${formatBytes(bytes)}${sftpBackupBak ? '，已保留 .bak 备份' : ''}）`,
+      );
       await loadSftpDir(activeTab.sessionId, sftpPath);
     } catch (e) {
       setSftpErr(e instanceof Error ? e.message : String(e));
@@ -602,6 +1239,69 @@ export const TerminalPage: React.FC = () => {
       await loadSftpDir(activeTab.sessionId, sftpPath);
     } catch (e) {
       setSftpErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setSftpLoading(false);
+    }
+  };
+
+  const handleSftpUploadFiles = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = e.target.files;
+    if (!activeTab || !files || files.length === 0) return;
+    setSftpLoading(true);
+    setSftpErr(null);
+    let okCount = 0;
+    try {
+      for (const file of Array.from(files)) {
+        const b64 = await readFileAsBase64(file);
+        const remoteTarget = joinRemote(sftpPath, file.name);
+        await nativeBridge.termSftpUploadBase64(activeTab.sessionId, remoteTarget, b64);
+        okCount += 1;
+      }
+      toast(`已上传 ${okCount} 个文件至 ${sftpPath}`);
+      await loadSftpDir(activeTab.sessionId, sftpPath);
+    } catch (err) {
+      setSftpErr(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSftpLoading(false);
+      e.target.value = '';
+    }
+  };
+
+  const handleSftpDownload = async (entry: SftpFileEntry) => {
+    if (!activeTab || entry.isDir) return;
+    setSftpLoading(true);
+    setSftpErr(null);
+    try {
+      const res = await nativeBridge.termSftpDownloadToLocal(activeTab.sessionId, entry.path);
+      toast(`已下载 (${formatBytes(res.bytes)})：${res.savedPath}`);
+    } catch (err) {
+      setSftpErr(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSftpLoading(false);
+    }
+  };
+
+  const submitSftpAction = async () => {
+    if (!activeTab || !sftpAction || !sftpAction.value.trim()) return;
+    setSftpLoading(true);
+    setSftpErr(null);
+    try {
+      if (sftpAction.kind === 'rename') {
+        const newPath = joinRemote(parentPath(sftpAction.entry.path), sftpAction.value.trim());
+        await nativeBridge.termSftpRename(activeTab.sessionId, sftpAction.entry.path, newPath);
+        toast(`已重命名为：${sftpAction.value.trim()}`);
+      } else {
+        await nativeBridge.termSftpChmod(
+          activeTab.sessionId,
+          sftpAction.entry.path,
+          sftpAction.value.trim(),
+        );
+        toast(`已修改权限为 ${sftpAction.value.trim()}`);
+      }
+      setSftpAction(null);
+      await loadSftpDir(activeTab.sessionId, sftpPath);
+    } catch (err) {
+      setSftpErr(err instanceof Error ? err.message : String(err));
     } finally {
       setSftpLoading(false);
     }
@@ -636,50 +1336,114 @@ export const TerminalPage: React.FC = () => {
     reader.readAsText(file);
   };
 
+  const profileGroups = useMemo(() => {
+    const set = new Set<string>(['全部']);
+    profiles.forEach((p) => set.add(p.group || '默认分组'));
+    return Array.from(set);
+  }, [profiles]);
+
+  const visibleProfiles = useMemo(
+    () =>
+      profileGroupFilter === '全部'
+        ? profiles
+        : profiles.filter((p) => (p.group || '默认分组') === profileGroupFilter),
+    [profiles, profileGroupFilter],
+  );
+
+  const quickGroups = useMemo(() => {
+    const set = new Set<string>(['全部']);
+    quickButtons.forEach((b) => set.add(b.group));
+    return Array.from(set);
+  }, [quickButtons]);
+
+  const visibleQuickButtons = useMemo(
+    () =>
+      buttonGroup === '全部'
+        ? quickButtons
+        : quickButtons.filter((b) => b.group === buttonGroup),
+    [quickButtons, buttonGroup],
+  );
+
+  const connectedTabs = useMemo(() => tabs.filter((t) => t.status === 'open'), [tabs]);
+
+  const initiateBroadcast = () => {
+    const raw = broadcastInput.trim();
+    if (!raw) return;
+    const targets = connectedTabs.filter(
+      (t) => broadcastSelectedIds.length === 0 || broadcastSelectedIds.includes(t.sessionId),
+    );
+    if (targets.length === 0) {
+      toast('没有选中的已连接终端');
+      return;
+    }
+    setBroadcastConfirm({
+      command: raw,
+      targets: targets.map((t) => ({ sessionId: t.sessionId, title: t.title })),
+    });
+  };
+
+  const executeBroadcast = async () => {
+    if (!broadcastConfirm) return;
+    const { command, targets } = broadcastConfirm;
+    setBroadcastConfirm(null);
+    for (const target of targets) {
+      const tab = tabs.find((t) => t.sessionId === target.sessionId);
+      if (!tab || tab.status !== 'open') continue;
+      const eol = lineEndingToEol(tab.lineEnding);
+      await nativeBridge.termWrite(tab.sessionId, `${command}${eol}`).catch(() => {});
+    }
+    setBroadcastInput('');
+    toast(`已向 ${targets.length} 个终端广播命令`);
+  };
+
+  const paneHeight: string | number = zenMode ? '100%' : 440;
+
   return (
     <div className="stack">
-      <PageHeader
-        title="全协议运维终端（SSH / SFTP / Telnet / 串口 / Shell）"
-        subtitle="SSH（兼容老旧交换机算法与 PuTTY PPK）+ 同会话 SFTP 文件管理 + RFC 854 Telnet + 串口 Console + 本地 PTY"
-        back
-        badge={<Pill tone={native ? 'ok' : 'warn'}>{native ? '本地直连' : '仅客户端可用'}</Pill>}
-        actions={
-          native ? (
-            <div className="row" style={{ gap: 6 }}>
-              <button
-                type="button"
-                className="btn btn-sm"
-                onClick={() => setShowConnectForm((v) => !v)}
-              >
-                <Plus size={14} />
-                {showConnectForm ? '收起新建连接' : '新建会话'}
-              </button>
-              {activeTab && activeTab.sftpSupported && activeTab.status === 'open' && (
+      {!zenMode && (
+        <PageHeader
+          title="全协议运维终端（SSH / SFTP / Telnet / 串口 / Shell）"
+          subtitle="RFC 1143 Telnet + 自动 UTF-8/GBK 防乱码 + 命令行安全编辑 + 日志导出/录制 + 同会话完整 SFTP"
+          back
+          badge={<Pill tone={native ? 'ok' : 'warn'}>{native ? '本地直连' : '仅客户端可用'}</Pill>}
+          actions={
+            native ? (
+              <div className="row" style={{ gap: 6 }}>
                 <button
                   type="button"
-                  className={`btn btn-sm${sftpOpen ? ' btn-primary' : ''}`}
-                  onClick={toggleSftp}
+                  className="btn btn-sm"
+                  onClick={() => setShowConnectForm((v) => !v)}
                 >
-                  <FolderOpen size={14} />
-                  {sftpOpen ? '关闭 SFTP' : 'SFTP 文件管理'}
+                  <Plus size={14} />
+                  {showConnectForm ? '收起新建连接' : '新建会话'}
                 </button>
-              )}
-            </div>
-          ) : undefined
-        }
-      />
+                {activeTab && activeTab.sftpSupported && activeTab.status === 'open' && (
+                  <button
+                    type="button"
+                    className={`btn btn-sm${sftpOpen ? ' btn-primary' : ''}`}
+                    onClick={toggleSftp}
+                  >
+                    <FolderOpen size={14} />
+                    {sftpOpen ? '关闭 SFTP' : 'SFTP 文件管理'}
+                  </button>
+                )}
+              </div>
+            ) : undefined
+          }
+        />
+      )}
 
       {!native && (
         <Banner tone="warn">
-          浏览器沙盒无法建立原生 SSH / Telnet / 串口或本机 PTY 会话，请在 NetPulse v3.0 客户端中使用。
+          浏览器沙盒无法建立原生 SSH / Telnet / 串口或本机 PTY 会话，请在 NetPulse 客户端中使用。
         </Banner>
       )}
       {error && <Banner tone="err">{error}</Banner>}
 
       {/* Connection builder */}
-      {native && showConnectForm && (
+      {native && showConnectForm && !zenMode && (
         <div className="card">
-          <div className="row-wrap" style={{ justifyContent: 'space-between', marginBottom: 12 }}>
+          <div className="row-wrap" style={{ justifyContent: 'space-between', marginBottom: 12, gap: 8 }}>
             <div className="seg">
               <button
                 type="button"
@@ -711,9 +1475,16 @@ export const TerminalPage: React.FC = () => {
               </button>
             </div>
 
-            <Pill tone="neutral" sq>
-              密码与私钥严格仅存内存，不写入磁盘或 localStorage
-            </Pill>
+            <div className="row-wrap" style={{ gap: 6, alignItems: 'center' }}>
+              {protocol === 'telnet' && (
+                <Pill tone="warn" sq>
+                  明文协议 · 仅限内网/带外管理
+                </Pill>
+              )}
+              <Pill tone="neutral" sq>
+                密码与私钥仅存内存，不落盘
+              </Pill>
+            </div>
           </div>
 
           {protocol === 'ssh' && (
@@ -748,7 +1519,7 @@ export const TerminalPage: React.FC = () => {
                 </div>
               </div>
 
-              <div className="row-wrap" style={{ gap: 8, alignItems: 'center' }}>
+              <div className="row-wrap" style={{ gap: 10, alignItems: 'center' }}>
                 <div className="seg">
                   <button
                     type="button"
@@ -762,21 +1533,46 @@ export const TerminalPage: React.FC = () => {
                     className={`seg-btn${authMode === 'key' ? ' active' : ''}`}
                     onClick={() => setAuthMode('key')}
                   >
-                    私钥认证 (PEM / OpenSSH / PuTTY PPK)
+                    私钥认证 (PEM / OpenSSH / PPK)
                   </button>
+                </div>
+                <div className="row" style={{ gap: 6, marginLeft: 'auto', alignItems: 'center' }}>
+                  <span style={{ fontSize: 12, color: 'var(--muted)' }}>编码</span>
+                  <select
+                    className="select select-sm mono"
+                    style={{ width: 155 }}
+                    value={connectCharset}
+                    onChange={(e) => setConnectCharset(e.target.value as TermCharset)}
+                  >
+                    {CHARSET_OPTIONS.map((c) => (
+                      <option key={c.value} value={c.value}>
+                        {c.label}
+                      </option>
+                    ))}
+                  </select>
+                  <span style={{ fontSize: 12, color: 'var(--muted)' }}>心跳(秒)</span>
+                  <input
+                    type="number"
+                    className="input input-sm mono"
+                    style={{ width: 68 }}
+                    min={0}
+                    max={300}
+                    value={antiIdleSec}
+                    onChange={(e) => setAntiIdleSec(Math.max(0, Number(e.target.value) || 0))}
+                  />
                 </div>
               </div>
 
               {authMode === 'password' ? (
                 <div>
-                  <label className="field-label">登录密码（仅内存会话使用）</label>
+                  <label className="field-label">登录密码（支持 password 与 keyboard-interactive）</label>
                   <input
                     type="password"
                     className="input mono"
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
                     onKeyDown={(e) => e.key === 'Enter' && void openSession()}
-                    placeholder="输入密码（支持 password 与 keyboard-interactive）"
+                    placeholder="输入密码（仅本次会话内存使用）"
                   />
                 </div>
               ) : (
@@ -813,7 +1609,7 @@ export const TerminalPage: React.FC = () => {
           )}
 
           {protocol === 'telnet' && (
-            <div className="grid-2">
+            <div className="grid-3">
               <div>
                 <label className="field-label">设备 IP / 域名</label>
                 <input
@@ -833,49 +1629,192 @@ export const TerminalPage: React.FC = () => {
                   placeholder="23"
                 />
               </div>
+              <div>
+                <label className="field-label">字符编码 / 防空闲心跳(秒)</label>
+                <div className="row" style={{ gap: 6 }}>
+                  <select
+                    className="select mono"
+                    style={{ flex: 1 }}
+                    value={connectCharset}
+                    onChange={(e) => setConnectCharset(e.target.value as TermCharset)}
+                  >
+                    {CHARSET_OPTIONS.map((c) => (
+                      <option key={c.value} value={c.value}>
+                        {c.label}
+                      </option>
+                    ))}
+                  </select>
+                  <input
+                    type="number"
+                    className="input mono"
+                    style={{ width: 72 }}
+                    min={0}
+                    max={300}
+                    value={antiIdleSec}
+                    onChange={(e) => setAntiIdleSec(Math.max(0, Number(e.target.value) || 0))}
+                    title="反空闲心跳间隔（秒，0 禁用）"
+                  />
+                </div>
+              </div>
             </div>
           )}
 
           {protocol === 'serial' && (
-            <div className="grid-2">
-              <div>
-                <div className="row" style={{ justifyContent: 'space-between', marginBottom: 4 }}>
-                  <label className="field-label" style={{ margin: 0 }}>串口设备（COM / /dev/cu.* / /dev/ttyUSB*）</label>
-                  <button type="button" className="btn btn-sm" onClick={() => void refreshSerialPorts()}>
-                    <RefreshCw size={12} /> 刷新串口
-                  </button>
+            <div className="stack" style={{ gap: 10 }}>
+              <div className="grid-3">
+                <div>
+                  <div className="row" style={{ justifyContent: 'space-between', marginBottom: 4 }}>
+                    <label className="field-label" style={{ margin: 0 }}>
+                      串口设备
+                    </label>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => void refreshSerialPorts()}
+                    >
+                      <RefreshCw size={12} /> 刷新
+                    </button>
+                  </div>
+                  {serialPorts.length > 0 ? (
+                    <select
+                      className="select mono"
+                      value={serialPort}
+                      onChange={(e) => setSerialPort(e.target.value)}
+                    >
+                      {serialPorts.map((sp) => (
+                        <option key={sp.name} value={sp.name}>
+                          {sp.name} ({sp.portType} · {sp.description})
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <input
+                      className="input mono"
+                      value={serialPort}
+                      onChange={(e) => setSerialPort(e.target.value)}
+                      placeholder="COM3 或 /dev/cu.usbserial-*"
+                    />
+                  )}
                 </div>
-                {serialPorts.length > 0 ? (
+                <div>
+                  <label className="field-label">波特率（交换机 Console 默认 9600）</label>
+                  <div className="row" style={{ gap: 6 }}>
+                    <select
+                      className="select mono"
+                      style={{ flex: 1 }}
+                      value={baudRate}
+                      onChange={(e) => {
+                        setBaudRate(Number(e.target.value));
+                        setCustomBaud('');
+                      }}
+                    >
+                      {BAUD_PRESETS.map((b) => (
+                        <option key={b} value={b}>
+                          {b} bps
+                        </option>
+                      ))}
+                    </select>
+                    <input
+                      className="input mono"
+                      style={{ width: 96 }}
+                      value={customBaud}
+                      onChange={(e) => setCustomBaud(e.target.value)}
+                      placeholder="自定义"
+                    />
+                  </div>
+                </div>
+                <div>
+                  <label className="field-label">字符编码</label>
                   <select
-                    className="input mono"
-                    value={serialPort}
-                    onChange={(e) => setSerialPort(e.target.value)}
+                    className="select mono"
+                    value={connectCharset}
+                    onChange={(e) => setConnectCharset(e.target.value as TermCharset)}
                   >
-                    {serialPorts.map((sp) => (
-                      <option key={sp.name} value={sp.name}>
-                        {sp.name} ({sp.portType} · {sp.description})
+                    {CHARSET_OPTIONS.map((c) => (
+                      <option key={c.value} value={c.value}>
+                        {c.label}
                       </option>
                     ))}
                   </select>
-                ) : (
-                  <input
-                    className="input mono"
-                    value={serialPort}
-                    onChange={(e) => setSerialPort(e.target.value)}
-                    placeholder="未枚举到 USB 串口，也可手动输入如 COM3 或 /dev/ttyUSB0"
-                  />
-                )}
+                </div>
+              </div>
+              <div className="grid-4">
+                <div>
+                  <label className="field-label">数据位</label>
+                  <select
+                    className="select select-sm mono"
+                    value={dataBits}
+                    onChange={(e) => setDataBits(Number(e.target.value) as 5 | 6 | 7 | 8)}
+                  >
+                    <option value={8}>8 位</option>
+                    <option value={7}>7 位</option>
+                    <option value={6}>6 位</option>
+                    <option value={5}>5 位</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="field-label">校验位</label>
+                  <select
+                    className="select select-sm mono"
+                    value={parity}
+                    onChange={(e) => setParity(e.target.value as 'none' | 'odd' | 'even')}
+                  >
+                    <option value="none">None (无)</option>
+                    <option value="odd">Odd (奇)</option>
+                    <option value="even">Even (偶)</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="field-label">停止位</label>
+                  <select
+                    className="select select-sm mono"
+                    value={stopBits}
+                    onChange={(e) => setStopBits(Number(e.target.value) as 1 | 2)}
+                  >
+                    <option value={1}>1 位</option>
+                    <option value={2}>2 位</option>
+                  </select>
+                </div>
+                <div>
+                  <label className="field-label">流控</label>
+                  <select
+                    className="select select-sm mono"
+                    value={flowControl}
+                    onChange={(e) =>
+                      setFlowControl(e.target.value as 'none' | 'software' | 'hardware')
+                    }
+                  >
+                    <option value="none">无流控</option>
+                    <option value="hardware">RTS / CTS</option>
+                    <option value="software">XON / XOFF</option>
+                  </select>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {protocol === 'local' && (
+            <div className="grid-2">
+              <div>
+                <label className="field-label">Shell 路径（留空自动调用默认 zsh / bash / PowerShell）</label>
+                <input
+                  className="input mono"
+                  value={localShell}
+                  onChange={(e) => setLocalShell(e.target.value)}
+                  onKeyDown={(e) => e.key === 'Enter' && void openSession()}
+                  placeholder="留空自动检测"
+                />
               </div>
               <div>
-                <label className="field-label">波特率（8-N-1，交换机 Console 默认 9600）</label>
+                <label className="field-label">字符编码</label>
                 <select
-                  className="input mono"
-                  value={baudRate}
-                  onChange={(e) => setBaudRate(Number(e.target.value))}
+                  className="select mono"
+                  value={connectCharset}
+                  onChange={(e) => setConnectCharset(e.target.value as TermCharset)}
                 >
-                  {BAUD_PRESETS.map((b) => (
-                    <option key={b} value={b}>
-                      {b} bps
+                  {CHARSET_OPTIONS.map((c) => (
+                    <option key={c.value} value={c.value}>
+                      {c.label}
                     </option>
                   ))}
                 </select>
@@ -883,30 +1822,27 @@ export const TerminalPage: React.FC = () => {
             </div>
           )}
 
-          {protocol === 'local' && (
-            <div>
-              <label className="field-label">Shell 可执行路径（留空自动调用系统默认 zsh / bash / PowerShell）</label>
-              <input
-                className="input mono"
-                value={localShell}
-                onChange={(e) => setLocalShell(e.target.value)}
-                onKeyDown={(e) => e.key === 'Enter' && void openSession()}
-                placeholder="留空自动检测"
-              />
-            </div>
-          )}
-
-          <div className="row-wrap" style={{ justifyContent: 'space-between', alignItems: 'center', marginTop: 14, gap: 8 }}>
-            <div className="row" style={{ gap: 8, flex: 1, minWidth: 220 }}>
+          <div
+            className="row-wrap"
+            style={{ justifyContent: 'space-between', alignItems: 'center', marginTop: 14, gap: 8 }}
+          >
+            <div className="row-wrap" style={{ gap: 8, flex: 1, minWidth: 260 }}>
               <input
                 className="input"
-                style={{ maxWidth: 220 }}
+                style={{ maxWidth: 165 }}
                 value={profileName}
                 onChange={(e) => setProfileName(e.target.value)}
-                placeholder="配置备注名（可选）"
+                placeholder="模板名（可选）"
+              />
+              <input
+                className="input"
+                style={{ maxWidth: 130 }}
+                value={profileGroup}
+                onChange={(e) => setProfileGroup(e.target.value)}
+                placeholder="分组名"
               />
               <button type="button" className="btn" onClick={handleSaveProfile}>
-                <Bookmark size={14} /> 保存无凭据模板
+                <Bookmark size={14} /> 保存模板
               </button>
             </div>
             <button
@@ -920,11 +1856,51 @@ export const TerminalPage: React.FC = () => {
             </button>
           </div>
 
-          {profiles.length > 0 && (
-            <div style={{ marginTop: 12, paddingTop: 10, borderTop: '1px solid var(--border)' }}>
-              <div style={{ fontSize: 12, color: 'var(--muted)', marginBottom: 6 }}>常用连接模板（无凭据）：</div>
+          {/* Saved session templates with groups & JSON export/import */}
+          <div style={{ marginTop: 12, paddingTop: 10, borderTop: '1px solid var(--border)' }}>
+            <div
+              className="row-wrap"
+              style={{ justifyContent: 'space-between', alignItems: 'center', marginBottom: 8, gap: 6 }}
+            >
+              <div className="row-wrap" style={{ gap: 6, alignItems: 'center' }}>
+                <span style={{ fontSize: 12, color: 'var(--muted)' }}>会话模板（无凭据）：</span>
+                {profileGroups.map((g) => (
+                  <button
+                    key={g}
+                    type="button"
+                    className={`chip${profileGroupFilter === g ? ' active' : ''}`}
+                    style={{ fontSize: 11.5 }}
+                    onClick={() => setProfileGroupFilter(g)}
+                  >
+                    {g}
+                  </button>
+                ))}
+              </div>
+              <div className="row" style={{ gap: 6 }}>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => void handleExportProfilesJson()}
+                  disabled={profiles.length === 0}
+                >
+                  <Copy size={12} /> 导出 JSON
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => setImportProfileOpen(true)}
+                >
+                  <Upload size={12} /> 导入 JSON
+                </button>
+              </div>
+            </div>
+            {visibleProfiles.length === 0 ? (
+              <div style={{ fontSize: 12, color: 'var(--muted)' }}>
+                暂无模板，填好主机参数后点击「保存模板」即可归档（不存密码/私钥）。
+              </div>
+            ) : (
               <div className="row-wrap" style={{ gap: 6 }}>
-                {profiles.map((p) => (
+                {visibleProfiles.map((p) => (
                   <span
                     key={p.id}
                     className="chip"
@@ -932,16 +1908,32 @@ export const TerminalPage: React.FC = () => {
                   >
                     <button
                       type="button"
-                      style={{ background: 'none', border: 0, color: 'inherit', cursor: 'pointer', font: 'inherit', padding: 0 }}
+                      style={{
+                        background: 'none',
+                        border: 0,
+                        color: 'inherit',
+                        cursor: 'pointer',
+                        font: 'inherit',
+                        padding: 0,
+                      }}
                       onClick={() => applyProfile(p)}
                     >
-                      <strong style={{ textTransform: 'uppercase', marginRight: 4, fontSize: 10 }}>{p.protocol}</strong>
+                      <strong style={{ textTransform: 'uppercase', marginRight: 4, fontSize: 10 }}>
+                        {p.protocol}
+                      </strong>
                       {p.name}
                     </button>
                     <button
                       type="button"
                       aria-label="删除模板"
-                      style={{ background: 'none', border: 0, color: 'var(--muted)', cursor: 'pointer', padding: 0, display: 'flex' }}
+                      style={{
+                        background: 'none',
+                        border: 0,
+                        color: 'var(--muted)',
+                        cursor: 'pointer',
+                        padding: 0,
+                        display: 'flex',
+                      }}
                       onClick={() => deleteProfile(p.id)}
                     >
                       <X size={12} />
@@ -949,17 +1941,35 @@ export const TerminalPage: React.FC = () => {
                   </span>
                 ))}
               </div>
-            </div>
-          )}
+            )}
+          </div>
         </div>
       )}
 
       {/* Active multi-tab terminal workspace */}
       {tabs.length > 0 && (
-        <div className="card card-tight" style={{ padding: 12 }}>
-          {/* Tab bar */}
-          <div className="row-wrap" style={{ justifyContent: 'space-between', marginBottom: 10, gap: 8 }}>
-            <div className="row-wrap" style={{ gap: 6 }}>
+        <div
+          className="card card-tight"
+          style={
+            zenMode
+              ? {
+                  position: 'fixed',
+                  inset: 0,
+                  zIndex: 65,
+                  borderRadius: 0,
+                  margin: 0,
+                  padding: 10,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 8,
+                  background: 'var(--surface)',
+                }
+              : { padding: 12, display: 'flex', flexDirection: 'column', gap: 8 }
+          }
+        >
+          {/* Row 1: Tabs + Split / Zen / Reconnect */}
+          <div className="row-wrap" style={{ justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+            <div className="row-wrap" style={{ gap: 6, alignItems: 'center' }}>
               {tabs.map((t) => {
                 const isActive = t.sessionId === activeId;
                 return (
@@ -983,11 +1993,23 @@ export const TerminalPage: React.FC = () => {
                         background: t.status === 'open' ? 'var(--ok)' : 'var(--muted)',
                       }}
                     />
-                    <span className="mono" style={{ fontSize: 12 }}>{t.title}</span>
+                    <span className="mono" style={{ fontSize: 12 }}>
+                      {t.title}
+                    </span>
+                    {t.recordingPath && (
+                      <span style={{ color: 'var(--err)', fontSize: 10, fontWeight: 700 }}>●REC</span>
+                    )}
                     <button
                       type="button"
                       aria-label="关闭标签"
-                      style={{ background: 'none', border: 0, color: 'inherit', cursor: 'pointer', display: 'flex', padding: 0 }}
+                      style={{
+                        background: 'none',
+                        border: 0,
+                        color: 'inherit',
+                        cursor: 'pointer',
+                        display: 'flex',
+                        padding: 0,
+                      }}
                       onClick={(e) => {
                         e.stopPropagation();
                         void closeTab(t.sessionId);
@@ -998,31 +2020,135 @@ export const TerminalPage: React.FC = () => {
                   </div>
                 );
               })}
+              {zenMode && (
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => {
+                    setZenMode(false);
+                    setShowConnectForm(true);
+                  }}
+                >
+                  <Plus size={12} /> 新建
+                </button>
+              )}
             </div>
 
-            {activeTab && (
-              <div className="row-wrap" style={{ gap: 6 }}>
-                {activeTab.hostFingerprint && (
-                  <Pill tone="ok" sq mono title="SSH 服务端公钥 SHA-256 指纹">
-                    {activeTab.hostFingerprint}
-                  </Pill>
-                )}
-                {(activeTab.protocol === 'telnet' || activeTab.protocol === 'serial') && (
+            <div className="row-wrap" style={{ gap: 6, alignItems: 'center' }}>
+              {activeTab && activeTab.status === 'closed' && (
+                <button
+                  type="button"
+                  className="btn btn-sm btn-primary"
+                  onClick={() => void reconnectTab(activeTab)}
+                  disabled={connecting}
+                >
+                  <RotateCcw size={12} /> 断线重连
+                </button>
+              )}
+              {tabs.length >= 2 && (
+                <button
+                  type="button"
+                  className={`btn btn-sm${splitMode === 'split' ? ' btn-primary' : ''}`}
+                  onClick={() => setSplitMode((m) => (m === 'single' ? 'split' : 'single'))}
+                  title="左右双分屏查看两个终端标签"
+                >
+                  <Columns2 size={13} /> {splitMode === 'split' ? '单屏' : '双分屏'}
+                </button>
+              )}
+              <button
+                type="button"
+                className={`btn btn-sm${zenMode ? ' btn-primary' : ''}`}
+                onClick={() => setZenMode((v) => !v)}
+                title="专注全屏模式 (F11)"
+              >
+                {zenMode ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
+                {zenMode ? '退出专注 (F11)' : '专注'}
+              </button>
+            </div>
+          </div>
+
+          {/* Row 2: Active Tab Action Toolbar (uniform .btn-sm / .select-sm) */}
+          {activeTab && (
+            <div
+              className="row-wrap"
+              style={{
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                gap: 6,
+                paddingBottom: 6,
+                borderBottom: '1px solid var(--border)',
+              }}
+            >
+              <div className="row-wrap" style={{ gap: 6, alignItems: 'center' }}>
+                <select
+                  className="select select-sm mono"
+                  style={{ width: 145 }}
+                  value={activeTab.charset}
+                  title="实时切换当前会话字符编码"
+                  onChange={(e) => {
+                    const cs = e.target.value as TermCharset;
+                    updateTab(activeTab.sessionId, (t) => ({ ...t, charset: cs }));
+                    void nativeBridge.termSetCharset(activeTab.sessionId, cs).catch(() => {});
+                    toast(`已切换编码：${CHARSET_OPTIONS.find((x) => x.value === cs)?.label}`);
+                  }}
+                >
+                  {CHARSET_OPTIONS.map((c) => (
+                    <option key={c.value} value={c.value}>
+                      {c.label}
+                    </option>
+                  ))}
+                </select>
+
+                {/* Font Zoom Control */}
+                <div className="seg" title="字号缩放 (Ctrl+滚轮 / Ctrl±0)">
                   <button
                     type="button"
-                    className={`btn btn-sm${localEcho ? ' btn-primary' : ''}`}
-                    onClick={() => setLocalEcho((v) => !v)}
-                    title="当远端设备不回显按键时开启"
+                    className="seg-btn"
+                    style={{ padding: '4px 7px' }}
+                    onClick={() => handleZoom(-1)}
                   >
-                    本地回显：{localEcho ? '开' : '关'}
+                    A-
                   </button>
+                  <button
+                    type="button"
+                    className="seg-btn"
+                    style={{ padding: '4px 7px' }}
+                    onClick={() => handleZoom('reset')}
+                  >
+                    {fontSize}px
+                  </button>
+                  <button
+                    type="button"
+                    className="seg-btn"
+                    style={{ padding: '4px 7px' }}
+                    onClick={() => handleZoom(1)}
+                  >
+                    A+
+                  </button>
+                </div>
+
+                <span className="mono" style={{ fontSize: 11.5, color: 'var(--muted)' }}>
+                  {activeTab.dims.cols}×{activeTab.dims.rows}
+                </span>
+
+                {activeTab.hostFingerprint && (
+                  <Pill tone="ok" sq mono title="SSH 主机公钥 SHA-256 指纹">
+                    {activeTab.hostFingerprint.slice(0, 22)}…
+                  </Pill>
                 )}
+              </div>
+
+              <div className="row-wrap" style={{ gap: 6, alignItems: 'center' }}>
                 <button
                   type="button"
                   className="btn btn-sm"
                   onClick={async () => {
-                    const txt = termApisRef.current.get(activeTab.sessionId)?.getTranscript() ?? '';
-                    if (await copyText(txt)) toast('已复制当前会话输出记录');
+                    const api = termApisRef.current.get(activeTab.sessionId);
+                    const sel = api?.getSelection();
+                    const txt = sel || stripAnsi(api?.getTranscript() ?? '');
+                    if (txt && (await copyText(txt))) {
+                      toast(sel ? '已复制选中文本' : '已复制会话输出日志');
+                    }
                   }}
                 >
                   <Copy size={12} /> 复制日志
@@ -1030,82 +2156,498 @@ export const TerminalPage: React.FC = () => {
                 <button
                   type="button"
                   className="btn btn-sm"
-                  onClick={() => termApisRef.current.get(activeTab.sessionId)?.clear()}
+                  onClick={() => setLogModalMode('export')}
                 >
-                  清屏
+                  <Download size={12} /> 导出日志
                 </button>
-              </div>
-            )}
-          </div>
-
-          {/* Quick NetOps commands bar */}
-          {activeTab && activeTab.status === 'open' && (
-            <div className="row-wrap" style={{ gap: 6, marginBottom: 10, alignItems: 'center' }}>
-              {QUICK_SNIPPETS.map((s) => (
-                <button
-                  key={s.label}
-                  type="button"
-                  className="chip"
-                  style={{ fontSize: 11.5 }}
-                  onClick={() => void sendSnippet(s.cmd)}
-                >
-                  {s.label}
-                </button>
-              ))}
-              <div className="row" style={{ gap: 4, marginLeft: 'auto' }}>
-                <input
-                  className="input input-sm mono"
-                  style={{ width: 200 }}
-                  value={customCmd}
-                  onChange={(e) => setCustomCmd(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' && customCmd.trim()) {
-                      void sendSnippet(`${customCmd}\r`);
-                      setCustomCmd('');
-                      termApisRef.current.get(activeTab.sessionId)?.focus();
-                    }
-                  }}
-                  placeholder="快捷下发命令 + 回车"
-                />
+                {activeTab.recordingPath ? (
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-danger"
+                    onClick={() => void handleStopLiveRecord(activeTab.sessionId)}
+                  >
+                    <Radio size={12} /> ● 停止录制
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => setLogModalMode('record')}
+                    disabled={activeTab.status !== 'open'}
+                  >
+                    <Radio size={12} /> 录制
+                  </button>
+                )}
                 <button
                   type="button"
                   className="btn btn-sm"
                   onClick={() => {
-                    if (!customCmd) return;
-                    void sendSnippet(`${customCmd}\r`);
-                    setCustomCmd('');
-                    termApisRef.current.get(activeTab.sessionId)?.focus();
+                    if (navigator.clipboard?.readText) {
+                      void navigator.clipboard
+                        .readText()
+                        .then((txt) => {
+                          if (txt) handleSmartPaste(activeTab.sessionId, txt);
+                          else toast('剪贴板为空');
+                        })
+                        .catch(() => toast('无法读取剪贴板，请直接按 Ctrl+V'));
+                    }
                   }}
                 >
-                  <Send size={12} />
+                  粘贴
+                </button>
+                <button
+                  type="button"
+                  className={`btn btn-sm${showBroadcast ? ' btn-danger' : ''}`}
+                  onClick={() => setShowBroadcast((v) => !v)}
+                  title="打开/关闭多终端命令广播条"
+                >
+                  广播
+                </button>
+
+                {/* More options dropdown */}
+                <div ref={moreMenuRef} style={{ position: 'relative' }}>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => setMoreMenuOpen((v) => !v)}
+                    title="更多终端工具与选项"
+                  >
+                    <MoreHorizontal size={14} /> 更多
+                  </button>
+                  {moreMenuOpen && (
+                    <div
+                      className="card"
+                      style={{
+                        position: 'absolute',
+                        right: 0,
+                        top: 'calc(100% + 6px)',
+                        zIndex: 75,
+                        width: 245,
+                        padding: 6,
+                        margin: 0,
+                        boxShadow: '0 16px 40px rgba(0,0,0,0.28)',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: 2,
+                      }}
+                    >
+                      {[
+                        {
+                          label: `${showSearch ? '✓ ' : ''}缓冲搜索 (Ctrl+F)`,
+                          action: () => {
+                            setShowSearch((v) => !v);
+                            requestAnimationFrame(() => searchInputRef.current?.focus());
+                          },
+                        },
+                        {
+                          label: '安全慢粘贴…',
+                          action: () => setSlowPasteModalText(cmdText),
+                        },
+                        {
+                          label: '抓取配置快照…',
+                          action: () => openSnapshotCapture(activeTab.sessionId),
+                        },
+                        {
+                          label: '送入配置 Diff (A 变更前)',
+                          action: () => sendToDiff(activeTab.sessionId, 'before'),
+                        },
+                        {
+                          label: '送入配置 Diff (B 变更后)',
+                          action: () => sendToDiff(activeTab.sessionId, 'after'),
+                        },
+                        { divider: true },
+                        {
+                          label: `${activeTab.highlightEnabled ? '✓ ' : ''}关键字正则高亮`,
+                          action: () =>
+                            updateTab(activeTab.sessionId, (t) => ({
+                              ...t,
+                              highlightEnabled: !t.highlightEnabled,
+                            })),
+                        },
+                        {
+                          label: '自定义高亮规则…',
+                          action: () => setHighlightModalOpen(true),
+                        },
+                        {
+                          label: `${activeTab.timestampsEnabled ? '✓ ' : ''}行时间戳 ([HH:mm:ss])`,
+                          action: () =>
+                            updateTab(activeTab.sessionId, (t) => ({
+                              ...t,
+                              timestampsEnabled: !t.timestampsEnabled,
+                            })),
+                        },
+                        {
+                          label: `${activeTab.localEcho ? '✓ ' : ''}本地回显 (Local Echo)`,
+                          action: () =>
+                            updateTab(activeTab.sessionId, (t) => ({
+                              ...t,
+                              localEcho: !t.localEcho,
+                            })),
+                        },
+                        {
+                          label: `退格键：${activeTab.backspaceAsBs ? 'BS (0x08)' : 'DEL (0x7F)'}`,
+                          action: () =>
+                            updateTab(activeTab.sessionId, (t) => ({
+                              ...t,
+                              backspaceAsBs: !t.backspaceAsBs,
+                            })),
+                        },
+                        {
+                          label: `回车换行符：${activeTab.lineEnding.toUpperCase()}`,
+                          action: () => {
+                            const order: LineEndingMode[] = ['cr', 'lf', 'crlf'];
+                            const next =
+                              order[(order.indexOf(activeTab.lineEnding) + 1) % order.length];
+                            updateTab(activeTab.sessionId, (t) => ({ ...t, lineEnding: next }));
+                            toast(`已切换回车换行符：${next.toUpperCase()}`);
+                          },
+                        },
+                        {
+                          label: rightClickDirectPaste
+                            ? '✓ 右键：网工极速（切回菜单）'
+                            : '右键：菜单（切换网工极速）',
+                          action: () => {
+                            setRightClickDirectPaste((v) => {
+                              const next = !v;
+                              toast(
+                                next
+                                  ? '已开启网工极速模式：选中自动复制，右键直接粘贴（Shift+右键开菜单）'
+                                  : '已切回默认右键菜单模式',
+                              );
+                              return next;
+                            });
+                          },
+                        },
+                        { divider: true },
+                        {
+                          label: `${activeTab.hexMode ? '✓ ' : ''}Hex 十六进制诊断`,
+                          action: () => {
+                            const next = !activeTab.hexMode;
+                            updateTab(activeTab.sessionId, (t) => ({ ...t, hexMode: next }));
+                            void nativeBridge
+                              .termSetHexMode(activeTab.sessionId, next)
+                              .catch(() => {});
+                          },
+                        },
+                        ...(activeTab.protocol === 'telnet' || activeTab.protocol === 'serial'
+                          ? [
+                              {
+                                label: '发送 BREAK 中断信号',
+                                action: () => {
+                                  void nativeBridge
+                                    .termSendBreak(activeTab.sessionId)
+                                    .then(() => toast('已发送 BREAK 信号'))
+                                    .catch(() => {});
+                                },
+                              },
+                            ]
+                          : []),
+                        {
+                          label: '滚动到底部',
+                          action: () => termApisRef.current.get(activeTab.sessionId)?.scrollToBottom(),
+                        },
+                        {
+                          label: '清空终端屏幕',
+                          action: () => termApisRef.current.get(activeTab.sessionId)?.clear(),
+                        },
+                      ].map((item, idx) =>
+                        'divider' in item ? (
+                          <div
+                            key={`div-${idx}`}
+                            style={{ height: 1, background: 'var(--border)', margin: '3px 4px' }}
+                          />
+                        ) : (
+                          <button
+                            key={item.label}
+                            type="button"
+                            className="btn btn-sm btn-ghost"
+                            style={{
+                              justifyContent: 'flex-start',
+                              width: '100%',
+                              fontWeight: 500,
+                              fontSize: 12.5,
+                              height: 30,
+                            }}
+                            onClick={() => {
+                              setMoreMenuOpen(false);
+                              item.action();
+                            }}
+                          >
+                            {item.label}
+                          </button>
+                        ),
+                      )}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Optional Buffer Search Bar */}
+          {showSearch && activeTab && (
+            <div
+              className="row-wrap"
+              style={{
+                gap: 6,
+                padding: '6px 10px',
+                borderRadius: 8,
+                background: 'var(--surface-2)',
+                border: '1px solid var(--border)',
+                alignItems: 'center',
+              }}
+            >
+              <Search size={14} style={{ color: 'var(--muted)' }} />
+              <input
+                ref={searchInputRef}
+                className="input input-sm mono"
+                style={{ flex: 1, minWidth: 160 }}
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') jumpSearch(e.shiftKey ? -1 : 1);
+                  if (e.key === 'Escape') setShowSearch(false);
+                }}
+                placeholder="搜索终端缓冲内容..."
+              />
+              <span className="mono" style={{ fontSize: 12, color: 'var(--muted)' }}>
+                {searchMatches.length > 0 ? `${searchIdx + 1} / ${searchMatches.length}` : '0 处匹配'}
+              </span>
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={searchMatches.length === 0}
+                onClick={() => jumpSearch(-1)}
+              >
+                上一个
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={searchMatches.length === 0}
+                onClick={() => jumpSearch(1)}
+              >
+                下一个
+              </button>
+              <button
+                type="button"
+                className="btn btn-sm btn-ghost"
+                onClick={() => {
+                  setShowSearch(false);
+                  termApisRef.current.get(activeTab.sessionId)?.clearSelection();
+                }}
+              >
+                <X size={13} />
+              </button>
+            </div>
+          )}
+
+          {/* Optional Multi-Tab Command Broadcast Bar */}
+          {showBroadcast && (
+            <div
+              className="stack"
+              style={{
+                gap: 6,
+                padding: '8px 10px',
+                borderRadius: 8,
+                background: 'var(--err-soft)',
+                border: '1px solid var(--err)',
+              }}
+            >
+              <div className="row-wrap" style={{ gap: 6, alignItems: 'center' }}>
+                <span style={{ fontSize: 12, fontWeight: 700, color: 'var(--err)' }}>
+                  多终端广播（发送前强制二次确认）
+                </span>
+                {connectedTabs.map((t) => {
+                  const checked =
+                    broadcastSelectedIds.length === 0 ||
+                    broadcastSelectedIds.includes(t.sessionId);
+                  return (
+                    <label
+                      key={t.sessionId}
+                      className="row"
+                      style={{ gap: 4, fontSize: 11.5, cursor: 'pointer' }}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={checked}
+                        onChange={() => {
+                          setBroadcastSelectedIds((prev) => {
+                            const base = prev.length === 0 ? connectedTabs.map((x) => x.sessionId) : prev;
+                            return base.includes(t.sessionId)
+                              ? base.filter((id) => id !== t.sessionId)
+                              : [...base, t.sessionId];
+                          });
+                        }}
+                      />
+                      <span className="mono">{t.title}</span>
+                    </label>
+                  );
+                })}
+              </div>
+              <div className="row" style={{ gap: 6 }}>
+                <input
+                  className="input input-sm mono"
+                  style={{ flex: 1 }}
+                  value={broadcastInput}
+                  onChange={(e) => setBroadcastInput(e.target.value)}
+                  onKeyDown={(e) => e.key === 'Enter' && initiateBroadcast()}
+                  placeholder="输入要同时广播至已选终端的命令..."
+                />
+                <button
+                  type="button"
+                  className="btn btn-sm btn-danger"
+                  onClick={initiateBroadcast}
+                  disabled={!broadcastInput.trim()}
+                >
+                  <Send size={12} /> 广播发送
                 </button>
               </div>
             </div>
           )}
 
-          {/* Split pane: Xterm + optional SFTP browser */}
+          {/* Slow-paste active progress bar */}
+          {slowPasteState && (
+            <div
+              className="row"
+              style={{
+                justifyContent: 'space-between',
+                padding: '6px 10px',
+                borderRadius: 8,
+                background: 'var(--warn-soft)',
+                border: '1px solid var(--warn)',
+                fontSize: 12.5,
+              }}
+            >
+              <span>
+                安全慢粘贴进行中：{slowPasteState.sent} / {slowPasteState.total} 行
+              </span>
+              <button
+                type="button"
+                className="btn btn-sm btn-danger"
+                onClick={() => {
+                  slowPasteCancelRef.current = true;
+                  toast('已中止慢粘贴');
+                }}
+              >
+                中止发送
+              </button>
+            </div>
+          )}
+
+          {/* Main Terminal Viewport + Optional Split / SFTP Side Pane */}
           <div
             style={{
               display: 'grid',
-              gridTemplateColumns: sftpOpen && activeTab?.sftpSupported ? 'minmax(0, 1.35fr) minmax(290px, 0.9fr)' : 'minmax(0, 1fr)',
-              gap: 12,
+              gridTemplateColumns:
+                sftpOpen && activeTab?.sftpSupported
+                  ? 'minmax(0, 1.35fr) minmax(300px, 0.9fr)'
+                  : splitMode === 'split' && secondaryTab
+                    ? 'minmax(0, 1fr) minmax(0, 1fr)'
+                    : 'minmax(0, 1fr)',
+              gap: 10,
               alignItems: 'stretch',
+              flex: zenMode ? 1 : undefined,
+              minHeight: zenMode ? 0 : undefined,
             }}
           >
-            <div style={{ minWidth: 0 }}>
-              {tabs.map((t) => (
-                <XtermPane
-                  key={t.sessionId}
-                  sessionId={t.sessionId}
-                  protocol={t.protocol}
-                  localEcho={localEcho}
-                  active={t.sessionId === activeId}
-                  onBind={handleBind}
-                  onUnbind={handleUnbind}
-                />
-              ))}
+            {/* Primary pane (keeps all non-secondary tabs mounted so scrollback persists) */}
+            <div style={{ minWidth: 0, height: zenMode ? '100%' : undefined }}>
+              {tabs.map((t) => {
+                const showInPrimary = t.sessionId === activeId;
+                const isSecondaryShown = splitMode === 'split' && secondaryTab?.sessionId === t.sessionId;
+                if (isSecondaryShown) return null;
+                return (
+                  <XtermPane
+                    key={t.sessionId}
+                    sessionId={t.sessionId}
+                    protocol={t.protocol}
+                    localEcho={t.localEcho}
+                    lineEnding={t.lineEnding}
+                    backspaceAsBs={t.backspaceAsBs}
+                    highlightEnabled={t.highlightEnabled}
+                    highlightRules={highlightRules}
+                    timestampsEnabled={t.timestampsEnabled}
+                    fontSize={fontSize}
+                    rightClickDirectPaste={rightClickDirectPaste}
+                    active={showInPrimary}
+                    heightStyle={paneHeight}
+                    onBind={handleBind}
+                    onUnbind={handleUnbind}
+                    onDimsChange={handleDimsChange}
+                    onPasteText={handleSmartPaste}
+                    onCopyNotice={() => toast('已复制选中文本')}
+                    onContextMenu={(sid, x, y) => setCtxMenu({ sessionId: sid, x, y })}
+                    onZoom={handleZoom}
+                    onToggleZen={() => setZenMode((v) => !v)}
+                    onToggleSearch={() => {
+                      setShowSearch((v) => !v);
+                      requestAnimationFrame(() => searchInputRef.current?.focus());
+                    }}
+                  />
+                );
+              })}
             </div>
 
+            {/* Secondary split pane (when split mode enabled and SFTP closed) */}
+            {!(sftpOpen && activeTab?.sftpSupported) && splitMode === 'split' && secondaryTab && (
+              <div style={{ minWidth: 0, display: 'flex', flexDirection: 'column', gap: 6 }}>
+                <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
+                  <select
+                    className="select select-sm mono"
+                    style={{ maxWidth: 260 }}
+                    value={secondaryTab.sessionId}
+                    onChange={(e) => setSecondaryId(e.target.value)}
+                  >
+                    {tabs
+                      .filter((t) => t.sessionId !== activeId)
+                      .map((t) => (
+                        <option key={t.sessionId} value={t.sessionId}>
+                          右分屏：{t.title}
+                        </option>
+                      ))}
+                  </select>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-ghost"
+                    onClick={() => setSplitMode('single')}
+                  >
+                    关闭分屏
+                  </button>
+                </div>
+                <div style={{ flex: 1, minHeight: 0 }}>
+                  <XtermPane
+                    key={secondaryTab.sessionId}
+                    sessionId={secondaryTab.sessionId}
+                    protocol={secondaryTab.protocol}
+                    localEcho={secondaryTab.localEcho}
+                    lineEnding={secondaryTab.lineEnding}
+                    backspaceAsBs={secondaryTab.backspaceAsBs}
+                    highlightEnabled={secondaryTab.highlightEnabled}
+                    highlightRules={highlightRules}
+                    timestampsEnabled={secondaryTab.timestampsEnabled}
+                    fontSize={fontSize}
+                    rightClickDirectPaste={rightClickDirectPaste}
+                    active
+                    heightStyle={zenMode ? '100%' : 402}
+                    onBind={handleBind}
+                    onUnbind={handleUnbind}
+                    onDimsChange={handleDimsChange}
+                    onPasteText={handleSmartPaste}
+                    onCopyNotice={() => toast('已复制选中文本')}
+                    onContextMenu={(sid, x, y) => setCtxMenu({ sessionId: sid, x, y })}
+                    onZoom={handleZoom}
+                    onToggleZen={() => setZenMode((v) => !v)}
+                    onToggleSearch={() => {
+                      setShowSearch((v) => !v);
+                      requestAnimationFrame(() => searchInputRef.current?.focus());
+                    }}
+                  />
+                </div>
+              </div>
+            )}
+
+            {/* Full SFTP Side Pane */}
             {sftpOpen && activeTab?.sftpSupported && (
               <div
                 style={{
@@ -1115,12 +2657,20 @@ export const TerminalPage: React.FC = () => {
                   padding: 10,
                   display: 'flex',
                   flexDirection: 'column',
-                  height: 460,
+                  height: zenMode ? '100%' : 440,
                   minWidth: 0,
                 }}
               >
-                <div className="row" style={{ justifyContent: 'space-between', marginBottom: 8, gap: 6 }}>
-                  <div className="row" style={{ gap: 6, minWidth: 0 }}>
+                <div className="row" style={{ justifyContent: 'space-between', marginBottom: 8, gap: 4 }}>
+                  <div className="row" style={{ gap: 4, minWidth: 0 }}>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => void loadSftpDir(activeTab.sessionId, '.')}
+                      title="主目录"
+                    >
+                      <Home size={12} />
+                    </button>
                     <button
                       type="button"
                       className="btn btn-sm"
@@ -1129,28 +2679,102 @@ export const TerminalPage: React.FC = () => {
                     >
                       <ChevronLeft size={13} />
                     </button>
-                    <span className="mono" style={{ fontSize: 12, fontWeight: 700, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                      SFTP: {sftpPath}
+                    <span
+                      className="mono"
+                      style={{
+                        fontSize: 12,
+                        fontWeight: 700,
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                        whiteSpace: 'nowrap',
+                      }}
+                      title={sftpPath}
+                    >
+                      {sftpPath}
                     </span>
                   </div>
-                  <button
-                    type="button"
-                    className="btn btn-sm"
-                    onClick={() => void loadSftpDir(activeTab.sessionId, sftpPath)}
-                    disabled={sftpLoading}
-                  >
-                    <RefreshCw size={12} className={sftpLoading ? 'spin' : ''} />
-                  </button>
+                  <div className="row" style={{ gap: 4 }}>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={async () => {
+                        if (await copyText(sftpPath)) toast(`已复制路径：${sftpPath}`);
+                      }}
+                      title="复制当前路径"
+                    >
+                      <Copy size={12} />
+                    </button>
+                    <label className="btn btn-sm" style={{ cursor: 'pointer' }} title="上传一个或多个本地文件">
+                      <Upload size={12} />
+                      <input type="file" multiple style={{ display: 'none' }} onChange={handleSftpUploadFiles} />
+                    </label>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => void loadSftpDir(activeTab.sessionId, sftpPath)}
+                      disabled={sftpLoading}
+                      title="刷新目录"
+                    >
+                      <RefreshCw size={12} className={sftpLoading ? 'spin' : ''} />
+                    </button>
+                  </div>
                 </div>
 
                 {sftpErr && (
                   <div style={{ fontSize: 12, color: 'var(--err)', marginBottom: 6 }}>{sftpErr}</div>
                 )}
 
+                {sftpAction && (
+                  <div
+                    className="row"
+                    style={{
+                      gap: 4,
+                      marginBottom: 8,
+                      padding: 6,
+                      borderRadius: 8,
+                      background: 'var(--surface)',
+                      border: '1px solid var(--accent-border)',
+                    }}
+                  >
+                    <input
+                      className="input input-sm mono"
+                      style={{ flex: 1 }}
+                      value={sftpAction.value}
+                      onChange={(e) => setSftpAction({ ...sftpAction, value: e.target.value })}
+                      onKeyDown={(e) => e.key === 'Enter' && void submitSftpAction()}
+                      placeholder={
+                        sftpAction.kind === 'rename' ? '输入新文件名...' : '八进制权限（如 644 / 755）'
+                      }
+                    />
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-primary"
+                      onClick={() => void submitSftpAction()}
+                    >
+                      确定
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => setSftpAction(null)}
+                    >
+                      取消
+                    </button>
+                  </div>
+                )}
+
                 {editingFile ? (
                   <div style={{ display: 'flex', flexDirection: 'column', flex: 1, minHeight: 0, gap: 6 }}>
                     <div className="row" style={{ justifyContent: 'space-between', gap: 6 }}>
-                      <span className="mono" style={{ fontSize: 11.5, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      <span
+                        className="mono"
+                        style={{
+                          fontSize: 11.5,
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          whiteSpace: 'nowrap',
+                        }}
+                      >
                         {editingFile.path}
                       </span>
                       <div className="row" style={{ gap: 4 }}>
@@ -1171,11 +2795,25 @@ export const TerminalPage: React.FC = () => {
                         </button>
                       </div>
                     </div>
+                    <label className="row" style={{ gap: 6, fontSize: 11.5, color: 'var(--muted)', cursor: 'pointer' }}>
+                      <input
+                        type="checkbox"
+                        checked={sftpBackupBak}
+                        onChange={(e) => setSftpBackupBak(e.target.checked)}
+                      />
+                      <span>保存前自动写入 .bak 备份（支持 Ctrl/⌘+S）</span>
+                    </label>
                     <textarea
                       className="input mono"
                       style={{ flex: 1, resize: 'none', fontSize: 12 }}
                       value={editingFile.content}
                       onChange={(e) => setEditingFile({ ...editingFile, content: e.target.value })}
+                      onKeyDown={(e) => {
+                        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') {
+                          e.preventDefault();
+                          void saveSftpFile();
+                        }
+                      }}
                     />
                   </div>
                 ) : (
@@ -1186,6 +2824,7 @@ export const TerminalPage: React.FC = () => {
                         style={{ flex: 1 }}
                         value={newDirName}
                         onChange={(e) => setNewDirName(e.target.value)}
+                        onKeyDown={(e) => e.key === 'Enter' && void createSftpDir()}
                         placeholder="新建远端目录名..."
                       />
                       <button
@@ -1193,6 +2832,7 @@ export const TerminalPage: React.FC = () => {
                         className="btn btn-sm"
                         onClick={() => void createSftpDir()}
                         disabled={!newDirName.trim() || sftpLoading}
+                        title="新建目录"
                       >
                         <FolderPlus size={12} />
                       </button>
@@ -1208,7 +2848,7 @@ export const TerminalPage: React.FC = () => {
                           <tbody>
                             {sftpEntries.map((ent) => (
                               <tr key={ent.path}>
-                                <td style={{ maxWidth: 160 }}>
+                                <td style={{ maxWidth: 145 }}>
                                   <button
                                     type="button"
                                     style={{
@@ -1234,15 +2874,43 @@ export const TerminalPage: React.FC = () => {
                                 <td className="mono" style={{ color: 'var(--muted)', whiteSpace: 'nowrap' }}>
                                   {ent.isDir ? 'DIR' : formatBytes(ent.size)}
                                 </td>
-                                <td style={{ width: 28, textAlign: 'right' }}>
-                                  <button
-                                    type="button"
-                                    title="删除"
-                                    style={{ background: 'none', border: 0, color: 'var(--muted)', cursor: 'pointer', padding: 2 }}
-                                    onClick={() => void removeSftpEntry(ent)}
-                                  >
-                                    <Trash2 size={12} />
-                                  </button>
+                                <td style={{ whiteSpace: 'nowrap', textAlign: 'right' }}>
+                                  <div className="row" style={{ gap: 2, justifyContent: 'flex-end' }}>
+                                    {!ent.isDir && (
+                                      <button
+                                        type="button"
+                                        title="下载到本地 (Downloads/NetPulse-SFTP)"
+                                        style={{ background: 'none', border: 0, color: 'var(--muted)', cursor: 'pointer', padding: 3 }}
+                                        onClick={() => void handleSftpDownload(ent)}
+                                      >
+                                        <Download size={12} />
+                                      </button>
+                                    )}
+                                    <button
+                                      type="button"
+                                      title="重命名"
+                                      style={{ background: 'none', border: 0, color: 'var(--muted)', cursor: 'pointer', padding: 3 }}
+                                      onClick={() => setSftpAction({ kind: 'rename', entry: ent, value: ent.name })}
+                                    >
+                                      <Edit3 size={12} />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      title={`修改权限 (${ent.permissions})`}
+                                      style={{ background: 'none', border: 0, color: 'var(--muted)', cursor: 'pointer', padding: 3 }}
+                                      onClick={() => setSftpAction({ kind: 'chmod', entry: ent, value: '644' })}
+                                    >
+                                      <Lock size={12} />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      title="删除"
+                                      style={{ background: 'none', border: 0, color: 'var(--muted)', cursor: 'pointer', padding: 3 }}
+                                      onClick={() => void removeSftpEntry(ent)}
+                                    >
+                                      <Trash2 size={12} />
+                                    </button>
+                                  </div>
                                 </td>
                               </tr>
                             ))}
@@ -1255,7 +2923,527 @@ export const TerminalPage: React.FC = () => {
               </div>
             )}
           </div>
+
+          {/* Bottom Command Editor + Vendor-Grouped Quick Buttons Dock */}
+          <div
+            style={{
+              borderTop: '1px solid var(--border)',
+              paddingTop: 8,
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 8,
+            }}
+          >
+            <div className="row-wrap" style={{ justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
+              <div className="row" style={{ gap: 6, alignItems: 'center' }}>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-ghost"
+                  onClick={() => setShowBottomBar((v) => !v)}
+                  style={{ padding: '0 6px', fontWeight: 700 }}
+                >
+                  {showBottomBar ? <ChevronDown size={14} /> : <ChevronUp size={14} />}
+                  命令行编辑区与快捷按钮
+                </button>
+                {showBottomBar && (
+                  <div className="seg">
+                    <button
+                      type="button"
+                      className={`seg-btn${!cmdMultiline ? ' active' : ''}`}
+                      style={{ padding: '3px 8px', fontSize: 11.5 }}
+                      onClick={() => setCmdMultiline(false)}
+                    >
+                      单行
+                    </button>
+                    <button
+                      type="button"
+                      className={`seg-btn${cmdMultiline ? ' active' : ''}`}
+                      style={{ padding: '3px 8px', fontSize: 11.5 }}
+                      onClick={() => setCmdMultiline(true)}
+                    >
+                      多行编辑
+                    </button>
+                  </div>
+                )}
+              </div>
+
+              {showBottomBar && (
+                <div className="row-wrap" style={{ gap: 6, alignItems: 'center' }}>
+                  <div className="seg" title="默认点击快捷按钮只填入下方命令行确认后再发送；高危命令任何模式下都强制先填入">
+                    <button
+                      type="button"
+                      className={`seg-btn${!quickBtnDirectSend ? ' active' : ''}`}
+                      style={{ padding: '3px 8px', fontSize: 11.5 }}
+                      onClick={() => setQuickBtnDirectSend(false)}
+                    >
+                      快捷先填入
+                    </button>
+                    <button
+                      type="button"
+                      className={`seg-btn${quickBtnDirectSend ? ' active' : ''}`}
+                      style={{ padding: '3px 8px', fontSize: 11.5 }}
+                      onClick={() => setQuickBtnDirectSend(true)}
+                    >
+                      快捷直发
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => setAddQuickBtnOpen(true)}
+                  >
+                    <Plus size={12} /> 新增按钮
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {showBottomBar && (
+              <>
+                {/* Command Editor Box */}
+                <div
+                  style={{
+                    display: 'flex',
+                    gap: 6,
+                    alignItems: cmdMultiline ? 'flex-start' : 'center',
+                  }}
+                >
+                  {cmdMultiline ? (
+                    <textarea
+                      ref={(el) => {
+                        cmdInputRef.current = el;
+                      }}
+                      className="input mono"
+                      rows={4}
+                      style={{ flex: 1, fontSize: 12.5, lineHeight: 1.45, resize: 'vertical' }}
+                      value={cmdText}
+                      onChange={(e) => setCmdText(e.target.value)}
+                      onKeyDown={(e) => {
+                        if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+                          e.preventDefault();
+                          void sendCommandEditor(false);
+                        }
+                      }}
+                      placeholder="多行命令/配置草稿（可自由修改每一行；Enter 换行，Ctrl/⌘+Enter 发送，或点「慢发」逐行安全下发）..."
+                    />
+                  ) : (
+                    <input
+                      ref={(el) => {
+                        cmdInputRef.current = el;
+                      }}
+                      className="input input-sm mono"
+                      style={{ flex: 1 }}
+                      value={cmdText}
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        if (val.includes('\n')) setCmdMultiline(true);
+                        setCmdText(val);
+                      }}
+                      onPaste={(e) => {
+                        const txt = e.clipboardData.getData('text/plain');
+                        if (txt.includes('\n') || txt.includes('\r')) {
+                          e.preventDefault();
+                          putIntoCommandEditor(
+                            `${cmdText}${txt.replace(/\r\n|\r/g, '\n')}`,
+                            true,
+                          );
+                        }
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          if (e.shiftKey) {
+                            setCmdMultiline(true);
+                            setCmdText((prev) => `${prev}\n`);
+                            return;
+                          }
+                          void sendCommandEditor(false);
+                          return;
+                        }
+                        if (e.key === 'ArrowUp' && activeTab && activeTab.commandHistory.length > 0) {
+                          e.preventDefault();
+                          if (cmdHistoryIdx === -1) setCmdDraftBackup(cmdText);
+                          const next = Math.min(cmdHistoryIdx + 1, activeTab.commandHistory.length - 1);
+                          setCmdHistoryIdx(next);
+                          setCmdText(activeTab.commandHistory[next]);
+                          return;
+                        }
+                        if (e.key === 'ArrowDown' && activeTab && cmdHistoryIdx >= 0) {
+                          e.preventDefault();
+                          const next = cmdHistoryIdx - 1;
+                          setCmdHistoryIdx(next);
+                          setCmdText(next < 0 ? cmdDraftBackup : activeTab.commandHistory[next]);
+                        }
+                      }}
+                      placeholder="编辑命令后 Enter 发送（↑/↓ 翻历史，Shift+Enter 切多行修改，点击下方快捷按钮默认先填入此栏）..."
+                    />
+                  )}
+                  <div className="row" style={{ gap: 6, flexShrink: 0 }}>
+                    {cmdText && (
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        onClick={() => {
+                          setCmdText('');
+                          setCmdHistoryIdx(-1);
+                        }}
+                      >
+                        清空
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      disabled={!cmdText || activeTab?.status !== 'open'}
+                      onClick={() => void sendCommandEditor(true)}
+                      title="逐行延时安全发送（防止老交换机/串口丢字）"
+                    >
+                      慢发
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-primary"
+                      disabled={!cmdText || activeTab?.status !== 'open'}
+                      onClick={() => void sendCommandEditor(false)}
+                    >
+                      <Send size={12} /> 发送
+                    </button>
+                  </div>
+                </div>
+
+                {/* Vendor-Grouped Quick Buttons */}
+                <div className="stack" style={{ gap: 6 }}>
+                  <div className="row-wrap" style={{ gap: 5, alignItems: 'center' }}>
+                    {quickGroups.map((g) => (
+                      <button
+                        key={g}
+                        type="button"
+                        className={`chip${buttonGroup === g ? ' active' : ''}`}
+                        style={{ fontSize: 11.5 }}
+                        onClick={() => setButtonGroup(g)}
+                      >
+                        {g}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="row-wrap" style={{ gap: 6, alignItems: 'center' }}>
+                    {visibleQuickButtons.map((btn) => {
+                      const dangerous = isDangerousCommand(btn.command);
+                      const flashed = flashedBtnId === btn.id;
+                      const isCustom = btn.id.startsWith('qb_');
+                      return (
+                        <span
+                          key={btn.id}
+                          className="chip"
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: 4,
+                            fontSize: 11.5,
+                            borderColor: flashed
+                              ? 'var(--ok)'
+                              : dangerous
+                                ? 'var(--warn)'
+                                : undefined,
+                            color: flashed
+                              ? 'var(--ok)'
+                              : dangerous
+                                ? 'var(--warn)'
+                                : undefined,
+                          }}
+                          title={`${btn.group} · ${!quickBtnDirectSend || dangerous ? '点击先填入命令行' : '点击直接发送'}\n${btn.command}`}
+                        >
+                          <button
+                            type="button"
+                            style={{
+                              background: 'none',
+                              border: 0,
+                              color: 'inherit',
+                              cursor: 'pointer',
+                              font: 'inherit',
+                              padding: 0,
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: 4,
+                            }}
+                            onClick={() => void triggerQuickButton(btn)}
+                          >
+                            {flashed && <Check size={12} />}
+                            {flashed ? '已填入' : btn.label}
+                          </button>
+                          {isCustom && (
+                            <button
+                              type="button"
+                              aria-label="删除自定义按钮"
+                              style={{
+                                background: 'none',
+                                border: 0,
+                                color: 'var(--muted)',
+                                cursor: 'pointer',
+                                padding: 0,
+                                display: 'flex',
+                              }}
+                              onClick={() => {
+                                const next = quickButtons.filter((x) => x.id !== btn.id);
+                                setQuickButtons(next);
+                                localStorage.setItem(QUICK_BUTTONS_KEY, JSON.stringify(next));
+                                toast(`已删除快捷按钮「${btn.label}」`);
+                              }}
+                            >
+                              <X size={11} />
+                            </button>
+                          )}
+                        </span>
+                      );
+                    })}
+                  </div>
+                </div>
+              </>
+            )}
+          </div>
         </div>
+      )}
+
+      {/* Floating Right-Click Context Menu */}
+      {ctxMenu && (
+        <div
+          className="card"
+          onMouseDown={(e) => e.stopPropagation()}
+          style={{
+            position: 'fixed',
+            left: Math.min(ctxMenu.x, window.innerWidth - 230),
+            top: Math.min(ctxMenu.y, window.innerHeight - 310),
+            zIndex: 85,
+            width: 215,
+            padding: 6,
+            margin: 0,
+            boxShadow: '0 16px 40px rgba(0,0,0,0.32)',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 2,
+          }}
+        >
+          {[
+            {
+              label: '复制选中 / 缓冲',
+              action: async () => {
+                const api = termApisRef.current.get(ctxMenu.sessionId);
+                const sel = api?.getSelection();
+                const txt = sel || stripAnsi(api?.getTranscript() ?? '');
+                if (txt && (await copyText(txt))) {
+                  toast(sel ? '已复制选中文本' : '已复制终端缓冲');
+                }
+              },
+            },
+            {
+              label: '智能粘贴 (安全检查)',
+              action: () => {
+                if (navigator.clipboard?.readText) {
+                  void navigator.clipboard.readText().then((txt) => {
+                    if (txt) handleSmartPaste(ctxMenu.sessionId, txt);
+                  });
+                }
+              },
+            },
+            {
+              label: '粘贴到底部命令行编辑',
+              action: () => {
+                if (navigator.clipboard?.readText) {
+                  void navigator.clipboard.readText().then((txt) => {
+                    if (txt) putIntoCommandEditor(txt, true);
+                  });
+                }
+              },
+            },
+            {
+              label: '安全慢粘贴…',
+              action: () => {
+                if (navigator.clipboard?.readText) {
+                  void navigator.clipboard
+                    .readText()
+                    .then((txt) => setSlowPasteModalText(txt || ''))
+                    .catch(() => setSlowPasteModalText(''));
+                } else {
+                  setSlowPasteModalText('');
+                }
+              },
+            },
+            {
+              label: '全选终端缓冲',
+              action: () => termApisRef.current.get(ctxMenu.sessionId)?.selectAll(),
+            },
+            {
+              label: '导出会话日志…',
+              action: () => setLogModalMode('export'),
+            },
+            {
+              label: '送入配置 Diff (A 变更前)',
+              action: () => sendToDiff(ctxMenu.sessionId, 'before'),
+            },
+            {
+              label: '送入配置 Diff (B 变更后)',
+              action: () => sendToDiff(ctxMenu.sessionId, 'after'),
+            },
+            {
+              label: '清空终端屏幕',
+              action: () => termApisRef.current.get(ctxMenu.sessionId)?.clear(),
+            },
+          ].map((item) => (
+            <button
+              key={item.label}
+              type="button"
+              className="btn btn-sm btn-ghost"
+              style={{
+                justifyContent: 'flex-start',
+                width: '100%',
+                fontWeight: 500,
+                fontSize: 12.5,
+                height: 30,
+              }}
+              onClick={() => {
+                setCtxMenu(null);
+                void item.action();
+              }}
+            >
+              {item.label}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {/* Modals */}
+      {pasteModal && (
+        <PasteConfirmModal
+          plan={pasteModal.plan}
+          onClose={() => setPasteModal(null)}
+          onPutInEditor={(text) => {
+            setPasteModal(null);
+            putIntoCommandEditor(text, true);
+          }}
+          onOpenSlowPaste={(text) => {
+            setPasteModal(null);
+            setSlowPasteModalText(text);
+          }}
+          onDirectPaste={(stripTrailing) => {
+            const tab = tabs.find((t) => t.sessionId === pasteModal.sessionId);
+            const eol = lineEndingToEol(tab?.lineEnding ?? 'cr');
+            const payload = formatForDirectPaste(pasteModal.plan, eol, stripTrailing);
+            setPasteModal(null);
+            if (payload) {
+              void nativeBridge.termWrite(pasteModal.sessionId, payload).catch(() => {});
+            }
+          }}
+        />
+      )}
+
+      {slowPasteModalText !== null && activeTab && (
+        <SlowPasteModal
+          initialText={slowPasteModalText}
+          onClose={() => setSlowPasteModalText(null)}
+          onStart={(text, lineDelayMs, charDelayMs) => {
+            setSlowPasteModalText(null);
+            void runSlowPaste(activeTab.sessionId, text, lineDelayMs, charDelayMs);
+          }}
+        />
+      )}
+
+      {logModalMode && activeTab && (
+        <LogModal
+          mode={logModalMode}
+          hostLabel={activeTab.hostLabel}
+          isRecording={Boolean(activeTab.recordingPath)}
+          recordingPath={activeTab.recordingPath}
+          native={native}
+          onClose={() => setLogModalMode(null)}
+          onExportNow={(opts) => void handleExportLogNow(opts)}
+          onStartRecord={(opts) => void handleStartLiveRecord(opts)}
+          onStopRecord={() => void handleStopLiveRecord(activeTab.sessionId)}
+          onOpenLogDir={() => {
+            void nativeBridge
+              .termOpenLogDir()
+              .then((dir) => toast(`已打开日志目录：${dir}`))
+              .catch((e) => toast(e instanceof Error ? e.message : String(e)));
+          }}
+        />
+      )}
+
+      {highlightModalOpen && (
+        <HighlightRulesModal
+          rules={highlightRules}
+          onClose={() => setHighlightModalOpen(false)}
+          onSave={(next) => {
+            setHighlightRules(next);
+            localStorage.setItem(HIGHLIGHT_RULES_KEY, JSON.stringify(next));
+            setHighlightModalOpen(false);
+            toast('已保存并应用关键字高亮规则');
+          }}
+        />
+      )}
+
+      {snapshotModalData && (
+        <SnapshotCaptureModal
+          defaultDevice={snapshotModalData.device}
+          defaultHost={snapshotModalData.host}
+          initialContent={snapshotModalData.content}
+          onClose={() => setSnapshotModalData(null)}
+          onSave={(params) => {
+            const res = saveTerminalSnapshotToAssets(params);
+            setSnapshotModalData(null);
+            toast(`已归档快照至「资产与快照」：${res.assetName}（${res.lines} 行）`);
+          }}
+        />
+      )}
+
+      {addQuickBtnOpen && (
+        <AddQuickButtonModal
+          groups={quickGroups.filter((g) => g !== '全部')}
+          onClose={() => setAddQuickBtnOpen(false)}
+          onAdd={(btn) => {
+            const next = [...quickButtons, btn];
+            setQuickButtons(next);
+            localStorage.setItem(QUICK_BUTTONS_KEY, JSON.stringify(next));
+            setAddQuickBtnOpen(false);
+            toast(`已新增快捷按钮「${btn.label}」`);
+          }}
+        />
+      )}
+
+      {tofuPrompt && (
+        <TofuConfirmModal
+          kind={tofuPrompt.kind}
+          endpoint={tofuPrompt.endpoint}
+          keyType={tofuPrompt.keyType}
+          fingerprint={tofuPrompt.fingerprint}
+          expectedFingerprint={tofuPrompt.expectedFingerprint}
+          onReject={() => {
+            setTofuPrompt(null);
+            toast('已拒绝连接并中止 SSH 认证');
+          }}
+          onTrust={() => {
+            const prompt = tofuPrompt;
+            setTofuPrompt(null);
+            void openSessionWithReq(prompt.pendingReq, {
+              replaceSessionId: prompt.replaceSessionId,
+              trustHostOverride: true,
+            });
+          }}
+        />
+      )}
+
+      {broadcastConfirm && (
+        <BroadcastConfirmModal
+          command={broadcastConfirm.command}
+          targets={broadcastConfirm.targets}
+          onCancel={() => setBroadcastConfirm(null)}
+          onConfirm={() => void executeBroadcast()}
+        />
+      )}
+
+      {importProfileOpen && (
+        <ProfileImportModal
+          onClose={() => setImportProfileOpen(false)}
+          onImport={handleImportProfilesJson}
+        />
       )}
     </div>
   );

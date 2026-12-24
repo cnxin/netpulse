@@ -2458,12 +2458,8 @@ pub async fn cmd_ssh(
         password,
         private_key_pem,
         key_passphrase,
-        serial_port: None,
-        baud_rate: None,
-        shell: None,
-        cols: None,
-        rows: None,
         timeout_ms: Some(timeout_ms),
+        ..Default::default()
     })
     .await
 }
@@ -2473,16 +2469,8 @@ pub async fn cmd_telnet(host: String, port: u16, timeout_ms: u64) -> i32 {
         protocol: "telnet".to_string(),
         host: Some(host),
         port: Some(port),
-        username: None,
-        password: None,
-        private_key_pem: None,
-        key_passphrase: None,
-        serial_port: None,
-        baud_rate: None,
-        shell: None,
-        cols: None,
-        rows: None,
         timeout_ms: Some(timeout_ms),
+        ..Default::default()
     })
     .await
 }
@@ -2513,18 +2501,9 @@ pub async fn cmd_serial(p: Printer, device: Option<String>, baud: u32, list_only
     }
     run_interactive_term(net_term::TermOpenRequest {
         protocol: "serial".to_string(),
-        host: None,
-        port: None,
-        username: None,
-        password: None,
-        private_key_pem: None,
-        key_passphrase: None,
         serial_port: device,
         baud_rate: Some(baud),
-        shell: None,
-        cols: None,
-        rows: None,
-        timeout_ms: None,
+        ..Default::default()
     })
     .await
 }

@@ -4,7 +4,7 @@ import { CLIENT_VERSION, DESKTOP_ONLY_FEATURES, RELEASES_URL, REPO_URL } from '.
 import { Banner, PageHeader, Pill } from '../components/ui';
 
 const PLATFORMS = [
-  { name: 'Windows (x64)', file: `NetPulse-${CLIENT_VERSION}-windows-x64.zip`, note: '绿色免安装包，解压运行 netpulse.exe', icon: Laptop },
+  { name: 'Windows (x64)', file: `NetPulse-${CLIENT_VERSION}-windows-x64.zip`, note: '绿色免安装包，解压运行 NetPulse.exe', icon: Laptop },
   { name: 'macOS (Apple Silicon)', file: `NetPulse-${CLIENT_VERSION}-macos-arm64.zip`, note: '已启用 Hardened Runtime（Ad-hoc 签名未公证），推荐先用 gh attestation verify 校验源码溯源或自行编译', icon: Laptop },
   { name: 'Android', file: `NetPulse-${CLIENT_VERSION}-android.apk`, note: '安装包，直接安装使用（免 root）', icon: Smartphone },
   { name: 'iOS (无签名 IPA)', file: `NetPulse-${CLIENT_VERSION}-ios-unsigned.ipa`, note: '需 Sideloadly / AltStore / SideStore 自签', icon: Smartphone },

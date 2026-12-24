@@ -286,6 +286,8 @@ export interface SerialPortRow {
   description: string;
 }
 
+export type TermCharset = 'auto' | 'utf8' | 'gbk' | 'latin1';
+
 export interface TermOpenRequest {
   protocol: 'ssh' | 'telnet' | 'serial' | 'local';
   host?: string;
@@ -296,7 +298,15 @@ export interface TermOpenRequest {
   keyPassphrase?: string;
   serialPort?: string;
   baudRate?: number;
+  dataBits?: 5 | 6 | 7 | 8;
+  parity?: 'none' | 'odd' | 'even';
+  stopBits?: 1 | 2;
+  flowControl?: 'none' | 'software' | 'hardware';
   shell?: string;
+  charset?: TermCharset;
+  antiIdleSec?: number;
+  knownFingerprint?: string;
+  trustNewHost?: boolean;
   cols?: number;
   rows?: number;
   timeoutMs?: number;
@@ -308,6 +318,7 @@ export interface TermSessionInfo {
   title: string;
   sftpSupported: boolean;
   hostFingerprint: string | null;
+  hostKeyType: string | null;
 }
 
 export type TermStreamEvent =
@@ -321,6 +332,11 @@ export interface SftpFileEntry {
   size: number;
   modifiedMs: number | null;
   permissions: string;
+}
+
+export interface SftpDownloadResult {
+  savedPath: string;
+  bytes: number;
 }
 
 export interface NativePingResult {
@@ -672,6 +688,14 @@ export interface ApplyResult {
   message: string;
 }
 
+export interface DownloadProgressEvent {
+  stage: 'checksum' | 'downloading' | 'verifying';
+  downloadedBytes: number;
+  totalBytes: number;
+  percent: number;
+  speedBytesPerSec: number;
+}
+
 export interface DiscoveredService {
   protocol: 'mDNS' | 'SSDP';
   name: string;
@@ -928,14 +952,21 @@ export const nativeBridge = {
   fileServerClearLogs: () => invoke<FileServerStatus>('native_fileserver_clear_logs'),
   updaterCheck: (proxyMode = 'system', proxyUrl?: string, channel: 'auto' | 'prerelease' | 'stable' = 'auto') =>
     invoke<UpdateCheckInfo>('updater_check', { proxyMode, proxyUrl, channel }),
-  updaterDownloadAndVerify: (params: {
-    version: string;
-    asset: UpdateAsset;
-    checksumsUrl?: string | null;
-    proxyMode?: string;
-    proxyUrl?: string;
-    mirrorPrefix?: string;
-  }) => invoke<VerifiedDownload>('updater_download_and_verify', params),
+  updaterDownloadAndVerify: (
+    params: {
+      version: string;
+      asset: UpdateAsset;
+      checksumsUrl?: string | null;
+      proxyMode?: string;
+      proxyUrl?: string;
+      mirrorPrefix?: string;
+    },
+    onProgress?: (ev: DownloadProgressEvent) => void,
+  ) => {
+    const channel = new Channel<DownloadProgressEvent>();
+    if (onProgress) channel.onmessage = onProgress;
+    return invoke<VerifiedDownload>('updater_download_and_verify', { ...params, onEvent: channel });
+  },
   updaterApplyAndRestart: (filePath: string, expectedSha256: string) =>
     invoke<ApplyResult>('updater_apply_and_restart', { filePath, expectedSha256 }),
   updaterOpenCacheDir: () => invoke<string>('updater_open_cache_dir'),
@@ -977,14 +1008,46 @@ export const nativeBridge = {
   termResize: (sessionId: string, cols: number, rows: number) =>
     invoke<void>('native_term_resize', { sessionId, cols, rows }),
   termClose: (sessionId: string) => invoke<void>('native_term_close', { sessionId }),
+  termSetCharset: (sessionId: string, charset: TermCharset) =>
+    invoke<void>('native_term_set_charset', { sessionId, charset }),
+  termSetHexMode: (sessionId: string, enabled: boolean) =>
+    invoke<void>('native_term_set_hex_mode', { sessionId, enabled }),
+  termSendBreak: (sessionId: string) => invoke<void>('native_term_send_break', { sessionId }),
+  termKeepalive: (sessionId: string) => invoke<void>('native_term_keepalive', { sessionId }),
+  termLogStart: (
+    sessionId: string,
+    template: string,
+    host: string,
+    stripAnsi: boolean,
+    timestampLines: boolean,
+  ) =>
+    invoke<string>('native_term_log_start', {
+      sessionId,
+      template,
+      host,
+      stripAnsi,
+      timestampLines,
+    }),
+  termLogStop: (sessionId: string) => invoke<string | null>('native_term_log_stop', { sessionId }),
+  termSaveLogFile: (suggestedName: string, content: string) =>
+    invoke<string>('native_term_save_log_file', { suggestedName, content }),
+  termOpenLogDir: () => invoke<string>('native_term_open_log_dir'),
   termSftpList: (sessionId: string, path?: string) =>
     invoke<SftpFileEntry[]>('native_term_sftp_list', { sessionId, path }),
   termSftpReadText: (sessionId: string, path: string) =>
     invoke<string>('native_term_sftp_read_text', { sessionId, path }),
-  termSftpWriteText: (sessionId: string, path: string, content: string) =>
-    invoke<number>('native_term_sftp_write_text', { sessionId, path, content }),
+  termSftpWriteText: (sessionId: string, path: string, content: string, backupBak = false) =>
+    invoke<number>('native_term_sftp_write_text', { sessionId, path, content, backupBak }),
   termSftpMkdir: (sessionId: string, path: string) =>
     invoke<void>('native_term_sftp_mkdir', { sessionId, path }),
   termSftpRemove: (sessionId: string, path: string, isDir: boolean) =>
     invoke<void>('native_term_sftp_remove', { sessionId, path, isDir }),
+  termSftpRename: (sessionId: string, oldPath: string, newPath: string) =>
+    invoke<void>('native_term_sftp_rename', { sessionId, oldPath, newPath }),
+  termSftpChmod: (sessionId: string, path: string, modeOctal: string) =>
+    invoke<void>('native_term_sftp_chmod', { sessionId, path, modeOctal }),
+  termSftpUploadBase64: (sessionId: string, remotePath: string, contentBase64: string) =>
+    invoke<number>('native_term_sftp_upload_base64', { sessionId, remotePath, contentBase64 }),
+  termSftpDownloadToLocal: (sessionId: string, remotePath: string) =>
+    invoke<SftpDownloadResult>('native_term_sftp_download_to_local', { sessionId, remotePath }),
 };

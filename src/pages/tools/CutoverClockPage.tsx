@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
+  Bell,
   Clock,
   Copy,
   Flag,
@@ -10,7 +11,6 @@ import {
   Plus,
   RefreshCw,
   RotateCcw,
-  SlidersHorizontal,
   Square,
   Sun,
   Timer,
@@ -30,7 +30,6 @@ import {
 import { useApp } from '../../context/AppContext';
 import { PageHeader, Pill } from '../../components/ui';
 import { copyText } from '../../utils/format';
-import { isTauriNative } from '../../services/nativeBridge';
 
 const DURATION_PRESETS = [
   { label: '30 秒', sec: 30 },
@@ -43,11 +42,13 @@ const DURATION_PRESETS = [
 ];
 
 const QUICK_LAP_TAGS = ['割接开始', '主备切换', '路由收敛', '业务验证通过', '观察无异常', '触发回退'];
+const CUTOVER_TIME_SHORTCUTS = ['23:00:00', '00:00:00', '02:00:00'];
+
+type SourceTab = 'system' | 'ntp' | 'custom';
 
 export const CutoverClockPage: React.FC = () => {
   const { toast } = useApp();
   const clock = useClock();
-  const native = isTauriNative();
 
   const primaryParts = useMemo(
     () => formatClockInZone(clock.nowUtcMs, clock.primaryTz, clock.use12h),
@@ -58,12 +59,19 @@ export const CutoverClockPage: React.FC = () => {
     [clock.nowUtcMs],
   );
 
-  // Time source controls
+  // Unified time source tab (declutters the previous 2 heavy subcards + 11 buttons)
+  const [sourceTab, setSourceTab] = useState<SourceTab>(clock.sourceKind);
   const [customInput, setCustomInput] = useState(() => `${primaryParts.date} ${primaryParts.time.slice(0, 8)}`);
+
+  // Primary timezone selector (only reveals manual input when user chooses custom)
+  const isPresetPrimaryTz =
+    clock.primaryTz === clock.systemTz || WORLD_TZ_PRESETS.some((p) => p.tz === clock.primaryTz);
+  const [showCustomPrimaryTz, setShowCustomPrimaryTz] = useState(!isPresetPrimaryTz);
   const [customPrimaryTzInput, setCustomPrimaryTzInput] = useState(clock.primaryTz);
 
   // World clocks add & time converter preview
   const [addTz, setAddTz] = useState('America/New_York');
+  const [showCustomAddTz, setShowCustomAddTz] = useState(false);
   const [addLabel, setAddLabel] = useState('');
   const [addErr, setAddErr] = useState('');
   const [previewSpec, setPreviewSpec] = useState('');
@@ -167,15 +175,14 @@ export const CutoverClockPage: React.FC = () => {
       case 'elapsed':
         return { label: '割接进行中 (T+)', tone: 'ok' as const };
       case 'rollback_warn':
-        return { label: '已达回退红线！', tone: 'warn' as const };
+        return { label: '已达回退红线', tone: 'warn' as const };
       case 'overtime':
-        return { label: '已超出变更窗口！', tone: 'err' as const };
+        return { label: '已超变更窗口', tone: 'err' as const };
       default:
         return { label: '未启动', tone: 'neutral' as const };
     }
   }, [clock.countdownPhase]);
 
-  // Progress ratio during maintenance window (target -> windowEnd)
   const windowProgress = useMemo(() => {
     const { active, targetUtcMs, windowEndUtcMs, rollbackUtcMs } = clock.countdown;
     if (!active || !targetUtcMs || !windowEndUtcMs || windowEndUtcMs <= targetUtcMs) return null;
@@ -202,14 +209,30 @@ export const CutoverClockPage: React.FC = () => {
     clock.sourceKind === 'ntp'
       ? `NTP 已校准 (${clock.ntpInfo?.server ?? clock.ntpServer})`
       : clock.sourceKind === 'custom'
-        ? '自定义基准时间'
-        : '系统本地时钟';
+        ? '自定义基准'
+        : '系统时钟';
+
+  const ntpPresetValue = NTP_PRESET_SERVERS.some((s) => s.host === clock.ntpServer)
+    ? clock.ntpServer
+    : '__custom';
+
+  const quickTagStyle: React.CSSProperties = {
+    border: '1px solid transparent',
+    background: 'var(--surface-2)',
+    color: 'var(--ink-2)',
+    borderRadius: 8,
+    padding: '4px 9px',
+    fontSize: 12,
+    fontWeight: 500,
+    cursor: 'pointer',
+    lineHeight: 1.3,
+  };
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+    <div className="stack">
       <PageHeader
         title="割接时钟与世界时间"
-        subtitle="秒级主时钟、全球 IANA 时区（自动适配本地时区与夏令时）、只读 SNTP 校时、自定义基准、割接倒计时与打点秒表"
+        subtitle="秒级主时钟、全球 IANA 时区、只读 SNTP 校时、自定义基准、割接倒计时与里程碑秒表"
         badge={
           <Pill tone={clock.sourceKind === 'ntp' ? 'ok' : clock.sourceKind === 'custom' ? 'warn' : 'accent'}>
             {sourceLabel}
@@ -217,68 +240,93 @@ export const CutoverClockPage: React.FC = () => {
         }
         back
         actions={
-          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+          <div className="row-wrap" style={{ gap: 8, alignItems: 'center' }}>
+            <div className="seg" role="group" aria-label="时间制式">
+              <button
+                type="button"
+                className={`seg-btn${!clock.use12h ? ' active' : ''}`}
+                onClick={() => clock.setUse12h(false)}
+              >
+                24H
+              </button>
+              <button
+                type="button"
+                className={`seg-btn${clock.use12h ? ' active' : ''}`}
+                onClick={() => clock.setUse12h(true)}
+              >
+                12H
+              </button>
+            </div>
+            <div className="seg" role="group" aria-label="显示精度">
+              <button
+                type="button"
+                className={`seg-btn${!clock.showMs ? ' active' : ''}`}
+                onClick={() => clock.setShowMs(false)}
+              >
+                秒
+              </button>
+              <button
+                type="button"
+                className={`seg-btn${clock.showMs ? ' active' : ''}`}
+                onClick={() => clock.setShowMs(true)}
+              >
+                毫秒
+              </button>
+            </div>
             <button
               type="button"
-              className={`btn btn-sm${clock.use12h ? ' btn-primary' : ' btn-ghost'}`}
-              onClick={() => clock.setUse12h(!clock.use12h)}
-            >
-              {clock.use12h ? '12H' : '24H'}
-            </button>
-            <button
-              type="button"
-              className={`btn btn-sm${clock.showMs ? ' btn-primary' : ' btn-ghost'}`}
-              onClick={() => clock.setShowMs(!clock.showMs)}
-            >
-              毫秒
-            </button>
-            <button
-              type="button"
-              className="btn btn-sm btn-ghost"
+              className={`btn btn-sm btn-sq${clock.soundEnabled ? '' : ' btn-ghost'}`}
               onClick={() => clock.setSoundEnabled(!clock.soundEnabled)}
-              title={clock.soundEnabled ? '点击静音（T-10s 与准点响铃已开启）' : '点击开启割接准点提示音'}
+              title={clock.soundEnabled ? '点击静音（T-10s 与准点响铃已开启）' : '点击开启准点提示音'}
             >
               {clock.soundEnabled ? <Volume2 size={14} /> : <VolumeX size={14} />}
-              {clock.soundEnabled ? '提示音开' : '已静音'}
+              {clock.soundEnabled ? '提示音' : '静音'}
             </button>
-            <button type="button" className="btn btn-sm btn-ghost" onClick={clock.testChime}>
-              试听
-            </button>
+            {clock.soundEnabled && (
+              <button
+                type="button"
+                className="icon-btn"
+                style={{ width: 32, height: 32 }}
+                onClick={clock.testChime}
+                title="试听割接准点提示音"
+                aria-label="试听提示音"
+              >
+                <Bell size={15} />
+              </button>
+            )}
           </div>
         }
       />
 
-      {/* Primary Precision Clock & Time Source */}
-      <div className="card">
+      {/* Primary Precision Clock + Unified Time Source Bar */}
+      <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
         <div
           style={{
             display: 'flex',
             flexWrap: 'wrap',
-            alignItems: 'center',
+            alignItems: 'flex-start',
             justifyContent: 'space-between',
             gap: 16,
-            paddingBottom: 14,
-            borderBottom: '1px solid var(--border)',
           }}
         >
           <div style={{ minWidth: 0 }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 4 }}>
-              <Clock size={16} style={{ color: 'var(--accent)' }} />
-              <span style={{ fontWeight: 700, fontSize: 13 }}>{clock.primaryTz}</span>
-              <Pill tone="neutral">{primaryParts.offsetLabel}</Pill>
-              {clock.primaryTz === clock.systemTz && <Pill tone="ok">本机时区</Pill>}
+              <Clock size={15} style={{ color: 'var(--accent)' }} />
+              <span style={{ fontWeight: 700, fontSize: 13.5 }}>{clock.primaryTz}</span>
+              <Pill tone="neutral" sq>{primaryParts.offsetLabel}</Pill>
+              {clock.primaryTz === clock.systemTz && <Pill tone="ok" sq>本机时区</Pill>}
               {clock.sourceKind === 'ntp' && clock.ntpInfo && (
-                <Pill tone="ok">
-                  本机偏差 {clock.ntpInfo.offsetMs >= 0 ? '+' : ''}
+                <Pill tone="ok" sq mono>
+                  偏差 {clock.ntpInfo.offsetMs >= 0 ? '+' : ''}
                   {clock.ntpInfo.offsetMs.toFixed(1)}ms · RTT {clock.ntpInfo.rttMs.toFixed(1)}ms
                 </Pill>
               )}
-              {clock.sourceKind === 'custom' && <Pill tone="warn">自定义走字中（未改系统时间）</Pill>}
+              {clock.sourceKind === 'custom' && <Pill tone="warn" sq>自定义走字中</Pill>}
             </div>
             <div
               className="mono"
               style={{
-                fontSize: 'clamp(34px, 6vw, 56px)',
+                fontSize: 'clamp(36px, 6vw, 56px)',
                 fontWeight: 800,
                 letterSpacing: '0.03em',
                 lineHeight: 1.08,
@@ -292,21 +340,26 @@ export const CutoverClockPage: React.FC = () => {
                 {primaryParts.date} {primaryParts.weekday}
               </span>
               <span className="mono">
-                UTC: <strong>{utcParts.time}</strong> ({utcParts.date})
+                UTC <strong style={{ color: 'var(--ink-2)' }}>{utcParts.time}</strong> ({utcParts.date})
               </span>
             </div>
           </div>
 
-          {/* Primary Timezone Selector (international ready) */}
+          {/* Clean Single-Row Primary Timezone Selector */}
           <div style={{ display: 'flex', flexDirection: 'column', gap: 6, minWidth: 230, flex: '0 1 280px' }}>
-            <label style={{ fontSize: 12, color: 'var(--muted)' }}>主时钟时区（自动识别设备时区，支持国际 IANA / UTC±偏移）</label>
-            <div style={{ display: 'flex', gap: 6 }}>
+            <label className="label" style={{ marginBottom: 0 }}>主时钟时区</label>
+            <div className="row" style={{ gap: 6 }}>
               <select
-                className="input input-sm"
+                className="select select-sm"
                 style={{ flex: 1, minWidth: 0 }}
-                value={WORLD_TZ_PRESETS.some((p) => p.tz === clock.primaryTz) ? clock.primaryTz : '__custom'}
+                value={showCustomPrimaryTz ? '__custom' : clock.primaryTz}
                 onChange={(e) => {
-                  if (e.target.value !== '__custom') handleApplyPrimaryTz(e.target.value);
+                  if (e.target.value === '__custom') {
+                    setShowCustomPrimaryTz(true);
+                  } else {
+                    setShowCustomPrimaryTz(false);
+                    handleApplyPrimaryTz(e.target.value);
+                  }
                 }}
               >
                 <option value={clock.systemTz}>自动本机 ({clock.systemTz})</option>
@@ -315,142 +368,227 @@ export const CutoverClockPage: React.FC = () => {
                     {p.label} ({p.tz})
                   </option>
                 ))}
-                {!WORLD_TZ_PRESETS.some((p) => p.tz === clock.primaryTz) && clock.primaryTz !== clock.systemTz && (
-                  <option value="__custom">{clock.primaryTz}</option>
-                )}
+                <option value="__custom">自定义 IANA / UTC±偏移…</option>
               </select>
-              <button
-                type="button"
-                className="btn btn-sm btn-ghost"
-                onClick={() => handleApplyPrimaryTz(clock.systemTz)}
-                title="恢复设备自动时区"
-              >
-                本机
-              </button>
-            </div>
-            <div style={{ display: 'flex', gap: 6 }}>
-              <input
-                className="input input-sm mono"
-                style={{ flex: 1, minWidth: 0 }}
-                value={customPrimaryTzInput}
-                onChange={(e) => setCustomPrimaryTzInput(e.target.value)}
-                placeholder="如 Europe/London 或 UTC+05:30"
-              />
-              <button
-                type="button"
-                className="btn btn-sm btn-ghost"
-                onClick={() => handleApplyPrimaryTz(customPrimaryTzInput)}
-              >
-                应用
-              </button>
-            </div>
-          </div>
-        </div>
-
-        {/* Time Source Controls: System / NTP / Custom */}
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: 12, marginTop: 14 }}>
-          <div style={{ background: 'var(--surface-2)', borderRadius: 12, padding: 12, border: '1px solid var(--border)' }}>
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, marginBottom: 8 }}>
-              <span style={{ fontWeight: 700, fontSize: 13 }}>1. 系统时间 / 只读 NTP 校时</span>
-              {clock.sourceKind !== 'system' && (
-                <button type="button" className="btn btn-sm btn-ghost" onClick={clock.resetToSystem}>
-                  <RotateCcw size={13} /> 恢复系统时间
+              {clock.primaryTz !== clock.systemTz && (
+                <button
+                  type="button"
+                  className="btn btn-sm btn-sq"
+                  onClick={() => {
+                    setShowCustomPrimaryTz(false);
+                    handleApplyPrimaryTz(clock.systemTz);
+                  }}
+                >
+                  本机
                 </button>
               )}
             </div>
-            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 8 }}>
-              <input
-                className="input input-sm mono"
-                style={{ flex: 1, minWidth: 140 }}
-                value={clock.ntpServer}
-                onChange={(e) => clock.setNtpServer(e.target.value)}
-                placeholder="ntp.aliyun.com 或内网 NTP IP"
-              />
-              <button
-                type="button"
-                className="btn btn-sm btn-primary"
-                disabled={clock.ntpBusy}
-                onClick={() => void clock.syncNtp()}
-              >
-                <RefreshCw size={13} className={clock.ntpBusy ? 'spin' : ''} />
-                {clock.ntpBusy ? '校时中...' : 'SNTP 校时'}
-              </button>
-            </div>
-            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-              {NTP_PRESET_SERVERS.map((s) => (
+            {showCustomPrimaryTz && (
+              <div className="row" style={{ gap: 6 }}>
+                <input
+                  className="input input-sm mono"
+                  style={{ flex: 1, minWidth: 0 }}
+                  value={customPrimaryTzInput}
+                  onChange={(e) => setCustomPrimaryTzInput(e.target.value)}
+                  onKeyDown={(e) => e.key === 'Enter' && handleApplyPrimaryTz(customPrimaryTzInput)}
+                  placeholder="Europe/London 或 UTC+05:30"
+                />
                 <button
-                  key={s.host}
                   type="button"
-                  className="chip"
-                  onClick={() => {
-                    clock.setNtpServer(s.host);
-                    if (native) void clock.syncNtp(s.host);
-                  }}
+                  className="btn btn-sm btn-sq"
+                  onClick={() => handleApplyPrimaryTz(customPrimaryTzInput)}
                 >
-                  {s.label}
+                  应用
                 </button>
-              ))}
-            </div>
-            {clock.ntpError && (
-              <div style={{ marginTop: 8, fontSize: 12, color: 'var(--err)' }}>{clock.ntpError}</div>
-            )}
-            {clock.ntpInfo && (
-              <div className="mono" style={{ marginTop: 8, fontSize: 11.5, color: 'var(--muted)' }}>
-                解析 {clock.ntpInfo.resolvedIp}:{clock.ntpInfo.port} · Stratum {clock.ntpInfo.stratum} · Ref {clock.ntpInfo.referenceId || '-'}
               </div>
             )}
           </div>
+        </div>
 
-          <div style={{ background: 'var(--surface-2)', borderRadius: 12, padding: 12, border: '1px solid var(--border)' }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 700, fontSize: 13, marginBottom: 8 }}>
-              <SlidersHorizontal size={14} /> 2. 自定义基准时间（不修改系统时钟）
-            </div>
-            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 8 }}>
-              <input
-                className="input input-sm mono"
-                style={{ flex: 1, minWidth: 165 }}
-                value={customInput}
-                onChange={(e) => setCustomInput(e.target.value)}
-                placeholder="2026-12-23 23:55:00"
-              />
-              <button type="button" className="btn btn-sm btn-primary" onClick={handleApplyCustomTime}>
-                设为基准
+        {/* Unified Time Source Calibration Strip */}
+        <div
+          style={{
+            background: 'var(--surface-2)',
+            border: '1px solid var(--border)',
+            borderRadius: 12,
+            padding: '10px 12px',
+            display: 'flex',
+            flexDirection: 'column',
+            gap: 10,
+          }}
+        >
+          <div className="row-wrap" style={{ justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+            <div className="seg" role="tablist" aria-label="时钟基准来源">
+              <button
+                type="button"
+                className={`seg-btn${sourceTab === 'system' ? ' active' : ''}`}
+                onClick={() => {
+                  setSourceTab('system');
+                  if (clock.sourceKind !== 'system') clock.resetToSystem();
+                }}
+              >
+                系统时钟
+              </button>
+              <button
+                type="button"
+                className={`seg-btn${sourceTab === 'ntp' ? ' active' : ''}`}
+                onClick={() => setSourceTab('ntp')}
+              >
+                SNTP 只读校时
+              </button>
+              <button
+                type="button"
+                className={`seg-btn${sourceTab === 'custom' ? ' active' : ''}`}
+                onClick={() => setSourceTab('custom')}
+              >
+                自定义基准
               </button>
             </div>
-            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
-              <span style={{ fontSize: 12, color: 'var(--muted)' }}>微调：</span>
-              {[-60, -10, -1, 1, 10, 60].map((d) => (
-                <button
-                  key={d}
-                  type="button"
-                  className="chip mono"
-                  onClick={() => clock.adjustCustomSeconds(d)}
-                >
-                  {d > 0 ? `+${d}s` : `${d}s`}
-                </button>
-              ))}
-            </div>
+
+            {clock.sourceKind !== 'system' && (
+              <button
+                type="button"
+                className="btn btn-sm btn-sq"
+                onClick={() => {
+                  clock.resetToSystem();
+                  setSourceTab('system');
+                }}
+              >
+                <RotateCcw size={13} /> 恢复系统时间
+              </button>
+            )}
           </div>
+
+          {sourceTab === 'system' && (
+            <div className="row-wrap" style={{ justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+              <span style={{ fontSize: 12.5, color: 'var(--muted)' }}>
+                当前跟随设备系统时间运行；如需精准对时可切换至 SNTP 只读校时（不修改操作系统时钟）。
+              </span>
+              <button
+                type="button"
+                className="btn btn-sm btn-sq"
+                disabled={clock.ntpBusy}
+                onClick={() => {
+                  setSourceTab('ntp');
+                  void clock.syncNtp();
+                }}
+              >
+                <RefreshCw size={13} className={clock.ntpBusy ? 'spin' : ''} />
+                一键 SNTP 校时
+              </button>
+            </div>
+          )}
+
+          {sourceTab === 'ntp' && (
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+              <div className="row-wrap" style={{ gap: 8, alignItems: 'center' }}>
+                <select
+                  className="select select-sm"
+                  style={{ width: 165 }}
+                  value={ntpPresetValue}
+                  onChange={(e) => {
+                    if (e.target.value !== '__custom') {
+                      clock.setNtpServer(e.target.value);
+                    }
+                  }}
+                >
+                  {NTP_PRESET_SERVERS.map((s) => (
+                    <option key={s.host} value={s.host}>
+                      {s.label}
+                    </option>
+                  ))}
+                  <option value="__custom">自定义 NTP 服务器</option>
+                </select>
+                <input
+                  className="input input-sm mono"
+                  style={{ flex: 1, minWidth: 160 }}
+                  value={clock.ntpServer}
+                  onChange={(e) => clock.setNtpServer(e.target.value)}
+                  onKeyDown={(e) => e.key === 'Enter' && void clock.syncNtp()}
+                  placeholder="ntp.aliyun.com 或内网 NTP IP"
+                />
+                <button
+                  type="button"
+                  className="btn btn-sm btn-cta btn-sq"
+                  disabled={clock.ntpBusy}
+                  onClick={() => void clock.syncNtp()}
+                >
+                  <RefreshCw size={13} className={clock.ntpBusy ? 'spin' : ''} />
+                  {clock.ntpBusy ? '校时中…' : '立即校时'}
+                </button>
+              </div>
+              {clock.ntpError && <div style={{ fontSize: 12, color: 'var(--err)' }}>{clock.ntpError}</div>}
+              {clock.ntpInfo && (
+                <div className="mono" style={{ fontSize: 11.5, color: 'var(--muted)' }}>
+                  解析 {clock.ntpInfo.resolvedIp}:{clock.ntpInfo.port} · Stratum {clock.ntpInfo.stratum} · Ref {clock.ntpInfo.referenceId || '-'}
+                </div>
+              )}
+            </div>
+          )}
+
+          {sourceTab === 'custom' && (
+            <div className="row-wrap" style={{ gap: 8, alignItems: 'center' }}>
+              <input
+                className="input input-sm mono"
+                style={{ width: 195 }}
+                value={customInput}
+                onChange={(e) => setCustomInput(e.target.value)}
+                onKeyDown={(e) => e.key === 'Enter' && handleApplyCustomTime()}
+                placeholder="2026-12-24 23:55:00"
+              />
+              <button type="button" className="btn btn-sm btn-cta btn-sq" onClick={handleApplyCustomTime}>
+                设为基准
+              </button>
+              <div className="seg" role="group" aria-label="微调偏移" style={{ marginLeft: 'auto' }}>
+                {[-60, -10, -1, 1, 10, 60].map((d) => (
+                  <button
+                    key={d}
+                    type="button"
+                    className="seg-btn mono"
+                    style={{ padding: '4px 8px', fontSize: 11.5 }}
+                    onClick={() => clock.adjustCustomSeconds(d)}
+                  >
+                    {d > 0 ? `+${d}s` : `${d}s`}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
         </div>
       </div>
 
       {/* Cutover Countdown + Stopwatch Grid */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: 16 }}>
+      <div className="grid-2" style={{ alignItems: 'stretch' }}>
         {/* Cutover Countdown & Maintenance Window */}
         <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <div className="row-wrap" style={{ justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+            <div className="row" style={{ gap: 7 }}>
               <Timer size={16} style={{ color: 'var(--accent)' }} />
-              <span style={{ fontWeight: 700, fontSize: 15 }}>割接倒计时与变更窗口</span>
+              <span style={{ fontWeight: 700, fontSize: 15 }}>割接倒计时</span>
+              <Pill tone={phaseMeta.tone} sq>{phaseMeta.label}</Pill>
             </div>
-            <Pill tone={phaseMeta.tone}>{phaseMeta.label}</Pill>
+            <div className="seg" role="tablist" aria-label="倒计时模式">
+              <button
+                type="button"
+                className={`seg-btn${cdTab === 'target' ? ' active' : ''}`}
+                onClick={() => setCdTab('target')}
+              >
+                定点割接
+              </button>
+              <button
+                type="button"
+                className={`seg-btn${cdTab === 'duration' ? ' active' : ''}`}
+                onClick={() => setCdTab('duration')}
+              >
+                时长倒计时
+              </button>
+            </div>
           </div>
 
-          {/* Big Countdown Banner */}
           <div
             style={{
               background: 'var(--surface-2)',
-              borderRadius: 14,
+              borderRadius: 12,
               padding: '16px 14px',
               border: `1px solid ${
                 clock.countdownPhase === 'imminent' || clock.countdownPhase === 'overtime'
@@ -464,13 +602,13 @@ export const CutoverClockPage: React.FC = () => {
               textAlign: 'center',
             }}
           >
-            <div style={{ fontSize: 12.5, color: 'var(--muted)', marginBottom: 4 }}>
-              {clock.countdown.active ? clock.countdown.label : '设定目标割接时刻或倒计时时长（切页不中断）'}
+            <div style={{ fontSize: 12, color: 'var(--muted)', marginBottom: 4 }}>
+              {clock.countdown.active ? clock.countdown.label : '切页后台持续计时，到达 0 自动切换 T+ 正计时'}
             </div>
             <div
               className="mono"
               style={{
-                fontSize: 'clamp(28px, 4.5vw, 42px)',
+                fontSize: 'clamp(28px, 4.2vw, 40px)',
                 fontWeight: 800,
                 fontVariantNumeric: 'tabular-nums',
                 color:
@@ -480,21 +618,21 @@ export const CutoverClockPage: React.FC = () => {
                       ? 'var(--warn)'
                       : clock.countdownPhase === 'elapsed'
                         ? 'var(--ok)'
-                        : 'var(--text)',
+                        : 'var(--ink)',
               }}
             >
               {clock.countdownDisplay}
             </div>
             {clock.countdown.active && clock.countdown.targetUtcMs && (
-              <div className="mono" style={{ fontSize: 12, color: 'var(--muted)', marginTop: 4 }}>
+              <div className="mono" style={{ fontSize: 11.5, color: 'var(--muted)', marginTop: 4 }}>
                 目标：{formatClockInZone(clock.countdown.targetUtcMs, clock.countdown.targetTz).date}{' '}
                 {formatClockInZone(clock.countdown.targetUtcMs, clock.countdown.targetTz).time} ({clock.countdown.targetTz})
               </div>
             )}
 
             {windowProgress && (
-              <div style={{ marginTop: 12 }}>
-                <div style={{ position: 'relative', height: 8, background: 'var(--border)', borderRadius: 99, overflow: 'hidden' }}>
+              <div style={{ marginTop: 10 }}>
+                <div style={{ position: 'relative', height: 7, background: 'var(--border)', borderRadius: 99, overflow: 'hidden' }}>
                   <div
                     style={{
                       width: `${windowProgress.pct}%`,
@@ -523,64 +661,42 @@ export const CutoverClockPage: React.FC = () => {
                   )}
                 </div>
                 <div className="mono" style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, color: 'var(--muted)', marginTop: 4 }}>
-                  <span>窗口进度 {windowProgress.pct.toFixed(0)}%</span>
+                  <span>窗口 {windowProgress.pct.toFixed(0)}%</span>
                   {clock.countdown.rollbackUtcMs && (
-                    <span>
-                      回退线 {formatClockInZone(clock.countdown.rollbackUtcMs, clock.countdown.targetTz).time}
-                    </span>
+                    <span>回退线 {formatClockInZone(clock.countdown.rollbackUtcMs, clock.countdown.targetTz).time}</span>
                   )}
                   {clock.countdown.windowEndUtcMs && (
-                    <span>
-                      结束 {formatClockInZone(clock.countdown.windowEndUtcMs, clock.countdown.targetTz).time}
-                    </span>
+                    <span>结束 {formatClockInZone(clock.countdown.windowEndUtcMs, clock.countdown.targetTz).time}</span>
                   )}
                 </div>
               </div>
             )}
 
             {clock.countdown.active && (
-              <div style={{ display: 'flex', justifyContent: 'center', gap: 8, marginTop: 12 }}>
+              <div className="row" style={{ justifyContent: 'center', gap: 8, marginTop: 12 }}>
                 {clock.countdown.mode === 'duration' && (
-                  <button type="button" className="btn btn-sm btn-ghost" onClick={clock.togglePauseDuration}>
+                  <button type="button" className="btn btn-sm btn-sq" onClick={clock.togglePauseDuration}>
                     {clock.countdown.pausedRemainingMs !== null ? <Play size={13} /> : <Pause size={13} />}
                     {clock.countdown.pausedRemainingMs !== null ? '继续' : '暂停'}
                   </button>
                 )}
-                <button type="button" className="btn btn-sm btn-ghost" onClick={clock.stopCountdown}>
-                  <Square size={13} /> 结束倒计时
+                <button type="button" className="btn btn-sm btn-sq" onClick={clock.stopCountdown}>
+                  <Square size={12} /> 结束倒计时
                 </button>
               </div>
             )}
           </div>
 
-          {/* Mode Tabs */}
-          <div style={{ display: 'flex', gap: 6 }}>
-            <button
-              type="button"
-              className={`btn btn-sm${cdTab === 'target' ? ' btn-primary' : ' btn-ghost'}`}
-              onClick={() => setCdTab('target')}
-            >
-              定点割接 (准点 T-)
-            </button>
-            <button
-              type="button"
-              className={`btn btn-sm${cdTab === 'duration' ? ' btn-primary' : ' btn-ghost'}`}
-              onClick={() => setCdTab('duration')}
-            >
-              时长倒计时 (观察期)
-            </button>
-          </div>
-
           {cdTab === 'target' ? (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+              <div className="grid-2" style={{ gap: 8 }}>
                 <div>
-                  <label className="field-label">割接任务名</label>
-                  <input className="input input-sm" value={cdLabel} onChange={(e) => setCdLabel(e.target.value)} />
+                  <label className="label">割接任务名</label>
+                  <input className="input input-sm" style={{ width: '100%' }} value={cdLabel} onChange={(e) => setCdLabel(e.target.value)} />
                 </div>
                 <div>
-                  <label className="field-label">目标时区</label>
-                  <select className="input input-sm" value={cdTargetTz} onChange={(e) => setCdTargetTz(e.target.value)}>
+                  <label className="label">目标时区</label>
+                  <select className="select select-sm" style={{ width: '100%' }} value={cdTargetTz} onChange={(e) => setCdTargetTz(e.target.value)}>
                     <option value={clock.primaryTz}>主时钟 ({clock.primaryTz})</option>
                     <option value="UTC">UTC 协调世界时</option>
                     {clock.worldClocks
@@ -593,29 +709,32 @@ export const CutoverClockPage: React.FC = () => {
                   </select>
                 </div>
               </div>
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 8 }}>
+              <div className="grid-3" style={{ gap: 8 }}>
                 <div>
-                  <label className="field-label">开始时刻 (自动跨午夜)</label>
+                  <label className="label">开始时刻</label>
                   <input
                     className="input input-sm mono"
+                    style={{ width: '100%' }}
                     value={cdTargetTime}
                     onChange={(e) => setCdTargetTime(e.target.value)}
                     placeholder="00:00:00"
                   />
                 </div>
                 <div>
-                  <label className="field-label">回退红线 (可选)</label>
+                  <label className="label">回退红线（可选）</label>
                   <input
                     className="input input-sm mono"
+                    style={{ width: '100%' }}
                     value={cdRollbackTime}
                     onChange={(e) => setCdRollbackTime(e.target.value)}
                     placeholder="03:00:00"
                   />
                 </div>
                 <div>
-                  <label className="field-label">窗口结束 (可选)</label>
+                  <label className="label">窗口结束（可选）</label>
                   <input
                     className="input input-sm mono"
+                    style={{ width: '100%' }}
                     value={cdWindowEndTime}
                     onChange={(e) => setCdWindowEndTime(e.target.value)}
                     placeholder="04:00:00"
@@ -623,27 +742,28 @@ export const CutoverClockPage: React.FC = () => {
                 </div>
               </div>
               {cdErr && <div style={{ fontSize: 12, color: 'var(--err)' }}>{cdErr}</div>}
-              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-                  {['23:00:00', '00:00:00', '02:00:00'].map((t) => (
-                    <button key={t} type="button" className="chip mono" onClick={() => setCdTargetTime(t)}>
-                      {t}
+              <div className="row-wrap" style={{ justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                <div className="row" style={{ gap: 6 }}>
+                  <span style={{ fontSize: 12, color: 'var(--muted)' }}>常用：</span>
+                  {CUTOVER_TIME_SHORTCUTS.map((t) => (
+                    <button key={t} type="button" className="mono" style={quickTagStyle} onClick={() => setCdTargetTime(t)}>
+                      {t.slice(0, 5)}
                     </button>
                   ))}
                 </div>
-                <button type="button" className="btn btn-primary btn-sm" onClick={handleStartTargetCutover}>
-                  <Play size={13} /> 启动定点割接倒计时
+                <button type="button" className="btn btn-cta btn-sm btn-sq" onClick={handleStartTargetCutover}>
+                  <Play size={13} /> 启动倒计时
                 </button>
               </div>
             </div>
           ) : (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-              <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+              <div className="row-wrap" style={{ gap: 6 }}>
                 {DURATION_PRESETS.map((p) => (
                   <button
                     key={p.sec}
                     type="button"
-                    className="chip"
+                    style={quickTagStyle}
                     onClick={() => {
                       clock.startDurationCountdown(p.sec, `${p.label}倒计时`);
                       toast(`已开始 ${p.label} 倒计时`);
@@ -653,20 +773,21 @@ export const CutoverClockPage: React.FC = () => {
                   </button>
                 ))}
               </div>
-              <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+              <div className="row" style={{ gap: 8 }}>
                 <input
                   className="input input-sm mono"
                   type="number"
                   min={1}
                   max={1440}
-                  style={{ width: 100 }}
+                  style={{ width: 96 }}
                   value={cdCustomMins}
                   onChange={(e) => setCdCustomMins(e.target.value)}
                 />
-                <span style={{ fontSize: 13, color: 'var(--muted)' }}>分钟</span>
+                <span style={{ fontSize: 12.5, color: 'var(--muted)' }}>分钟观察期</span>
                 <button
                   type="button"
-                  className="btn btn-primary btn-sm"
+                  className="btn btn-cta btn-sm btn-sq"
+                  style={{ marginLeft: 'auto' }}
                   onClick={() => {
                     const mins = Number(cdCustomMins);
                     if (!Number.isFinite(mins) || mins <= 0) return;
@@ -682,17 +803,17 @@ export const CutoverClockPage: React.FC = () => {
 
         {/* Cutover Stopwatch & Milestones */}
         <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+          <div className="row-wrap" style={{ justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+            <div className="row" style={{ gap: 7 }}>
               <Flag size={16} style={{ color: 'var(--ok)' }} />
-              <span style={{ fontWeight: 700, fontSize: 15 }}>正向秒表与割接打点</span>
+              <span style={{ fontWeight: 700, fontSize: 15 }}>正向秒表与打点</span>
             </div>
-            <div style={{ display: 'flex', gap: 6 }}>
-              <button type="button" className="btn btn-sm btn-ghost" onClick={copyTimeline}>
+            <div className="row" style={{ gap: 6 }}>
+              <button type="button" className="btn btn-sm btn-sq" onClick={copyTimeline}>
                 <Copy size={13} /> 复制时间线
               </button>
               {clock.swLaps.length > 0 && (
-                <button type="button" className="btn btn-sm btn-ghost" onClick={clock.swClearLaps}>
+                <button type="button" className="btn btn-sm btn-sq" onClick={clock.swClearLaps}>
                   清空
                 </button>
               )}
@@ -702,7 +823,7 @@ export const CutoverClockPage: React.FC = () => {
           <div
             style={{
               background: 'var(--surface-2)',
-              borderRadius: 14,
+              borderRadius: 12,
               padding: '16px 14px',
               border: '1px solid var(--border)',
               textAlign: 'center',
@@ -711,21 +832,21 @@ export const CutoverClockPage: React.FC = () => {
             <div
               className="mono"
               style={{
-                fontSize: 'clamp(28px, 4.5vw, 42px)',
+                fontSize: 'clamp(28px, 4.2vw, 40px)',
                 fontWeight: 800,
                 fontVariantNumeric: 'tabular-nums',
               }}
             >
               {formatStopwatchDisplay(clock.swElapsedMs)}
             </div>
-            <div style={{ display: 'flex', justifyContent: 'center', gap: 8, marginTop: 12, flexWrap: 'wrap' }}>
-              <button type="button" className="btn btn-primary btn-sm" onClick={clock.swToggle}>
+            <div className="row" style={{ justifyContent: 'center', gap: 8, marginTop: 12, flexWrap: 'wrap' }}>
+              <button type="button" className="btn btn-cta btn-sm btn-sq" onClick={clock.swToggle}>
                 {clock.swRunning ? <Pause size={13} /> : <Play size={13} />}
                 {clock.swRunning ? '暂停' : clock.swElapsedMs > 0 ? '继续' : '开始计时'}
               </button>
               <button
                 type="button"
-                className="btn btn-sm btn-ghost"
+                className="btn btn-sm btn-sq"
                 onClick={() => {
                   clock.swAddLap(lapNote);
                   setLapNote('');
@@ -733,19 +854,19 @@ export const CutoverClockPage: React.FC = () => {
               >
                 <Flag size={13} /> 记录打点
               </button>
-              <button type="button" className="btn btn-sm btn-ghost" onClick={clock.swReset}>
+              <button type="button" className="btn btn-sm btn-sq" onClick={clock.swReset}>
                 <RotateCcw size={13} /> 归零
               </button>
             </div>
           </div>
 
-          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
             <input
               className="input input-sm"
-              style={{ flex: 1, minWidth: 160 }}
+              style={{ width: '100%' }}
               value={lapNote}
               onChange={(e) => setLapNote(e.target.value)}
-              placeholder="里程碑备注（如：核心链路切换完成）"
+              placeholder="输入里程碑备注后按回车记录（或点击下方快捷标签）"
               onKeyDown={(e) => {
                 if (e.key === 'Enter') {
                   clock.swAddLap(lapNote);
@@ -753,23 +874,23 @@ export const CutoverClockPage: React.FC = () => {
                 }
               }}
             />
-          </div>
-          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-            {QUICK_LAP_TAGS.map((tag) => (
-              <button
-                key={tag}
-                type="button"
-                className="chip"
-                onClick={() => clock.swAddLap(tag)}
-              >
-                + {tag}
-              </button>
-            ))}
+            <div className="row-wrap" style={{ gap: 6 }}>
+              {QUICK_LAP_TAGS.map((tag) => (
+                <button
+                  key={tag}
+                  type="button"
+                  style={quickTagStyle}
+                  onClick={() => clock.swAddLap(tag)}
+                >
+                  + {tag}
+                </button>
+              ))}
+            </div>
           </div>
 
           {clock.swLaps.length > 0 ? (
-            <div style={{ maxHeight: 200, overflowY: 'auto', border: '1px solid var(--border)', borderRadius: 10 }}>
-              <table className="table" style={{ fontSize: 12 }}>
+            <div className="table-wrap" style={{ maxHeight: 190, overflowY: 'auto', border: '1px solid var(--border)', borderRadius: 10 }}>
+              <table className="np-table" style={{ fontSize: 12 }}>
                 <thead>
                   <tr>
                     <th>#</th>
@@ -795,8 +916,8 @@ export const CutoverClockPage: React.FC = () => {
               </table>
             </div>
           ) : (
-            <div style={{ fontSize: 12.5, color: 'var(--muted)', textAlign: 'center', padding: '10px 0' }}>
-              点击上方快捷标签或「记录打点」，割接结束后可一键复制 Markdown 时间线贴入工单
+            <div style={{ fontSize: 12, color: 'var(--muted)', textAlign: 'center', padding: '8px 0' }}>
+              打点记录完成后，可一键复制 Markdown 时间线贴入割接工单
             </div>
           )}
         </div>
@@ -804,24 +925,23 @@ export const CutoverClockPage: React.FC = () => {
 
       {/* World Clocks Section */}
       <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+        <div className="row-wrap" style={{ justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+          <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
             <Globe size={16} style={{ color: 'var(--violet)' }} />
-            <span style={{ fontWeight: 700, fontSize: 15 }}>世界时间（多时区协作 / 海外友好）</span>
-            <Pill tone="neutral">{clock.worldClocks.length} 个城市</Pill>
-            {previewUtcMs !== null && <Pill tone="warn">正在预览换算时刻</Pill>}
+            <span style={{ fontWeight: 700, fontSize: 15 }}>世界时间</span>
+            <Pill tone="neutral" sq>{clock.worldClocks.length} 个城市</Pill>
+            {previewUtcMs !== null && <Pill tone="warn" sq>换算预览中</Pill>}
           </div>
-          <button type="button" className="btn btn-sm btn-ghost" onClick={clock.resetWorldClocks}>
-            <RotateCcw size={13} /> 恢复默认城市
+          <button type="button" className="btn btn-sm btn-sq" onClick={clock.resetWorldClocks}>
+            <RotateCcw size={13} /> 恢复默认
           </button>
         </div>
 
-        {/* Cutover Time Preview Bar */}
+        {/* Compact Time Preview Bar */}
         <div
+          className="row-wrap"
           style={{
-            display: 'flex',
             gap: 8,
-            flexWrap: 'wrap',
             alignItems: 'center',
             background: 'var(--surface-2)',
             padding: '8px 10px',
@@ -829,15 +949,15 @@ export const CutoverClockPage: React.FC = () => {
             border: '1px solid var(--border)',
           }}
         >
-          <span style={{ fontSize: 12.5, fontWeight: 600 }}>割接跨区换算预览：</span>
+          <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--ink-2)' }}>跨区换算：</span>
           <input
             className="input input-sm mono"
             style={{ width: 175 }}
             value={previewSpec}
             onChange={(e) => setPreviewSpec(e.target.value)}
-            placeholder="输入如 00:00 或 2026-12-24 02:00"
+            placeholder="00:00 或 2026-12-24 02:00"
           />
-          <select className="input input-sm" style={{ width: 170 }} value={previewTz} onChange={(e) => setPreviewTz(e.target.value)}>
+          <select className="select select-sm" style={{ width: 170 }} value={previewTz} onChange={(e) => setPreviewTz(e.target.value)}>
             <option value={clock.primaryTz}>主时钟 ({clock.primaryTz})</option>
             <option value="UTC">UTC</option>
             {WORLD_TZ_PRESETS.filter((p) => p.tz !== clock.primaryTz && p.tz !== 'UTC').map((p) => (
@@ -847,14 +967,14 @@ export const CutoverClockPage: React.FC = () => {
             ))}
           </select>
           {previewSpec && (
-            <button type="button" className="btn btn-sm btn-ghost" onClick={() => setPreviewSpec('')}>
-              回到实时走字
+            <button type="button" className="btn btn-sm btn-sq" onClick={() => setPreviewSpec('')}>
+              回到实时
             </button>
           )}
         </div>
 
         {/* World Clocks Grid */}
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(225px, 1fr))', gap: 10 }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))', gap: 10 }}>
           {clock.worldClocks.map((item) => {
             const p = formatClockInZone(effectiveWorldUtcMs, item.tz, clock.use12h);
             const diffMin = p.offsetMinutes - worldRefParts.offsetMinutes;
@@ -876,10 +996,10 @@ export const CutoverClockPage: React.FC = () => {
                   background: 'var(--surface-2)',
                   border: '1px solid var(--border)',
                   borderRadius: 12,
-                  padding: '12px 13px',
+                  padding: '11px 13px',
                   display: 'flex',
                   flexDirection: 'column',
-                  gap: 6,
+                  gap: 5,
                 }}
               >
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
@@ -901,7 +1021,7 @@ export const CutoverClockPage: React.FC = () => {
                     <Trash2 size={13} />
                   </button>
                 </div>
-                <div className="mono" style={{ fontSize: 24, fontWeight: 800, fontVariantNumeric: 'tabular-nums' }}>
+                <div className="mono" style={{ fontSize: 23, fontWeight: 800, fontVariantNumeric: 'tabular-nums' }}>
                   {p.time}
                 </div>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 11.5, color: 'var(--muted)' }}>
@@ -921,38 +1041,46 @@ export const CutoverClockPage: React.FC = () => {
         </div>
 
         {/* Add World Clock Form */}
-        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', paddingTop: 6, borderTop: '1px solid var(--border)' }}>
+        <div className="row-wrap" style={{ gap: 8, alignItems: 'center', paddingTop: 8, borderTop: '1px solid var(--border)' }}>
           <select
-            className="input input-sm"
-            style={{ width: 210 }}
-            value={WORLD_TZ_PRESETS.some((p) => p.tz === addTz) ? addTz : '__custom'}
+            className="select select-sm"
+            style={{ width: 215 }}
+            value={showCustomAddTz ? '__custom' : addTz}
             onChange={(e) => {
-              if (e.target.value !== '__custom') setAddTz(e.target.value);
+              if (e.target.value === '__custom') {
+                setShowCustomAddTz(true);
+              } else {
+                setShowCustomAddTz(false);
+                setAddTz(e.target.value);
+              }
             }}
           >
             {WORLD_TZ_PRESETS.map((p) => (
               <option key={p.tz} value={p.tz}>
-                [{p.region}] {p.label} ({p.tz})
+                [{p.region}] {p.label}
               </option>
             ))}
-            {!WORLD_TZ_PRESETS.some((p) => p.tz === addTz) && <option value="__custom">自定义：{addTz}</option>}
+            <option value="__custom">自定义 IANA / UTC±偏移…</option>
           </select>
-          <input
-            className="input input-sm mono"
-            style={{ width: 175 }}
-            value={addTz}
-            onChange={(e) => setAddTz(e.target.value)}
-            placeholder="IANA 时区或 UTC+05:30"
-          />
+          {showCustomAddTz && (
+            <input
+              className="input input-sm mono"
+              style={{ width: 175 }}
+              value={addTz}
+              onChange={(e) => setAddTz(e.target.value)}
+              placeholder="Europe/Berlin 或 UTC+05:30"
+            />
+          )}
           <input
             className="input input-sm"
-            style={{ flex: 1, minWidth: 140 }}
+            style={{ flex: 1, minWidth: 150 }}
             value={addLabel}
             onChange={(e) => setAddLabel(e.target.value)}
+            onKeyDown={(e) => e.key === 'Enter' && handleAddWorldClock()}
             placeholder="自定义备注（如：法兰克福 POP）"
           />
-          <button type="button" className="btn btn-primary btn-sm" onClick={handleAddWorldClock}>
-            <Plus size={14} /> 添加时钟
+          <button type="button" className="btn btn-cta btn-sm btn-sq" onClick={handleAddWorldClock}>
+            <Plus size={14} /> 添加城市
           </button>
         </div>
         {addErr && <div style={{ fontSize: 12, color: 'var(--err)' }}>{addErr}</div>}

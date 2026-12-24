@@ -95,8 +95,8 @@ jobs:
           New-Item -ItemType Directory -Force -Path $out | Out-Null
           $exe = "src-tauri/target/release/netpulse.exe"
           if (-not (Test-Path $exe)) { throw "Missing $exe" }
-          Copy-Item $exe "$out/netpulse.exe"
-          Compress-Archive -Path $exe -DestinationPath "$out/NetPulse-v3-windows-x64.zip" -Force
+          Copy-Item $exe "$out/NetPulse.exe"
+          Compress-Archive -Path "$out/NetPulse.exe" -DestinationPath "$out/NetPulse-v3-windows-x64.zip" -Force
           Get-ChildItem "src-tauri/target/release/bundle/nsis" -Filter "*.exe" -ErrorAction SilentlyContinue | ForEach-Object {
             Copy-Item $_.FullName "$out/$($_.Name)"
           }
@@ -525,7 +525,7 @@ jobs:
           fi
 
           mkdir -p release-assets
-          cp raw-artifacts/netpulse-v3-windows-x64/netpulse.exe "release-assets/NetPulse-${TAG}-windows-x64.exe"
+          cp raw-artifacts/netpulse-v3-windows-x64/NetPulse.exe "release-assets/NetPulse-${TAG}-windows-x64.exe"
           cp raw-artifacts/netpulse-v3-windows-x64/NetPulse-v3-windows-x64.zip "release-assets/NetPulse-${TAG}-windows-x64.zip"
           SETUP_EXE=$(find raw-artifacts/netpulse-v3-windows-x64 -maxdepth 1 -name '*setup.exe' | head -n 1)
           if [ -n "$SETUP_EXE" ]; then
@@ -618,7 +618,7 @@ jobs:
           fi
 
           mkdir -p release-assets
-          cp raw-artifacts/netpulse-v3-windows-x64/netpulse.exe "release-assets/NetPulse-${TAG}-windows-x64.exe"
+          cp raw-artifacts/netpulse-v3-windows-x64/NetPulse.exe "release-assets/NetPulse-${TAG}-windows-x64.exe"
           cp raw-artifacts/netpulse-v3-windows-x64/NetPulse-v3-windows-x64.zip "release-assets/NetPulse-${TAG}-windows-x64.zip"
           SETUP_EXE=$(find raw-artifacts/netpulse-v3-windows-x64 -maxdepth 1 -name '*setup.exe' | head -n 1)
           if [ -n "$SETUP_EXE" ]; then

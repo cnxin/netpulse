@@ -13,6 +13,7 @@ import { useApp } from '../context/AppContext';
 import {
   isTauriNative,
   nativeBridge,
+  type DownloadProgressEvent,
   type RuntimeInfo,
   type UpdateCheckInfo,
   type VerifiedDownload,
@@ -51,6 +52,7 @@ export const SettingsPage: React.FC = () => {
 
   const [checking, setChecking] = useState(false);
   const [downloading, setDownloading] = useState(false);
+  const [dlProgress, setDlProgress] = useState<DownloadProgressEvent | null>(null);
   const [applying, setApplying] = useState(false);
   const [checkInfo, setCheckInfo] = useState<UpdateCheckInfo | null>(null);
   const [verified, setVerified] = useState<VerifiedDownload | null>(null);
@@ -100,22 +102,33 @@ export const SettingsPage: React.FC = () => {
   const handleDownload = async () => {
     if (!checkInfo?.asset) return;
     setDownloading(true);
+    setDlProgress({
+      stage: 'checksum',
+      downloadedBytes: 0,
+      totalBytes: checkInfo.asset.sizeBytes,
+      percent: 0,
+      speedBytesPerSec: 0,
+    });
     setError(null);
     try {
-      const dl = await nativeBridge.updaterDownloadAndVerify({
-        version: checkInfo.latestVersion ?? '',
-        asset: checkInfo.asset,
-        checksumsUrl: checkInfo.checksumsUrl,
-        proxyMode,
-        proxyUrl: proxyMode === 'http' ? proxyUrl : undefined,
-        mirrorPrefix: mirrorPrefix.trim() || undefined,
-      });
+      const dl = await nativeBridge.updaterDownloadAndVerify(
+        {
+          version: checkInfo.latestVersion ?? '',
+          asset: checkInfo.asset,
+          checksumsUrl: checkInfo.checksumsUrl,
+          proxyMode,
+          proxyUrl: proxyMode === 'http' ? proxyUrl : undefined,
+          mirrorPrefix: mirrorPrefix.trim() || undefined,
+        },
+        (ev) => setDlProgress(ev),
+      );
       setVerified(dl);
       toast('SHA-256 校验通过');
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
       setDownloading(false);
+      setDlProgress(null);
     }
   };
 
@@ -307,6 +320,47 @@ export const SettingsPage: React.FC = () => {
                   <pre className="mono" style={{ fontSize: 12, whiteSpace: 'pre-wrap', maxHeight: 160, overflow: 'auto', margin: '8px 0' }}>
                     {checkInfo.releaseNotes}
                   </pre>
+                )}
+
+                {downloading && dlProgress && (
+                  <div
+                    style={{
+                      marginTop: 10,
+                      padding: '10px 12px',
+                      borderRadius: 10,
+                      background: 'var(--surface)',
+                      border: '1px solid var(--border)',
+                    }}
+                  >
+                    <div className="row-wrap" style={{ justifyContent: 'space-between', fontSize: 12, marginBottom: 6 }}>
+                      <span style={{ fontWeight: 600 }}>
+                        {dlProgress.stage === 'checksum'
+                          ? '正在获取官方 SHA-256 摘要…'
+                          : dlProgress.stage === 'verifying'
+                            ? '下载完成，正在核验 SHA-256 完整性…'
+                            : '正在下载更新包…'}
+                      </span>
+                      <span className="mono" style={{ color: 'var(--muted)' }}>
+                        {dlProgress.totalBytes > 0
+                          ? `${fmtBytes(dlProgress.downloadedBytes)} / ${fmtBytes(dlProgress.totalBytes)} · ${dlProgress.percent.toFixed(0)}%`
+                          : fmtBytes(dlProgress.downloadedBytes)}
+                        {dlProgress.stage === 'downloading' && dlProgress.speedBytesPerSec > 0
+                          ? ` · ${fmtBytes(dlProgress.speedBytesPerSec)}/s`
+                          : ''}
+                      </span>
+                    </div>
+                    <div style={{ height: 7, borderRadius: 99, background: 'var(--border)', overflow: 'hidden' }}>
+                      <div
+                        style={{
+                          width: `${Math.max(dlProgress.stage === 'checksum' ? 6 : 2, Math.min(100, dlProgress.percent))}%`,
+                          height: '100%',
+                          borderRadius: 99,
+                          background: dlProgress.stage === 'verifying' ? 'var(--ok)' : 'var(--accent)',
+                          transition: 'width 0.14s ease-out',
+                        }}
+                      />
+                    </div>
+                  </div>
                 )}
 
                 {verified ? (

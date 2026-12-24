@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   buildVisibleDiffItems,
   computeConfigDiff,
@@ -7,6 +7,7 @@ import {
   generatePatchAndRollback,
   type DiffSpan,
 } from '../../utils/configDiff';
+import { consumeDiffHandoff } from '../../utils/terminalHelpers';
 import { CopyButton, PageHeader, Pill, Banner } from '../../components/ui';
 import { useApp } from '../../context/AppContext';
 import { readFileTextSmart } from '../../utils/textEncoding';
@@ -75,6 +76,21 @@ export const ConfigDiffPage: React.FC = () => {
   const [search, setSearch] = useState('');
   const fileARef = useRef<HTMLInputElement>(null);
   const fileBRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    const handoff = consumeDiffHandoff();
+    if (!handoff) return;
+    if (handoff.side === 'before') {
+      setBefore(handoff.text);
+      setBeforeName(handoff.label || 'terminal-A.cfg');
+      toast(`已从终端载入变更前配置 A（${handoff.label}）`);
+    } else {
+      setAfter(handoff.text);
+      setAfterName(handoff.label || 'terminal-B.cfg');
+      toast(`已从终端载入变更后配置 B（${handoff.label}）`);
+    }
+    setExpandedFolds(new Set());
+  }, [toast]);
 
   const res = useMemo(
     () =>

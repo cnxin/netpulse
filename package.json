@@ -1,7 +1,7 @@
 {
   "name": "netpulse",
   "private": true,
-  "version": "3.0.0-alpha.11",
+  "version": "3.0.0-alpha.12",
   "type": "module",
   "description": "NetPulse v3.0 — 跨平台现代网络诊断与网工运维工具箱（Tauri v2 + Rust + 统一 React/TS 界面）",
   "scripts": {

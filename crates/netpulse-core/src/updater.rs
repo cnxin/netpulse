@@ -84,6 +84,16 @@ pub struct ApplyResult {
     pub message: String,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DownloadProgressEvent {
+    pub stage: String, // "checksum" | "downloading" | "verifying"
+    pub downloaded_bytes: u64,
+    pub total_bytes: u64,
+    pub percent: f64,
+    pub speed_bytes_per_sec: u64,
+}
+
 #[derive(Debug, Clone)]
 pub struct ParsedRelease {
     pub version: String,
@@ -307,24 +317,35 @@ pub fn handle_startup_args(args: &[String]) {
     }
 }
 
-/// Removes `<exe>.old*` / `<exe>.new` (and macOS `NetPulse.app.old`) left by prior in-place swaps.
+/// Removes `<exe>.old*` / `<exe>.new` (plus versioned `NetPulse-v*.exe.old*` left after
+/// canonical rename to `NetPulse.exe`, and macOS `NetPulse.app.old`) left by prior in-place swaps.
 pub fn delete_old_siblings(exe: &Path) {
     if let (Some(dir), Some(base_name)) = (exe.parent(), exe.file_name().and_then(|s| s.to_str())) {
+        let base_lower = base_name.to_ascii_lowercase();
         if let Ok(entries) = fs::read_dir(dir) {
             for entry in entries.flatten() {
                 let name = entry.file_name();
                 let Some(name_str) = name.to_str() else {
                     continue;
                 };
-                if let Some(rest) = name_str.strip_prefix(base_name) {
-                    if rest == ".old"
+                let name_lower = name_str.to_ascii_lowercase();
+                let is_direct_sibling = name_str.strip_prefix(base_name).is_some_and(|rest| {
+                    rest == ".old"
                         || rest
                             .strip_prefix(".old")
                             .is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()))
                         || rest == ".new"
-                    {
-                        let _ = fs::remove_file(entry.path());
-                    }
+                });
+                let is_migrated_versioned_old = base_lower == "netpulse.exe"
+                    && name_lower.starts_with("netpulse-v")
+                    && (name_lower.ends_with(".exe.old")
+                        || name_lower
+                            .rsplit_once(".exe.old")
+                            .is_some_and(|(_, tail)| {
+                                !tail.is_empty() && tail.chars().all(|c| c.is_ascii_digit())
+                            }));
+                if is_direct_sibling || is_migrated_versioned_old {
+                    let _ = fs::remove_file(entry.path());
                 }
             }
         }
@@ -569,13 +590,30 @@ pub fn pick_best_release(
     Some((newest_overall.clone(), None, Some(note)))
 }
 
-/// In-place atomic single-binary swap (Arke technique):
-/// 1. Copy `new_binary` beside `current_exe` as `<exe>.new` (same filesystem -> atomic rename).
-/// 2. Free `<exe>.old` (rename lingering `.old` aside to `.old1..99` if still locked).
-/// 3. Rename `current_exe` -> `<exe>.old`, then `<exe>.new` -> `current_exe`.
-/// 4. Roll back immediately if step 3 fails.
-pub fn swap_binary_in_place(new_binary: &Path, current_exe: &Path) -> Result<PathBuf, String> {
-    let mut new_path = current_exe.as_os_str().to_os_string();
+/// Normalizes versioned portable Windows filenames (such as `NetPulse-v3.0.0-alpha.7-windows-x64.exe`)
+/// to a permanent canonical `NetPulse.exe` in the same folder during self-update so future updates
+/// never leave stale version tags in the executable filename.
+pub fn resolve_canonical_windows_target(current_exe: &Path) -> PathBuf {
+    let Some(name) = current_exe.file_name().and_then(|s| s.to_str()) else {
+        return current_exe.to_path_buf();
+    };
+    let lower = name.to_ascii_lowercase();
+    if lower.starts_with("netpulse-v") && lower.ends_with(".exe") {
+        if let Some(parent) = current_exe.parent() {
+            return parent.join("NetPulse.exe");
+        }
+    }
+    current_exe.to_path_buf()
+}
+
+/// In-place atomic single-binary swap (Arke technique), optionally normalizing the target filename
+/// (e.g. migrating `NetPulse-v3.0.0-alpha.7-windows-x64.exe` -> `NetPulse.exe` in the same folder).
+pub fn swap_binary_to_target(
+    new_binary: &Path,
+    current_exe: &Path,
+    target_exe: &Path,
+) -> Result<PathBuf, String> {
+    let mut new_path = target_exe.as_os_str().to_os_string();
     new_path.push(".new");
     let staged = PathBuf::from(new_path);
 
@@ -603,13 +641,33 @@ pub fn swap_binary_in_place(new_binary: &Path, current_exe: &Path) -> Result<Pat
         }
     }
 
+    // If normalizing into a different canonical filename that already exists, move it aside first.
+    let mut displaced_target: Option<PathBuf> = None;
+    if target_exe != current_exe && target_exe.exists() {
+        let mut prev_os = target_exe.as_os_str().to_os_string();
+        prev_os.push(".old");
+        let prev_path = PathBuf::from(prev_os);
+        let _ = fs::remove_file(&prev_path);
+        fs::rename(target_exe, &prev_path).map_err(|e| {
+            let _ = fs::remove_file(&staged);
+            format!("移开同名旧程序失败：{e}")
+        })?;
+        displaced_target = Some(prev_path);
+    }
+
     fs::rename(current_exe, &old).map_err(|e| {
+        if let Some(ref prev) = displaced_target {
+            let _ = fs::rename(prev, target_exe);
+        }
         let _ = fs::remove_file(&staged);
         format!("重命名当前程序失败（可能无目录写权限）：{e}")
     })?;
 
-    if let Err(e) = fs::rename(&staged, current_exe) {
+    if let Err(e) = fs::rename(&staged, target_exe) {
         let _ = fs::rename(&old, current_exe);
+        if let Some(ref prev) = displaced_target {
+            let _ = fs::rename(prev, target_exe);
+        }
         let _ = fs::remove_file(&staged);
         return Err(format!("替换新程序失败，已自动恢复原版本：{e}"));
     }
@@ -617,12 +675,21 @@ pub fn swap_binary_in_place(new_binary: &Path, current_exe: &Path) -> Result<Pat
     Ok(old)
 }
 
-pub fn rollback_binary_swap(current_exe: &Path, old_backup: &Path) {
+/// In-place atomic single-binary swap keeping the same executable path.
+pub fn swap_binary_in_place(new_binary: &Path, current_exe: &Path) -> Result<PathBuf, String> {
+    swap_binary_to_target(new_binary, current_exe, current_exe)
+}
+
+pub fn rollback_binary_swap_target(current_exe: &Path, target_exe: &Path, old_backup: &Path) {
     if !old_backup.exists() {
         return;
     }
-    let _ = fs::remove_file(current_exe);
+    let _ = fs::remove_file(target_exe);
     let _ = fs::rename(old_backup, current_exe);
+}
+
+pub fn rollback_binary_swap(current_exe: &Path, old_backup: &Path) {
+    rollback_binary_swap_target(current_exe, current_exe, old_backup);
 }
 
 /// Extracts `netpulse.exe` from a portable Windows `.zip` into `dest_path` (with Zip-Slip check).
@@ -923,6 +990,30 @@ pub async fn updater_download_and_verify(
     proxy_url: Option<String>,
     mirror_prefix: Option<String>,
 ) -> Result<VerifiedDownload, String> {
+    updater_download_and_verify_with_progress(
+        version,
+        asset,
+        checksums_url,
+        proxy_mode,
+        proxy_url,
+        mirror_prefix,
+        |_| {},
+    )
+    .await
+}
+
+pub async fn updater_download_and_verify_with_progress<F>(
+    version: String,
+    asset: UpdateAsset,
+    checksums_url: Option<String>,
+    proxy_mode: Option<String>,
+    proxy_url: Option<String>,
+    mirror_prefix: Option<String>,
+    mut on_progress: F,
+) -> Result<VerifiedDownload, String>
+where
+    F: FnMut(DownloadProgressEvent),
+{
     if asset.size_bytes > MAX_ASSET_BYTES {
         return Err("安装包体积超过 250 MB 安全上限".to_string());
     }
@@ -943,6 +1034,14 @@ pub async fn updater_download_and_verify(
     } else {
         base_route
     };
+
+    on_progress(DownloadProgressEvent {
+        stage: "checksum".to_string(),
+        downloaded_bytes: 0,
+        total_bytes: asset.size_bytes,
+        percent: 0.0,
+        speed_bytes_per_sec: 0,
+    });
 
     let mut expected_sha = asset.sha256_digest.clone();
     if let Some(ref sum_url) = checksums_url {
@@ -999,6 +1098,20 @@ pub async fn updater_download_and_verify(
         return Err(format!("下载更新包返回异常状态 HTTP {}", res.status().as_u16()));
     }
 
+    let total_bytes = res
+        .content_length()
+        .filter(|&n| n > 0)
+        .unwrap_or(asset.size_bytes);
+    let started = std::time::Instant::now();
+    let mut last_emit = std::time::Instant::now();
+    on_progress(DownloadProgressEvent {
+        stage: "downloading".to_string(),
+        downloaded_bytes: 0,
+        total_bytes,
+        percent: 0.0,
+        speed_bytes_per_sec: 0,
+    });
+
     let mut out = File::create(&part_file).map_err(|e| format!("创建临时文件失败：{e}"))?;
     let mut hasher = Sha256::new();
     let mut received: u64 = 0;
@@ -1018,9 +1131,35 @@ pub async fn updater_download_and_verify(
             format!("写入安装包失败：{e}")
         })?;
         hasher.update(&bytes);
+
+        if last_emit.elapsed() >= Duration::from_millis(90) || (total_bytes > 0 && received >= total_bytes) {
+            let elapsed_sec = started.elapsed().as_secs_f64().max(0.05);
+            let speed = (received as f64 / elapsed_sec) as u64;
+            let pct = if total_bytes > 0 {
+                ((received as f64 / total_bytes as f64) * 100.0).min(100.0)
+            } else {
+                0.0
+            };
+            on_progress(DownloadProgressEvent {
+                stage: "downloading".to_string(),
+                downloaded_bytes: received,
+                total_bytes,
+                percent: (pct * 10.0).round() / 10.0,
+                speed_bytes_per_sec: speed,
+            });
+            last_emit = std::time::Instant::now();
+        }
     }
     out.flush().map_err(|e| format!("刷新磁盘缓存失败：{e}"))?;
     drop(out);
+
+    on_progress(DownloadProgressEvent {
+        stage: "verifying".to_string(),
+        downloaded_bytes: received,
+        total_bytes: total_bytes.max(received),
+        percent: 100.0,
+        speed_bytes_per_sec: 0,
+    });
 
     let actual_sha = hex::encode(hasher.finalize());
     if actual_sha != expected_sha {
@@ -1266,40 +1405,46 @@ pub async fn updater_apply_and_restart(
             pkg_path.clone()
         };
 
-        let swap_res = swap_binary_in_place(&binary_to_swap, &current_exe);
+        let target_exe = resolve_canonical_windows_target(&current_exe);
+        let swap_res = swap_binary_to_target(&binary_to_swap, &current_exe, &target_exe);
         if let Some(ref tmp) = temp_extracted {
             let _ = fs::remove_file(tmp);
         }
         let old_backup = swap_res?;
         let cur_pid = std::process::id().to_string();
-        let mut child = match std::process::Command::new(&current_exe)
+        let mut child = match std::process::Command::new(&target_exe)
             .args([AFTER_UPDATE_ARG, &cur_pid])
-            .current_dir(current_exe.parent().unwrap_or_else(|| Path::new(".")))
+            .current_dir(target_exe.parent().unwrap_or_else(|| Path::new(".")))
             .spawn()
         {
             Ok(c) => c,
             Err(e) => {
-                rollback_binary_swap(&current_exe, &old_backup);
+                rollback_binary_swap_target(&current_exe, &target_exe, &old_backup);
                 return Err(format!("无法启动新版本（已原地回滚）：{e}"));
             }
         };
 
         tokio::time::sleep(Duration::from_millis(1500)).await;
         if let Ok(Some(exit_status)) = child.try_wait() {
-            rollback_binary_swap(&current_exe, &old_backup);
+            rollback_binary_swap_target(&current_exe, &target_exe, &old_backup);
             return Err(format!(
                 "新版本启动后立即退出（{exit_status}，可能被安全软件拦截），已原地回滚到当前版本！"
             ));
         }
 
         let _ = fs::remove_file(&pkg_path);
+        let renamed_note = if target_exe != current_exe {
+            "并自动规范文件名为 NetPulse.exe，"
+        } else {
+            ""
+        };
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_millis(250)).await;
             on_exit();
         });
         return Ok(ApplyResult {
             status: "restarting".to_string(),
-            message: "已复验 SHA-256 并完成原地替换，新版本已启动，即将关闭旧窗口…".to_string(),
+            message: format!("已复验 SHA-256 完成原地替换{renamed_note}新版本已启动，即将关闭旧窗口…"),
         });
     }
 
@@ -1512,6 +1657,19 @@ mod tests {
         rollback_binary_swap(&cur, &old);
         assert_eq!(fs::read(&cur).unwrap(), b"OLD_V3_0_0");
         assert!(!old.exists());
+
+        // Verify migrating a versioned portable filename (`NetPulse-v3.0.0-alpha.7-windows-x64.exe`)
+        // to canonical `NetPulse.exe` and cleaning the migrated `.old` sibling afterwards.
+        let versioned = tmp.join("NetPulse-v3.0.0-alpha.7-windows-x64.exe");
+        fs::write(&versioned, b"OLD_ALPHA7").unwrap();
+        let canonical = resolve_canonical_windows_target(&versioned);
+        assert_eq!(canonical.file_name().and_then(|s| s.to_str()), Some("NetPulse.exe"));
+        let migrated_old = swap_binary_to_target(&new_bin, &versioned, &canonical).unwrap();
+        assert_eq!(fs::read(&canonical).unwrap(), b"NEW_V3_0_1");
+        assert!(!versioned.exists());
+        assert!(migrated_old.exists());
+        delete_old_siblings(&canonical);
+        assert!(!migrated_old.exists());
 
         let _ = fs::remove_dir_all(&tmp);
     }

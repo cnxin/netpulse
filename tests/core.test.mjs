@@ -27,6 +27,18 @@ import {
 } from '../src/utils/crypto.ts';
 import { computeRttStats, isValidHost, maskSensitive, parseHostPort } from '../src/utils/format.ts';
 import {
+  analyzePasteText,
+  cleanCopiedSelection,
+  DEFAULT_HIGHLIGHT_RULES,
+  formatForDirectPaste,
+  formatQuickCommandForEditor,
+  isDangerousCommand,
+  parseQuickButtonSteps,
+  stripAnsi,
+  TerminalHighlighter,
+  TerminalLineTimestamper,
+} from '../src/utils/terminalHelpers.ts';
+import {
   calcIpv4Subnet,
   calcIpv6Subnet,
   ipv4ToString,
@@ -522,5 +534,50 @@ describe('global UI button consistency guard', () => {
 
     assert.deepEqual([...missingClasses], [], 'undefined button/label CSS classes found');
     assert.deepEqual(mixedRows, [], 'mixed default .btn and .btn-sm buttons found in same row');
+  });
+});
+
+describe('terminal safety, quick buttons, highlighter & timestamper (v3.0.0-alpha.12)', () => {
+  it('analyzes multiline paste, strips trailing newline, and formats protocol EOL cleanly', () => {
+    const plan = analyzePasteText('sys\r\ninterface Gi0/0/1\r\n dis this\r\n');
+    assert.equal(plan.isMultiLine, true);
+    assert.equal(plan.hadTrailingNewline, true);
+    assert.equal(plan.lineCount, 3);
+    assert.equal(formatForDirectPaste(plan, '\r', true), 'sys\rinterface Gi0/0/1\r dis this');
+    assert.equal(formatForDirectPaste(plan, '\r', false), 'sys\rinterface Gi0/0/1\r dis this\r');
+    assert.equal(cleanCopiedSelection('line1   \r\nline2\t\n\n'), 'line1\nline2');
+  });
+
+  it('flags dangerous switch/Linux commands and parses quick button pause templates', () => {
+    assert.equal(isDangerousCommand('save\\r\\py\\r'), true);
+    assert.equal(isDangerousCommand('reload\\r'), true);
+    assert.equal(isDangerousCommand('undo interface Vlanif10\\r'), true);
+    assert.equal(isDangerousCommand('display current-configuration\\r'), false);
+    assert.equal(formatQuickCommandForEditor('display current-configuration\\r'), 'display current-configuration');
+    const steps = parseQuickButtonSteps('save\\r\\py\\r', '\r');
+    assert.deepEqual(steps, [
+      { type: 'text', text: 'save\r' },
+      { type: 'pause', ms: 1000 },
+      { type: 'text', text: 'y\r' },
+    ]);
+  });
+
+  it('highlights NetOps keywords without corrupting ANSI sequences and prefixes line timestamps', () => {
+    const hl = new TerminalHighlighter();
+    hl.setRules(DEFAULT_HIGHLIGHT_RULES);
+    const colored = hl.apply('GigabitEthernet0/0/1 is UP 10.0.0.1\r\n', true);
+    assert.ok(colored.includes('\x1b[36mGigabitEthernet0/0/1\x1b[0m'));
+    assert.ok(colored.includes('\x1b[1;32mUP\x1b[0m'));
+    assert.ok(colored.includes('\x1b[1;35m10.0.0.1\x1b[0m'));
+    assert.equal(stripAnsi(colored), 'GigabitEthernet0/0/1 is UP 10.0.0.1\r\n');
+
+    // Alt-screen TUI bypass
+    const alt = hl.apply('\x1b[?1049hUP\x1b[?1049l', true);
+    assert.equal(alt, '\x1b[?1049hUP\x1b[?1049l');
+
+    const ts = new TerminalLineTimestamper();
+    const stamped = ts.apply('hello\nworld\n', true, false, new Date(2026, 11, 24, 9, 5, 3));
+    assert.ok(stamped.includes('[09:05:03]'));
+    assert.equal(stripAnsi(stamped), '[09:05:03] hello\n[09:05:03] world\n');
   });
 });

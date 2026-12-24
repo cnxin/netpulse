@@ -170,10 +170,34 @@ impl TerminalStreamCodec {
         self.auto_detected_gbk = false;
     }
 
-    /// Standard CJK + GBK range excluding `0xF8..=0xFE` (GBK PUA / reflected Telnet IAC command range `0xFA..=0xFF`).
+    /// Standard GB2312 CJK & punctuation range (`0xA1..=0xEE`, `0xA1..=0xFE`), covering all 3,755
+    /// Level-1 everyday Simplified Chinese characters + fullwidth punctuation while strictly
+    /// excluding the entire RFC 854 Telnet command range (`0xF0..=0xFF`, e.g. `0xF2` DM -> `蝌`)
+    /// and ASCII-swallowing trail bytes (`0x40..=0x7E`).
     #[inline]
-    fn is_safe_auto_gbk_pair(b1: u8, b2: u8) -> bool {
-        (0x81..=0xF7).contains(&b1) && (0x40..=0xFE).contains(&b2) && b2 != 0x7F
+    fn is_gb2312_common_pair(b1: u8, b2: u8) -> bool {
+        (0xA1..=0xEE).contains(&b1) && (0xA1..=0xFE).contains(&b2)
+    }
+
+    /// Auto-mode GBK pair check: requires GB2312 common range to *trigger* initial GBK detection
+    /// (preventing leaked Telnet `0xF2` DM bytes from ever decoding as `蝌蝌蝌`), and continues
+    /// excluding `0xF0..=0xFF` (Telnet SE..IAC) in Auto mode. Explicit `TermCharset::Gbk` decodes full GBK.
+    #[inline]
+    fn is_safe_auto_gbk_pair(&self, b1: u8, b2: u8) -> bool {
+        if self.auto_detected_gbk {
+            (0x81..=0xEF).contains(&b1) && (0x40..=0xFE).contains(&b2) && b2 != 0x7F
+        } else {
+            Self::is_gb2312_common_pair(b1, b2)
+        }
+    }
+
+    #[inline]
+    fn is_safe_auto_gbk_lead(&self, b: u8) -> bool {
+        if self.auto_detected_gbk {
+            (0x81..=0xEF).contains(&b)
+        } else {
+            (0xA1..=0xEE).contains(&b)
+        }
     }
 
     fn trailing_incomplete_utf8_len(data: &[u8]) -> usize {
@@ -226,10 +250,10 @@ impl TerminalStreamCodec {
             let b = merged[i];
             if b < 0x80 {
                 i += 1;
-            } else if i + 1 < merged.len() && Self::is_safe_auto_gbk_pair(b, merged[i + 1]) {
+            } else if i + 1 < merged.len() && self.is_safe_auto_gbk_pair(b, merged[i + 1]) {
                 has_pair = true;
                 i += 2;
-            } else if i == merged.len() - 1 && (0x81..=0xF7).contains(&b) {
+            } else if i == merged.len() - 1 && self.is_safe_auto_gbk_lead(b) {
                 usable = i;
                 break;
             } else {
@@ -330,14 +354,14 @@ impl TerminalStreamCodec {
                 }
             }
 
-            // Trailing lone lead byte at end of chunk: hold for next chunk.
-            if i == merged.len() - 1 && (0x81..=0xF7).contains(&b) {
+            // Trailing lone lead byte at end of chunk: hold for next chunk (excluding 0xF0..=0xFF Telnet cmds).
+            if i == merged.len() - 1 && self.is_safe_auto_gbk_lead(b) {
                 self.carry.push(b);
                 break;
             }
 
-            // Valid GBK double-byte pair (excluding 0xF8..=0xFF Telnet/PUA range).
-            if i + 1 < merged.len() && Self::is_safe_auto_gbk_pair(b, merged[i + 1]) {
+            // Valid GBK double-byte pair (strictly excluding 0xF0..=0xFF Telnet command range).
+            if i + 1 < merged.len() && self.is_safe_auto_gbk_pair(b, merged[i + 1]) {
                 if let Some(ch) = encoding_rs::GBK
                     .decode_without_bom_handling_and_without_replacement(&merged[i..i + 2])
                 {
@@ -1486,6 +1510,10 @@ async fn open_telnet_session(
         .map_err(|_| format!("连接 Telnet {host}:{port} 超时"))?
         .map_err(|e| format!("连接 Telnet {host}:{port} 失败：{e}"))?;
     let _ = stream.set_nodelay(true);
+    // CRITICAL (RFC 854 Telnet Synch / H3C Comware): keep TCP Urgent `IAC DM` (0xFF 0xF2)
+    // inline in the normal byte stream instead of letting Winsock strip 0xFF into OOB and
+    // leave bare 0xF2 (which decoded as `蝌蝌蝌` under GBK).
+    let _ = socket2::SockRef::from(&stream).set_out_of_band_inline(true);
 
     let session_id = next_session_id();
     let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel::<TermCmd>();
@@ -2440,6 +2468,16 @@ mod tests {
         let decoded = c3.decode(&raw);
         assert!(!decoded.contains('\u{FFFD}'), "got U+FFFD in: {decoded:?}");
         assert!(decoded.ends_with("<WX-4F-187>dis this"));
+
+        // 4. H3C Comware Telnet Synch leaked 0xF2 (DM) bytes before prompt -> must NEVER decode as `蝌蝌蝌`
+        let mut c4 = TerminalStreamCodec::new(TermCharset::Auto);
+        let mut h3c = vec![0xF2, 0xF2, 0xF2, 0xF2, 0xF2, 0xF2];
+        h3c.extend_from_slice(b"<WX-4F-187>");
+        assert_eq!(c4.decode(&h3c), "<WX-4F-187>");
+        assert!(!c4.auto_detected_gbk());
+        // Split lone 0xF2 across TCP chunks must also be dropped cleanly without corrupting next ASCII char
+        assert_eq!(c4.decode(&[0xF2]), "");
+        assert_eq!(c4.decode(b"login:"), "login:");
     }
 
     #[test]

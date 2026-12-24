@@ -257,6 +257,7 @@ interface UiPrefs {
   rightClickDirectPaste: boolean;
   cmdMultiline: boolean;
   showBottomBar: boolean;
+  buttonGroup: string;
   pureVanillaMode: boolean;
   themeId: TerminalThemeId;
   highlightPreset: HighlightPresetId;
@@ -281,6 +282,7 @@ function loadUiPrefs(): UiPrefs {
     rightClickDirectPaste: false,
     cmdMultiline: false,
     showBottomBar: true,
+    buttonGroup: 'H3C',
     pureVanillaMode: false, // Default enhanced CRT + OMZ experience with 1-click switch to Vanilla
     themeId: 'default',
     highlightPreset: 'crt-network',
@@ -297,6 +299,7 @@ function loadUiPrefs(): UiPrefs {
       rightClickDirectPaste: p.rightClickDirectPaste === true,
       cmdMultiline: p.cmdMultiline === true,
       showBottomBar: p.showBottomBar !== false,
+      buttonGroup: typeof p.buttonGroup === 'string' && p.buttonGroup.trim() ? p.buttonGroup : 'H3C',
       pureVanillaMode: p.pureVanillaMode === true,
       themeId: p.themeId && VALID_THEMES.includes(p.themeId) ? p.themeId : 'default',
       highlightPreset:
@@ -358,6 +361,7 @@ export const TerminalPage: React.FC = () => {
   const [rightClickDirectPaste, setRightClickDirectPaste] = useState(initialPrefs.rightClickDirectPaste);
   const [cmdMultiline, setCmdMultiline] = useState(initialPrefs.cmdMultiline);
   const [showBottomBar, setShowBottomBar] = useState(initialPrefs.showBottomBar);
+  const [buttonGroup, setButtonGroup] = useState(initialPrefs.buttonGroup);
   const [pureVanillaMode, setPureVanillaMode] = useState(initialPrefs.pureVanillaMode);
   const [themeId, setThemeId] = useState<TerminalThemeId>(initialPrefs.themeId);
   const [highlightPreset, setHighlightPreset] = useState<HighlightPresetId>(
@@ -376,6 +380,7 @@ export const TerminalPage: React.FC = () => {
           rightClickDirectPaste,
           cmdMultiline,
           showBottomBar,
+          buttonGroup,
           pureVanillaMode,
           themeId,
           highlightPreset,
@@ -392,6 +397,7 @@ export const TerminalPage: React.FC = () => {
     rightClickDirectPaste,
     cmdMultiline,
     showBottomBar,
+    buttonGroup,
     pureVanillaMode,
     themeId,
     highlightPreset,
@@ -442,7 +448,6 @@ export const TerminalPage: React.FC = () => {
   const [cmdDraftBackup, setCmdDraftBackup] = useState('');
   const cmdInputRef = useRef<HTMLInputElement | HTMLTextAreaElement | null>(null);
   const [quickButtons, setQuickButtons] = useState<QuickButton[]>(() => loadQuickButtons());
-  const [buttonGroup, setButtonGroup] = useState('全部');
   const [flashedBtnId, setFlashedBtnId] = useState<string | null>(null);
 
   // Highlight rules
@@ -1408,18 +1413,22 @@ export const TerminalPage: React.FC = () => {
   );
 
   const quickGroups = useMemo(() => {
-    const set = new Set<string>(['全部']);
+    const ordered = ['H3C', 'Huawei', 'Cisco', 'Linux', '通用'];
+    const set = new Set<string>();
+    ordered.forEach((g) => {
+      if (quickButtons.some((b) => b.group === g)) set.add(g);
+    });
     quickButtons.forEach((b) => set.add(b.group));
+    set.add('全部');
     return Array.from(set);
   }, [quickButtons]);
 
-  const visibleQuickButtons = useMemo(
-    () =>
-      buttonGroup === '全部'
-        ? quickButtons
-        : quickButtons.filter((b) => b.group === buttonGroup),
-    [quickButtons, buttonGroup],
-  );
+  const visibleQuickButtons = useMemo(() => {
+    if (buttonGroup === '全部') return quickButtons;
+    const ctrlBtn = quickButtons.find((b) => b.command === '\x03');
+    const matched = quickButtons.filter((b) => b.group === buttonGroup && b.command !== '\x03');
+    return ctrlBtn ? [ctrlBtn, ...matched] : matched;
+  }, [quickButtons, buttonGroup]);
 
   const connectedTabs = useMemo(() => tabs.filter((t) => t.status === 'open'), [tabs]);
 
@@ -3099,98 +3108,75 @@ export const TerminalPage: React.FC = () => {
             )}
           </div>
 
-          {/* Bottom Command Editor + Vendor-Grouped Quick Buttons Dock */}
-          <div
-            style={{
-              borderTop: '1px solid var(--border)',
-              paddingTop: 8,
-              display: 'flex',
-              flexDirection: 'column',
-              gap: 8,
-            }}
-          >
-            <div className="row-wrap" style={{ justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
-              <div className="row" style={{ gap: 6, alignItems: 'center' }}>
+          {/* Redesigned Compact 2-Row Bottom Command & Quick-Buttons Dock */}
+          {!showBottomBar ? (
+            <button
+              type="button"
+              onClick={() => setShowBottomBar(true)}
+              style={{
+                width: '100%',
+                height: 28,
+                borderRadius: 8,
+                border: '1px solid var(--border)',
+                background: 'var(--surface-2)',
+                color: 'var(--muted)',
+                fontSize: 12,
+                cursor: 'pointer',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                gap: 6,
+              }}
+            >
+              <ChevronUp size={13} />
+              <span>展开命令行编辑区与快捷按钮</span>
+            </button>
+          ) : (
+            <div
+              style={{
+                border: '1px solid var(--border)',
+                borderRadius: 10,
+                background: 'var(--surface-2)',
+                padding: 8,
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 7,
+              }}
+            >
+              {/* Row 1: Compact Command Editor */}
+              <div
+                style={{
+                  display: 'flex',
+                  gap: 6,
+                  alignItems: cmdMultiline ? 'flex-start' : 'center',
+                }}
+              >
                 <button
                   type="button"
-                  className="btn btn-sm btn-ghost"
-                  onClick={() => setShowBottomBar((v) => !v)}
-                  style={{ padding: '0 6px', fontWeight: 700 }}
+                  className={`btn btn-sm${cmdMultiline ? ' btn-primary' : ''}`}
+                  style={{ flexShrink: 0, padding: '0 9px' }}
+                  onClick={() => setCmdMultiline((v) => !v)}
+                  title="切换单行 / 多行编辑 (Shift+Enter)"
                 >
-                  {showBottomBar ? <ChevronDown size={14} /> : <ChevronUp size={14} />}
-                  命令行编辑区与快捷按钮
+                  {cmdMultiline ? '单行' : '≡ 多行'}
                 </button>
-                {showBottomBar && (
-                  <div className="seg">
-                    <button
-                      type="button"
-                      className={`seg-btn${!cmdMultiline ? ' active' : ''}`}
-                      style={{ padding: '3px 8px', fontSize: 11.5 }}
-                      onClick={() => setCmdMultiline(false)}
-                    >
-                      单行
-                    </button>
-                    <button
-                      type="button"
-                      className={`seg-btn${cmdMultiline ? ' active' : ''}`}
-                      style={{ padding: '3px 8px', fontSize: 11.5 }}
-                      onClick={() => setCmdMultiline(true)}
-                    >
-                      多行编辑
-                    </button>
-                  </div>
-                )}
-              </div>
 
-              {showBottomBar && (
-                <div className="row-wrap" style={{ gap: 6, alignItems: 'center' }}>
-                  <div className="seg" title="默认点击快捷按钮只填入下方命令行确认后再发送；高危命令任何模式下都强制先填入">
-                    <button
-                      type="button"
-                      className={`seg-btn${!quickBtnDirectSend ? ' active' : ''}`}
-                      style={{ padding: '3px 8px', fontSize: 11.5 }}
-                      onClick={() => setQuickBtnDirectSend(false)}
-                    >
-                      快捷先填入
-                    </button>
-                    <button
-                      type="button"
-                      className={`seg-btn${quickBtnDirectSend ? ' active' : ''}`}
-                      style={{ padding: '3px 8px', fontSize: 11.5 }}
-                      onClick={() => setQuickBtnDirectSend(true)}
-                    >
-                      快捷直发
-                    </button>
-                  </div>
-                  <button
-                    type="button"
-                    className="btn btn-sm"
-                    onClick={() => setAddQuickBtnOpen(true)}
-                  >
-                    <Plus size={12} /> 新增按钮
-                  </button>
-                </div>
-              )}
-            </div>
-
-            {showBottomBar && (
-              <>
-                {/* Command Editor Box */}
-                <div
-                  style={{
-                    display: 'flex',
-                    gap: 6,
-                    alignItems: cmdMultiline ? 'flex-start' : 'center',
-                  }}
-                >
+                <div style={{ position: 'relative', flex: 1, minWidth: 0 }}>
                   {cmdMultiline ? (
                     <textarea
                       ref={(el) => {
                         cmdInputRef.current = el;
                       }}
                       className="input mono"
-                      rows={4}
-                      style={{ flex: 1, fontSize: 12.5, lineHeight: 1.45, resize: 'vertical' }}
+                      rows={3}
+                      style={{
+                        width: '100%',
+                        paddingRight: cmdText ? 28 : 10,
+                        fontSize: 12.5,
+                        lineHeight: 1.45,
+                        resize: 'vertical',
+                        background: 'var(--surface)',
+                      }}
                       value={cmdText}
                       onChange={(e) => setCmdText(e.target.value)}
                       onKeyDown={(e) => {
@@ -3199,7 +3185,7 @@ export const TerminalPage: React.FC = () => {
                           void sendCommandEditor(false);
                         }
                       }}
-                      placeholder="多行命令/配置草稿（可自由修改每一行；Enter 换行，Ctrl/⌘+Enter 发送，或点「慢发」逐行安全下发）..."
+                      placeholder="多行命令/配置草稿（Enter 换行自由修改，Ctrl/⌘+Enter 发送，或点「慢发」逐行安全下发）..."
                     />
                   ) : (
                     <input
@@ -3207,7 +3193,11 @@ export const TerminalPage: React.FC = () => {
                         cmdInputRef.current = el;
                       }}
                       className="input input-sm mono"
-                      style={{ flex: 1 }}
+                      style={{
+                        width: '100%',
+                        paddingRight: cmdText ? 28 : 10,
+                        background: 'var(--surface)',
+                      }}
                       value={cmdText}
                       onChange={(e) => {
                         const val = e.target.value;
@@ -3264,182 +3254,287 @@ export const TerminalPage: React.FC = () => {
                           setCmdText(next < 0 ? cmdDraftBackup : activeTab.commandHistory[next]);
                         }
                       }}
-                      placeholder="编辑命令后 Enter 发送（↑/↓ 翻历史，Shift+Enter 切多行修改，点击下方快捷按钮默认先填入此栏）..."
+                      placeholder="输入命令回车发送 · ↑/↓ 翻历史 · Shift+Enter 切多行 · 点下方按钮默认先填入"
                     />
                   )}
-                  <div className="row" style={{ gap: 6, flexShrink: 0 }}>
-                    {cmdText && (
-                      <button
-                        type="button"
-                        className="btn btn-sm"
-                        onClick={() => {
-                          setCmdText('');
-                          setCmdHistoryIdx(-1);
-                        }}
-                      >
-                        清空
-                      </button>
-                    )}
+                  {cmdText && (
                     <button
                       type="button"
-                      className="btn btn-sm"
-                      disabled={!cmdText || activeTab?.status !== 'open'}
-                      onClick={() => void sendCommandEditor(true)}
-                      title="逐行延时安全发送（防止老交换机/串口丢字）"
+                      aria-label="清空编辑区"
+                      title="清空"
+                      onClick={() => {
+                        setCmdText('');
+                        setCmdHistoryIdx(-1);
+                        cmdInputRef.current?.focus();
+                      }}
+                      style={{
+                        position: 'absolute',
+                        right: 6,
+                        top: 6,
+                        width: 20,
+                        height: 20,
+                        borderRadius: 4,
+                        border: 0,
+                        background: 'transparent',
+                        color: 'var(--muted)',
+                        cursor: 'pointer',
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        padding: 0,
+                      }}
                     >
-                      慢发
+                      <X size={13} />
                     </button>
-                    <button
-                      type="button"
-                      className="btn btn-sm btn-primary"
-                      disabled={!cmdText || activeTab?.status !== 'open'}
-                      onClick={() => void sendCommandEditor(false)}
-                    >
-                      <Send size={12} /> 发送
-                    </button>
-                  </div>
+                  )}
                 </div>
 
-                {/* OMZ / Fish-style Command Autosuggest & High-Risk Indicator */}
-                {(cmdSuggestions.length > 0 || cmdLooksDangerous) && (
-                  <div className="row-wrap" style={{ gap: 5, alignItems: 'center' }}>
-                    {cmdLooksDangerous && (
-                      <Pill tone="warn" sq>
-                        ⚠ 高危指令，请核对设备与参数后再发送
-                      </Pill>
-                    )}
-                    {cmdSuggestions.map((s, idx) => (
-                      <button
-                        key={s.command}
-                        type="button"
-                        className="chip"
+                <div className="row" style={{ gap: 5, flexShrink: 0 }}>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={!cmdText || activeTab?.status !== 'open'}
+                    onClick={() => void sendCommandEditor(true)}
+                    title="逐行延时安全发送（防止老交换机/串口丢字）"
+                  >
+                    慢发
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-primary"
+                    disabled={!cmdText || activeTab?.status !== 'open'}
+                    onClick={() => void sendCommandEditor(false)}
+                  >
+                    <Send size={12} /> 发送
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    style={{ padding: '0 7px' }}
+                    onClick={() => setShowBottomBar(false)}
+                    title="收起底栏，最大化终端视野"
+                  >
+                    <ChevronDown size={14} />
+                  </button>
+                </div>
+              </div>
+
+              {/* OMZ / Fish-style Command Autosuggest & High-Risk Indicator */}
+              {(cmdSuggestions.length > 0 || cmdLooksDangerous) && (
+                <div className="row-wrap" style={{ gap: 5, alignItems: 'center' }}>
+                  {cmdLooksDangerous && (
+                    <Pill tone="warn" sq>
+                      ⚠ 高危指令，请核对设备与参数后再发送
+                    </Pill>
+                  )}
+                  {cmdSuggestions.map((s, idx) => (
+                    <button
+                      key={s.command}
+                      type="button"
+                      className="chip"
+                      style={{
+                        fontSize: 11.5,
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 5,
+                        borderColor: idx === 0 ? 'var(--accent-border)' : undefined,
+                        background: idx === 0 ? 'var(--accent-soft)' : undefined,
+                      }}
+                      title={`${s.source} · ${s.task}（点击或按 Tab 补全）`}
+                      onClick={() => {
+                        setCmdText(s.command);
+                        cmdInputRef.current?.focus();
+                      }}
+                    >
+                      {idx === 0 && (
+                        <span
+                          className="mono"
+                          style={{
+                            fontSize: 10,
+                            padding: '0 4px',
+                            borderRadius: 4,
+                            background: 'var(--surface)',
+                            color: 'var(--accent)',
+                          }}
+                        >
+                          Tab
+                        </span>
+                      )}
+                      <span className="mono">{s.command}</span>
+                      <span style={{ fontSize: 10.5, color: 'var(--muted)' }}>
+                        {s.source} · {s.task}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {/* Row 2: Single-Row Vendor Dropdown + Scrollable Flat Quick Buttons + Compact Mode Switch */}
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 6,
+                  paddingTop: 6,
+                  borderTop: '1px solid var(--border)',
+                  minWidth: 0,
+                }}
+              >
+                <select
+                  className="select select-sm"
+                  style={{ width: 92, height: 28, fontSize: 12, fontWeight: 600, flexShrink: 0 }}
+                  value={buttonGroup}
+                  onChange={(e) => setButtonGroup(e.target.value)}
+                  title="切换快捷命令厂商分组"
+                >
+                  {quickGroups.map((g) => (
+                    <option key={g} value={g}>
+                      {g}
+                    </option>
+                  ))}
+                </select>
+
+                <div
+                  style={{
+                    flex: 1,
+                    minWidth: 0,
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 5,
+                    overflowX: 'auto',
+                    whiteSpace: 'nowrap',
+                    paddingBottom: 1,
+                  }}
+                >
+                  {visibleQuickButtons.map((btn) => {
+                    const dangerous = isDangerousCommand(btn.command);
+                    const flashed = flashedBtnId === btn.id;
+                    const isCustom = btn.id.startsWith('qb_');
+                    const displayLabel =
+                      buttonGroup === '全部' && btn.command !== '\x03'
+                        ? `${btn.group === 'Huawei' ? '华为' : btn.group === 'Cisco' ? '思科' : btn.group}·${btn.label}`
+                        : btn.label;
+                    return (
+                      <span
+                        key={btn.id}
                         style={{
-                          fontSize: 11.5,
                           display: 'inline-flex',
                           alignItems: 'center',
-                          gap: 5,
-                          borderColor: idx === 0 ? 'var(--accent-border)' : undefined,
-                          background: idx === 0 ? 'var(--accent-soft)' : undefined,
+                          gap: 4,
+                          height: 28,
+                          padding: isCustom ? '0 6px 0 9px' : '0 9px',
+                          borderRadius: 6,
+                          fontSize: 12,
+                          fontWeight: 500,
+                          flexShrink: 0,
+                          background: flashed ? 'var(--ok-soft)' : 'var(--surface)',
+                          border: `1px solid ${
+                            flashed
+                              ? 'var(--ok)'
+                              : dangerous
+                                ? 'var(--warn)'
+                                : 'var(--border)'
+                          }`,
+                          color: flashed
+                            ? 'var(--ok)'
+                            : dangerous
+                              ? 'var(--warn)'
+                              : 'var(--ink)',
                         }}
-                        title={`${s.source} · ${s.task}（点击或按 Tab 补全）`}
-                        onClick={() => {
-                          setCmdText(s.command);
-                          cmdInputRef.current?.focus();
-                        }}
+                        title={`${btn.group} · ${!quickBtnDirectSend || dangerous ? '点击先填入命令行' : '点击直接发送'}\n${btn.command}`}
                       >
-                        {idx === 0 && (
-                          <span
-                            className="mono"
-                            style={{
-                              fontSize: 10,
-                              padding: '0 4px',
-                              borderRadius: 4,
-                              background: 'var(--surface)',
-                              color: 'var(--accent)',
-                            }}
-                          >
-                            Tab
-                          </span>
-                        )}
-                        <span className="mono">{s.command}</span>
-                        <span style={{ fontSize: 10.5, color: 'var(--muted)' }}>
-                          {s.source} · {s.task}
-                        </span>
-                      </button>
-                    ))}
-                  </div>
-                )}
-
-                {/* Vendor-Grouped Quick Buttons */}
-                <div className="stack" style={{ gap: 6 }}>
-                  <div className="row-wrap" style={{ gap: 5, alignItems: 'center' }}>
-                    {quickGroups.map((g) => (
-                      <button
-                        key={g}
-                        type="button"
-                        className={`chip${buttonGroup === g ? ' active' : ''}`}
-                        style={{ fontSize: 11.5 }}
-                        onClick={() => setButtonGroup(g)}
-                      >
-                        {g}
-                      </button>
-                    ))}
-                  </div>
-                  <div className="row-wrap" style={{ gap: 6, alignItems: 'center' }}>
-                    {visibleQuickButtons.map((btn) => {
-                      const dangerous = isDangerousCommand(btn.command);
-                      const flashed = flashedBtnId === btn.id;
-                      const isCustom = btn.id.startsWith('qb_');
-                      return (
-                        <span
-                          key={btn.id}
-                          className="chip"
+                        <button
+                          type="button"
                           style={{
+                            background: 'none',
+                            border: 0,
+                            color: 'inherit',
+                            cursor: 'pointer',
+                            font: 'inherit',
+                            padding: 0,
                             display: 'inline-flex',
                             alignItems: 'center',
                             gap: 4,
-                            fontSize: 11.5,
-                            borderColor: flashed
-                              ? 'var(--ok)'
-                              : dangerous
-                                ? 'var(--warn)'
-                                : undefined,
-                            color: flashed
-                              ? 'var(--ok)'
-                              : dangerous
-                                ? 'var(--warn)'
-                                : undefined,
                           }}
-                          title={`${btn.group} · ${!quickBtnDirectSend || dangerous ? '点击先填入命令行' : '点击直接发送'}\n${btn.command}`}
+                          onClick={() => void triggerQuickButton(btn)}
                         >
+                          {flashed && <Check size={12} />}
+                          {flashed ? '已填入' : displayLabel}
+                        </button>
+                        {isCustom && (
                           <button
                             type="button"
+                            aria-label="删除自定义按钮"
                             style={{
                               background: 'none',
                               border: 0,
-                              color: 'inherit',
+                              color: 'var(--muted)',
                               cursor: 'pointer',
-                              font: 'inherit',
                               padding: 0,
-                              display: 'inline-flex',
-                              alignItems: 'center',
-                              gap: 4,
+                              display: 'flex',
                             }}
-                            onClick={() => void triggerQuickButton(btn)}
+                            onClick={() => {
+                              const next = quickButtons.filter((x) => x.id !== btn.id);
+                              setQuickButtons(next);
+                              localStorage.setItem(QUICK_BUTTONS_KEY, JSON.stringify(next));
+                              toast(`已删除快捷按钮「${btn.label}」`);
+                            }}
                           >
-                            {flashed && <Check size={12} />}
-                            {flashed ? '已填入' : btn.label}
+                            <X size={11} />
                           </button>
-                          {isCustom && (
-                            <button
-                              type="button"
-                              aria-label="删除自定义按钮"
-                              style={{
-                                background: 'none',
-                                border: 0,
-                                color: 'var(--muted)',
-                                cursor: 'pointer',
-                                padding: 0,
-                                display: 'flex',
-                              }}
-                              onClick={() => {
-                                const next = quickButtons.filter((x) => x.id !== btn.id);
-                                setQuickButtons(next);
-                                localStorage.setItem(QUICK_BUTTONS_KEY, JSON.stringify(next));
-                                toast(`已删除快捷按钮「${btn.label}」`);
-                              }}
-                            >
-                              <X size={11} />
-                            </button>
-                          )}
-                        </span>
-                      );
-                    })}
-                  </div>
+                        )}
+                      </span>
+                    );
+                  })}
                 </div>
-              </>
-            )}
-          </div>
+
+                <div
+                  className="row"
+                  style={{
+                    gap: 4,
+                    flexShrink: 0,
+                    paddingLeft: 6,
+                    borderLeft: '1px solid var(--border)',
+                  }}
+                >
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    style={{
+                      height: 28,
+                      padding: '0 8px',
+                      fontSize: 11.5,
+                      borderColor: quickBtnDirectSend ? 'var(--warn)' : undefined,
+                      color: quickBtnDirectSend ? 'var(--warn)' : undefined,
+                    }}
+                    onClick={() => {
+                      setQuickBtnDirectSend((v) => {
+                        const next = !v;
+                        toast(
+                          next
+                            ? '已切为「快捷直发」（高危命令仍强制先填入确认）'
+                            : '已切回「快捷先填入」（安全默认）',
+                        );
+                        return next;
+                      });
+                    }}
+                    title="点击切换快捷按钮行为：先填入命令行确认 / 直接发送（高危命令始终先填入）"
+                  >
+                    {quickBtnDirectSend ? '直发' : '先填入'}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    style={{ height: 28, padding: '0 7px' }}
+                    onClick={() => setAddQuickBtnOpen(true)}
+                    title="新增自定义快捷按钮"
+                  >
+                    <Plus size={13} />
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
         </div>
       )}
 

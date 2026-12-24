@@ -2661,7 +2661,7 @@ dependencies = [
 
 [[package]]
 name = "netpulse"
-version = "3.0.0-alpha.13"
+version = "3.0.0-alpha.14"
 dependencies = [
  "netpulse-core",
  "serde",
@@ -2672,7 +2672,7 @@ dependencies = [
 
 [[package]]
 name = "netpulse-core"
-version = "3.0.0-alpha.13"
+version = "3.0.0-alpha.14"
 dependencies = [
  "aes 0.8.4",
  "cfb-mode",
@@ -2694,6 +2694,7 @@ dependencies = [
  "serialport",
  "sha1 0.10.7",
  "sha2 0.10.9",
+ "socket2",
  "tokio",
  "tokio-rustls",
  "webpki-roots",

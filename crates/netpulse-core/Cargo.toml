@@ -29,6 +29,7 @@ if-addrs = "0.16"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 jiff = { version = "0.2", features = ["tzdb-bundle-always"] }
 encoding_rs = "0.8"
+socket2 = "0.6"
 russh = { version = "0.67", default-features = false, features = ["ring", "flate2", "cipher-aes-cbc", "cipher-aes-ctr", "cipher-aes-gcm", "kex-dh", "kex-ecdh", "key-ecdsa", "key-rsa", "key-encryption", "hash-sha1"] }
 russh-sftp = "4"
 

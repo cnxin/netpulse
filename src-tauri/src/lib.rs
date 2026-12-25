@@ -1,11 +1,12 @@
 use netpulse_core::clock::{self, NtpProbeResult};
 use netpulse_core::net::{
+    batch_ops::{self, BatchExecEvent, BatchExecRequest, BatchExecSummary},
     bench::{
         self, BenchRunRequest, BenchServerStatus, BenchStreamEvent, BenchSummary,
         Iperf3CheckResult, Iperf3ServerStatus, NdrRunRequest, NdrStreamEvent, NdrSummary,
     },
     capture::{self, ActiveConnectionRow, CapturePollResult, CaptureStatus},
-    discovery::{self, DiscoveryResult},
+    discovery::{self, DiscoveryResult, RogueDhcpResult},
     file_server::{self, FileServerStatus},
     http_proxy::{self, NativeHttpRequest, NativeHttpResponse},
     http_timing::{self, HttpTimingResult},
@@ -17,13 +18,18 @@ use netpulse_core::net::{
     proxy_check::{self, ProxyTestRequest, ProxyTestResult},
     routes_ports::{self, RoutesAndPortsResult},
     scanner::{self, LanScanResult, PortScanResult},
+    shark::{
+        self, SharkEnvInfo, SharkFollowStreamResult, SharkImportResult, SharkInterface,
+        SharkLocalStartRequest, SharkPacketDetail, SharkSaveResult, SharkSshStartRequest,
+        SharkStreamEvent,
+    },
     snmp::{self, SnmpDeviceSummary, SnmpQueryResult, SnmpTargetConfig},
     socket_debug::{self, SocketExchangeRequest, SocketExchangeResult},
     sysinfo::{self, SystemNetInfo},
     syslog::{self, SyslogPollResult, SyslogStatus},
     terminal::{
-        self, SerialPortRow, SftpDownloadResult, SftpFileEntry, TermOpenRequest, TermSessionInfo,
-        TermStreamEvent,
+        self, LinuxStatsSnapshot, SerialPortRow, SftpDownloadResult, SftpFileEntry, SshTunnelInfo,
+        SshTunnelStartRequest, TermOpenRequest, TermSessionInfo, TermStreamEvent,
     },
     tls_cert::{self, TlsInspectResult},
     twamp::{self, TwampProbeSummary, TwampReflectorStatus, TwampStreamEvent},
@@ -676,6 +682,119 @@ fn native_fileserver_clear_logs() -> Result<FileServerStatus, String> {
 }
 
 #[tauri::command]
+async fn native_term_tunnel_start(req: SshTunnelStartRequest) -> Result<SshTunnelInfo, String> {
+    terminal::native_term_tunnel_start(req).await
+}
+
+#[tauri::command]
+fn native_term_tunnel_stop(tunnel_id: String) -> Result<(), String> {
+    terminal::native_term_tunnel_stop(tunnel_id)
+}
+
+#[tauri::command]
+fn native_term_tunnel_list(session_id: Option<String>) -> Result<Vec<SshTunnelInfo>, String> {
+    terminal::native_term_tunnel_list(session_id)
+}
+
+#[tauri::command]
+async fn native_term_linux_stats(session_id: String) -> Result<LinuxStatsSnapshot, String> {
+    terminal::native_term_linux_stats(session_id).await
+}
+
+#[tauri::command]
+async fn native_rogue_dhcp_probe(timeout_ms: Option<u64>) -> Result<RogueDhcpResult, String> {
+    discovery::native_rogue_dhcp_probe(timeout_ms).await
+}
+
+#[tauri::command]
+async fn native_batch_exec_stream(
+    req: BatchExecRequest,
+    on_event: Channel<BatchExecEvent>,
+) -> Result<BatchExecSummary, String> {
+    batch_ops::native_batch_exec_stream(req, move |ev| {
+        let _ = on_event.send(ev);
+    })
+    .await
+}
+
+#[tauri::command]
+fn native_batch_cancel() {
+    batch_ops::native_batch_cancel();
+}
+
+#[tauri::command]
+fn native_shark_env_info() -> Result<SharkEnvInfo, String> {
+    shark::native_shark_env_info()
+}
+
+#[tauri::command]
+fn native_shark_list_interfaces() -> Result<Vec<SharkInterface>, String> {
+    shark::native_shark_list_interfaces()
+}
+
+#[tauri::command]
+fn native_shark_start_local_stream(
+    req: SharkLocalStartRequest,
+    on_event: Channel<SharkStreamEvent>,
+) -> Result<(), String> {
+    shark::native_shark_start_local_stream(req, move |ev| {
+        let _ = on_event.send(ev);
+    })
+}
+
+#[tauri::command]
+async fn native_shark_start_ssh_stream(
+    req: SharkSshStartRequest,
+    on_event: Channel<SharkStreamEvent>,
+) -> Result<(), String> {
+    shark::native_shark_start_ssh_stream(req, move |ev| {
+        let _ = on_event.send(ev);
+    })
+    .await
+}
+
+#[tauri::command]
+fn native_shark_stop() -> Result<usize, String> {
+    shark::native_shark_stop()
+}
+
+#[tauri::command]
+fn native_shark_clear() -> Result<(), String> {
+    shark::native_shark_clear()
+}
+
+#[tauri::command]
+fn native_shark_packet_detail(packet_no: u32) -> Result<SharkPacketDetail, String> {
+    shark::native_shark_packet_detail(packet_no)
+}
+
+#[tauri::command]
+fn native_shark_follow_stream(stream_key: String) -> Result<SharkFollowStreamResult, String> {
+    shark::native_shark_follow_stream(stream_key)
+}
+
+#[tauri::command]
+fn native_shark_import_base64(
+    content_base64: String,
+    source_name: Option<String>,
+) -> Result<SharkImportResult, String> {
+    shark::native_shark_import_base64(content_base64, source_name)
+}
+
+#[tauri::command]
+fn native_shark_export_pcapng_base64(packet_nos: Option<Vec<u32>>) -> Result<String, String> {
+    shark::native_shark_export_pcapng_base64(packet_nos)
+}
+
+#[tauri::command]
+fn native_shark_save_pcapng_file(
+    suggested_name: String,
+    packet_nos: Option<Vec<u32>>,
+) -> Result<SharkSaveResult, String> {
+    shark::native_shark_save_pcapng_file(suggested_name, packet_nos)
+}
+
+#[tauri::command]
 async fn updater_check(
     proxy_mode: Option<String>,
     proxy_url: Option<String>,
@@ -792,6 +911,10 @@ pub fn run() {
             native_term_sftp_chmod,
             native_term_sftp_upload_base64,
             native_term_sftp_download_to_local,
+            native_term_tunnel_start,
+            native_term_tunnel_stop,
+            native_term_tunnel_list,
+            native_term_linux_stats,
             native_ping,
             native_tcping,
             native_traceroute,
@@ -813,6 +936,7 @@ pub fn run() {
             native_monitor_tick,
             native_send_webhook,
             native_discover_services,
+            native_rogue_dhcp_probe,
             native_ip_matrix_scan,
             native_ip_matrix_cancel,
             native_syslog_start,
@@ -831,6 +955,19 @@ pub fn run() {
             native_fileserver_extend,
             native_fileserver_status,
             native_fileserver_clear_logs,
+            native_batch_exec_stream,
+            native_batch_cancel,
+            native_shark_env_info,
+            native_shark_list_interfaces,
+            native_shark_start_local_stream,
+            native_shark_start_ssh_stream,
+            native_shark_stop,
+            native_shark_clear,
+            native_shark_packet_detail,
+            native_shark_follow_stream,
+            native_shark_import_base64,
+            native_shark_export_pcapng_base64,
+            native_shark_save_pcapng_file,
             updater_check,
             updater_download_and_verify,
             updater_apply_and_restart,

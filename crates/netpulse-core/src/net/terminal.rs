@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufWriter, Write};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, UNIX_EPOCH};
 
@@ -68,6 +68,13 @@ pub struct TermOpenRequest {
     pub known_fingerprint: Option<String>,
     /// When `Some(false)`, unknown/changed SSH host keys abort BEFORE auth and return `TOFU_UNKNOWN|...` / `TOFU_MISMATCH|...`
     pub trust_new_host: Option<bool>,
+    /// Optional SSH ProxyJump bastion host (all credentials in-memory only)
+    pub jump_host: Option<String>,
+    pub jump_port: Option<u16>,
+    pub jump_username: Option<String>,
+    pub jump_password: Option<String>,
+    pub jump_private_key_pem: Option<String>,
+    pub jump_key_passphrase: Option<String>,
     pub cols: Option<u16>,
     pub rows: Option<u16>,
     pub timeout_ms: Option<u64>,
@@ -109,6 +116,59 @@ pub struct SftpFileEntry {
 pub struct SftpDownloadResult {
     pub saved_path: String,
     pub bytes: usize,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SshTunnelStartRequest {
+    pub session_id: String,
+    /// `"local"` (-L) | `"socks5"` (-D)
+    pub kind: String,
+    pub local_bind: Option<String>,
+    pub local_port: u16,
+    pub remote_host: Option<String>,
+    pub remote_port: Option<u16>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SshTunnelInfo {
+    pub tunnel_id: String,
+    pub session_id: String,
+    pub kind: String,
+    pub local_addr: String,
+    pub remote_addr: Option<String>,
+    pub active_connections: usize,
+    pub tx_bytes: u64,
+    pub rx_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LinuxNicCounters {
+    pub name: String,
+    pub rx_bytes: u64,
+    pub tx_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LinuxStatsSnapshot {
+    pub kernel: String,
+    pub uptime_sec: u64,
+    pub load1: f64,
+    pub load5: f64,
+    pub load15: f64,
+    pub cpu_total_ticks: u64,
+    pub cpu_idle_ticks: u64,
+    pub mem_total_kb: u64,
+    pub mem_avail_kb: u64,
+    pub mem_used_pct: f64,
+    pub disk_total_kb: u64,
+    pub disk_used_kb: u64,
+    pub disk_used_pct: f64,
+    pub nics: Vec<LinuxNicCounters>,
+    pub sampled_at_ms: u64,
 }
 
 // =============================================================================
@@ -744,7 +804,7 @@ enum TofuOutcome {
     Mismatch { key_type: String, fingerprint: String, expected: String },
 }
 
-struct SshClientHandler {
+pub(crate) struct SshClientHandler {
     known_fingerprint: Option<String>,
     trust_new_host: Option<bool>,
     tofu_slot: Arc<Mutex<Option<TofuOutcome>>>,
@@ -823,6 +883,8 @@ impl client::Handler for SshClientHandler {
 struct TermSessionEntry {
     cmd_tx: mpsc::UnboundedSender<TermCmd>,
     ssh_handle: Option<Arc<AsyncMutex<Handle<SshClientHandler>>>>,
+    /// Keeps bastion SSH handle alive for the lifetime of a ProxyJump session.
+    _jump_handle: Option<Arc<AsyncMutex<Handle<SshClientHandler>>>>,
     recorder: Arc<Mutex<Option<TermLogRecorder>>>,
 }
 
@@ -841,6 +903,7 @@ fn remove_session(id: &str) {
     if let Ok(mut m) = sessions_map().lock() {
         m.remove(id);
     }
+    stop_tunnels_for_session(id);
 }
 
 fn record_session_text(recorder: &Arc<Mutex<Option<TermLogRecorder>>>, text: &str) {
@@ -1187,29 +1250,34 @@ where
     }
 }
 
-async fn open_ssh_session(
-    req: TermOpenRequest,
-    cols: u16,
-    rows: u16,
-    on_event: Arc<dyn Fn(TermStreamEvent) + Send + Sync>,
-) -> Result<TermSessionInfo, String> {
-    let raw_host = req
-        .host
-        .as_deref()
-        .ok_or_else(|| "SSH 主机地址不能为空".to_string())?;
-    let host = validate_host(raw_host)?;
-    let port = req.port.unwrap_or(22);
-    let username = req
-        .username
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| "SSH 用户名不能为空".to_string())?
-        .to_string();
-    let timeout = Duration::from_millis(req.timeout_ms.unwrap_or(10_000).clamp(2000, 30_000));
-    let keepalive_sec = req.anti_idle_sec.unwrap_or(20);
-    let initial_charset = TermCharset::parse(req.charset.as_deref());
+#[derive(Debug, Clone, Default)]
+pub(crate) struct SshConnParams {
+    pub host: String,
+    pub port: u16,
+    pub username: String,
+    pub password: Option<String>,
+    pub private_key_pem: Option<String>,
+    pub key_passphrase: Option<String>,
+    pub timeout: Duration,
+    pub keepalive_sec: u64,
+    pub known_fingerprint: Option<String>,
+    pub trust_new_host: Option<bool>,
+    pub jump_host: Option<String>,
+    pub jump_port: Option<u16>,
+    pub jump_username: Option<String>,
+    pub jump_password: Option<String>,
+    pub jump_private_key_pem: Option<String>,
+    pub jump_key_passphrase: Option<String>,
+}
 
+pub(crate) struct ConnectedSsh {
+    pub handle: Handle<SshClientHandler>,
+    pub jump_handle: Option<Handle<SshClientHandler>>,
+    pub host_key_type: Option<String>,
+    pub host_fingerprint: Option<String>,
+}
+
+fn build_legacy_ssh_config(keepalive_sec: u64) -> Arc<client::Config> {
     let mut kex_list = Preferred::DEFAULT.kex.to_vec();
     for alg in [kex::DH_GEX_SHA1, kex::DH_G14_SHA1, kex::DH_G1_SHA1] {
         if !kex_list.contains(&alg) {
@@ -1243,24 +1311,180 @@ async fn open_ssh_session(
         mac: Cow::Owned(mac_list),
         ..Preferred::DEFAULT
     };
-    let config = Arc::new(cfg);
+    Arc::new(cfg)
+}
 
+async fn authenticate_ssh_handle(
+    handle: &mut Handle<SshClientHandler>,
+    username: &str,
+    password: Option<&str>,
+    private_key_pem: Option<&str>,
+    key_passphrase: Option<&str>,
+    label: &str,
+) -> Result<(), String> {
+    let authed = if let Some(pem) = private_key_pem.map(str::trim).filter(|s| !s.is_empty()) {
+        let pass = key_passphrase.filter(|s| !s.is_empty());
+        let key = decode_secret_key(pem, pass)
+            .map_err(|e| format!("解析{label} SSH 私钥失败（请检查 PEM/PPK 格式与私钥口令）：{e}"))?;
+        let hash_alg = if key.algorithm().is_rsa() {
+            handle
+                .best_supported_rsa_hash()
+                .await
+                .ok()
+                .flatten()
+                .flatten()
+        } else {
+            None
+        };
+        let key_with_alg = PrivateKeyWithHashAlg::new(Arc::new(key), hash_alg);
+        handle
+            .authenticate_publickey(username.to_string(), key_with_alg)
+            .await
+            .map_err(|e| format!("{label} SSH 公钥认证失败：{e}"))?
+            .success()
+    } else if let Some(pw) = password {
+        let pw_ok = handle
+            .authenticate_password(username.to_string(), pw)
+            .await
+            .map(|r| r.success())
+            .unwrap_or(false);
+        if pw_ok {
+            true
+        } else {
+            let mut kbi_ok = false;
+            if let Ok(mut resp) = handle
+                .authenticate_keyboard_interactive_start(username.to_string(), None)
+                .await
+            {
+                for _ in 0..4 {
+                    match resp {
+                        KeyboardInteractiveAuthResponse::Success => {
+                            kbi_ok = true;
+                            break;
+                        }
+                        KeyboardInteractiveAuthResponse::InfoRequest { prompts, .. } => {
+                            let answers: Vec<String> =
+                                prompts.iter().map(|_| pw.to_string()).collect();
+                            match handle.authenticate_keyboard_interactive_respond(answers).await {
+                                Ok(next) => resp = next,
+                                Err(_) => break,
+                            }
+                        }
+                        KeyboardInteractiveAuthResponse::Failure { .. } => break,
+                    }
+                }
+            }
+            kbi_ok
+        }
+    } else {
+        handle
+            .authenticate_none(username.to_string())
+            .await
+            .map_err(|e| format!("{label} SSH 无密码认证失败：{e}"))?
+            .success()
+    };
+
+    if !authed {
+        return Err(format!(
+            "{label} SSH 认证被远端主机拒绝（请检查用户名、密码或私钥）"
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) async fn connect_ssh_handle(params: &SshConnParams) -> Result<ConnectedSsh, String> {
+    let host = validate_host(&params.host)?;
+    let port = params.port;
+    let username = params.username.trim();
+    if username.is_empty() {
+        return Err("SSH 用户名不能为空".to_string());
+    }
+    let config = build_legacy_ssh_config(params.keepalive_sec);
+
+    let mut jump_handle_opt: Option<Handle<SshClientHandler>> = None;
     let tofu_slot = Arc::new(Mutex::new(None::<TofuOutcome>));
-    let handler = SshClientHandler {
-        known_fingerprint: req.known_fingerprint.clone(),
-        trust_new_host: req.trust_new_host,
+    let target_handler = SshClientHandler {
+        known_fingerprint: params.known_fingerprint.clone(),
+        trust_new_host: params.trust_new_host,
         tofu_slot: Arc::clone(&tofu_slot),
     };
 
-    let addr = if host.contains(':') && !host.starts_with('[') {
-        format!("[{host}]:{port}")
-    } else {
-        format!("{host}:{port}")
-    };
-
-    let connect_res = tokio::time::timeout(timeout, client::connect(config, addr.as_str(), handler))
+    let connect_res = if let Some(raw_jump) = params
+        .jump_host
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let j_host = validate_host(raw_jump)?;
+        let j_port = params.jump_port.unwrap_or(22);
+        let j_user = params
+            .jump_username
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(username);
+        let j_addr = if j_host.contains(':') && !j_host.starts_with('[') {
+            format!("[{j_host}]:{j_port}")
+        } else {
+            format!("{j_host}:{j_port}")
+        };
+        let j_handler = SshClientHandler {
+            known_fingerprint: None,
+            trust_new_host: Some(true),
+            tofu_slot: Arc::new(Mutex::new(None)),
+        };
+        let mut j_handle = tokio::time::timeout(
+            params.timeout,
+            client::connect(Arc::clone(&config), j_addr.as_str(), j_handler),
+        )
         .await
-        .map_err(|_| format!("连接 SSH {host}:{port} 超时"))?;
+        .map_err(|_| format!("连接跳板机 {j_host}:{j_port} 超时"))?
+        .map_err(|e| format!("连接跳板机 {j_host}:{j_port} 失败：{e}"))?;
+
+        authenticate_ssh_handle(
+            &mut j_handle,
+            j_user,
+            params.jump_password.as_deref().or(params.password.as_deref()),
+            params
+                .jump_private_key_pem
+                .as_deref()
+                .or(params.private_key_pem.as_deref()),
+            params
+                .jump_key_passphrase
+                .as_deref()
+                .or(params.key_passphrase.as_deref()),
+            "跳板机",
+        )
+        .await?;
+
+        let tunnel_ch = tokio::time::timeout(
+            params.timeout,
+            j_handle.channel_open_direct_tcpip(&host, port as u32, "127.0.0.1", 0),
+        )
+        .await
+        .map_err(|_| format!("通过跳板机转发至 {host}:{port} 超时"))?
+        .map_err(|e| format!("通过跳板机建立 direct-tcpip 至 {host}:{port} 失败：{e}"))?;
+
+        jump_handle_opt = Some(j_handle);
+        tokio::time::timeout(
+            params.timeout,
+            client::connect_stream(config, tunnel_ch.into_stream(), target_handler),
+        )
+        .await
+        .map_err(|_| format!("经跳板机连接目标 SSH {host}:{port} 超时"))?
+    } else {
+        let addr = if host.contains(':') && !host.starts_with('[') {
+            format!("[{host}]:{port}")
+        } else {
+            format!("{host}:{port}")
+        };
+        tokio::time::timeout(
+            params.timeout,
+            client::connect(config, addr.as_str(), target_handler),
+        )
+        .await
+        .map_err(|_| format!("连接 SSH {host}:{port} 超时"))?
+    };
 
     let mut handle = match connect_res {
         Ok(h) => h,
@@ -1287,80 +1511,83 @@ async fn open_ssh_session(
         }
     };
 
-    // Authenticate: Private Key PEM/PPK -> Password (+ keyboard-interactive fallback) -> None
-    let authed = if let Some(pem) = req
-        .private_key_pem
+    authenticate_ssh_handle(
+        &mut handle,
+        username,
+        params.password.as_deref(),
+        params.private_key_pem.as_deref(),
+        params.key_passphrase.as_deref(),
+        "目标主机",
+    )
+    .await?;
+
+    let (host_key_type, host_fingerprint) = tofu_slot
+        .lock()
+        .ok()
+        .and_then(|g| match g.as_ref() {
+            Some(TofuOutcome::Accepted {
+                key_type,
+                fingerprint,
+            }) => Some((Some(key_type.clone()), Some(fingerprint.clone()))),
+            _ => None,
+        })
+        .unwrap_or((None, None));
+
+    Ok(ConnectedSsh {
+        handle,
+        jump_handle: jump_handle_opt,
+        host_key_type,
+        host_fingerprint,
+    })
+}
+
+async fn open_ssh_session(
+    req: TermOpenRequest,
+    cols: u16,
+    rows: u16,
+    on_event: Arc<dyn Fn(TermStreamEvent) + Send + Sync>,
+) -> Result<TermSessionInfo, String> {
+    let raw_host = req
+        .host
+        .as_deref()
+        .ok_or_else(|| "SSH 主机地址不能为空".to_string())?;
+    let host = validate_host(raw_host)?;
+    let port = req.port.unwrap_or(22);
+    let username = req
+        .username
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-    {
-        let pass = req
-            .key_passphrase
-            .as_deref()
-            .filter(|s| !s.is_empty());
-        let key = decode_secret_key(pem, pass)
-            .map_err(|e| format!("解析 SSH 私钥失败（请检查 PEM/PPK 格式与私钥口令）：{e}"))?;
-        let hash_alg = if key.algorithm().is_rsa() {
-            handle
-                .best_supported_rsa_hash()
-                .await
-                .ok()
-                .flatten()
-                .flatten()
-        } else {
-            None
-        };
-        let key_with_alg = PrivateKeyWithHashAlg::new(Arc::new(key), hash_alg);
-        handle
-            .authenticate_publickey(username.clone(), key_with_alg)
-            .await
-            .map_err(|e| format!("SSH 公钥认证失败：{e}"))?
-            .success()
-    } else if let Some(pw) = req.password.as_deref() {
-        let pw_ok = handle
-            .authenticate_password(username.clone(), pw)
-            .await
-            .map(|r| r.success())
-            .unwrap_or(false);
-        if pw_ok {
-            true
-        } else {
-            let mut kbi_ok = false;
-            if let Ok(mut resp) = handle
-                .authenticate_keyboard_interactive_start(username.clone(), None)
-                .await
-            {
-                for _ in 0..4 {
-                    match resp {
-                        KeyboardInteractiveAuthResponse::Success => {
-                            kbi_ok = true;
-                            break;
-                        }
-                        KeyboardInteractiveAuthResponse::InfoRequest { prompts, .. } => {
-                            let answers: Vec<String> =
-                                prompts.iter().map(|_| pw.to_string()).collect();
-                            match handle.authenticate_keyboard_interactive_respond(answers).await {
-                                Ok(next) => resp = next,
-                                Err(_) => break,
-                            }
-                        }
-                        KeyboardInteractiveAuthResponse::Failure { .. } => break,
-                    }
-                }
-            }
-            kbi_ok
-        }
-    } else {
-        handle
-            .authenticate_none(username.clone())
-            .await
-            .map_err(|e| format!("SSH 无密码认证失败：{e}"))?
-            .success()
-    };
+        .ok_or_else(|| "SSH 用户名不能为空".to_string())?
+        .to_string();
+    let timeout = Duration::from_millis(req.timeout_ms.unwrap_or(10_000).clamp(2000, 30_000));
+    let keepalive_sec = req.anti_idle_sec.unwrap_or(20);
+    let initial_charset = TermCharset::parse(req.charset.as_deref());
 
-    if !authed {
-        return Err("SSH 认证被远端主机拒绝（请检查用户名、密码或私钥）".to_string());
-    }
+    let connected = connect_ssh_handle(&SshConnParams {
+        host: host.clone(),
+        port,
+        username: username.clone(),
+        password: req.password.clone(),
+        private_key_pem: req.private_key_pem.clone(),
+        key_passphrase: req.key_passphrase.clone(),
+        timeout,
+        keepalive_sec,
+        known_fingerprint: req.known_fingerprint.clone(),
+        trust_new_host: req.trust_new_host,
+        jump_host: req.jump_host.clone(),
+        jump_port: req.jump_port,
+        jump_username: req.jump_username.clone(),
+        jump_password: req.jump_password.clone(),
+        jump_private_key_pem: req.jump_private_key_pem.clone(),
+        jump_key_passphrase: req.jump_key_passphrase.clone(),
+    })
+    .await?;
+
+    let handle = connected.handle;
+    let jump_handle_arc = connected.jump_handle.map(|jh| Arc::new(AsyncMutex::new(jh)));
+    let host_key_type = connected.host_key_type;
+    let host_fingerprint = connected.host_fingerprint;
 
     let mut channel = handle
         .channel_open_session()
@@ -1375,18 +1602,6 @@ async fn open_ssh_session(
         .await
         .map_err(|e| format!("启动远端交互 Shell 失败：{e}"))?;
 
-    let (host_key_type, host_fingerprint) = tofu_slot
-        .lock()
-        .ok()
-        .and_then(|g| match g.as_ref() {
-            Some(TofuOutcome::Accepted {
-                key_type,
-                fingerprint,
-            }) => Some((Some(key_type.clone()), Some(fingerprint.clone()))),
-            _ => None,
-        })
-        .unwrap_or((None, None));
-
     let session_id = next_session_id();
     let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel::<TermCmd>();
     let handle_arc = Arc::new(AsyncMutex::new(handle));
@@ -1398,6 +1613,7 @@ async fn open_ssh_session(
             TermSessionEntry {
                 cmd_tx,
                 ssh_handle: Some(Arc::clone(&handle_arc)),
+                _jump_handle: jump_handle_arc,
                 recorder: Arc::clone(&recorder),
             },
         );
@@ -1474,10 +1690,16 @@ async fn open_ssh_session(
         });
     });
 
+    let title = if let Some(jh) = req.jump_host.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        format!("{username}@{host}:{port} (经 {jh})")
+    } else {
+        format!("{username}@{host}:{port}")
+    };
+
     Ok(TermSessionInfo {
         session_id,
         protocol: "ssh".to_string(),
-        title: format!("{username}@{host}:{port}"),
+        title,
         sftp_supported: true,
         host_fingerprint,
         host_key_type,
@@ -1525,6 +1747,7 @@ async fn open_telnet_session(
             TermSessionEntry {
                 cmd_tx,
                 ssh_handle: None,
+                _jump_handle: None,
                 recorder: Arc::clone(&recorder),
             },
         );
@@ -1713,6 +1936,7 @@ fn open_serial_session(
                 TermSessionEntry {
                     cmd_tx,
                     ssh_handle: None,
+                    _jump_handle: None,
                     recorder: Arc::clone(&recorder),
                 },
             );
@@ -1883,6 +2107,7 @@ fn open_local_shell_session(
                 TermSessionEntry {
                     cmd_tx,
                     ssh_handle: None,
+                    _jump_handle: None,
                     recorder: Arc::clone(&recorder),
                 },
             );
@@ -2102,6 +2327,7 @@ pub fn native_term_close(session_id: String) -> Result<(), String> {
         .lock()
         .map_err(|_| "终端会话锁异常".to_string())?
         .remove(&session_id);
+    stop_tunnels_for_session(&session_id);
     if let Some(e) = entry {
         if let Ok(mut g) = e.recorder.lock() {
             if let Some(mut rec) = g.take() {
@@ -2116,6 +2342,30 @@ pub fn native_term_close(session_id: String) -> Result<(), String> {
 // =============================================================================
 // SFTP over Existing Live SSH Session
 // =============================================================================
+
+pub fn encode_base64_bytes(bytes: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((triple >> 18) & 0x3F) as usize] as char);
+        out.push(TABLE[((triple >> 12) & 0x3F) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[((triple >> 6) & 0x3F) as usize] as char);
+        } else {
+            out.push('=');
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[(triple & 0x3F) as usize] as char);
+        } else {
+            out.push('=');
+        }
+    }
+    out
+}
 
 pub fn decode_base64_bytes(input: &str) -> Result<Vec<u8>, String> {
     let mut out = Vec::with_capacity(input.len() * 3 / 4);
@@ -2367,6 +2617,516 @@ pub async fn native_term_sftp_download_to_local(
 }
 
 // =============================================================================
+// SSH Port Forwarding Tunnels (-L Local & -D Dynamic SOCKS5 RFC 1928)
+// =============================================================================
+
+static TUNNEL_SEQ: AtomicU64 = AtomicU64::new(0);
+
+struct TunnelEntry {
+    tunnel_id: String,
+    session_id: String,
+    kind: String,
+    local_addr: String,
+    remote_addr: Option<String>,
+    stop_flag: Arc<AtomicBool>,
+    stop_notify: Arc<tokio::sync::Notify>,
+    active_conns: Arc<AtomicUsize>,
+    tx_bytes: Arc<AtomicU64>,
+    rx_bytes: Arc<AtomicU64>,
+}
+
+static TUNNELS: OnceLock<Mutex<HashMap<String, TunnelEntry>>> = OnceLock::new();
+
+fn tunnels_map() -> &'static Mutex<HashMap<String, TunnelEntry>> {
+    TUNNELS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn stop_tunnels_for_session(session_id: &str) {
+    if let Ok(mut m) = tunnels_map().lock() {
+        let ids: Vec<String> = m
+            .values()
+            .filter(|t| t.session_id == session_id)
+            .map(|t| t.tunnel_id.clone())
+            .collect();
+        for tid in ids {
+            if let Some(t) = m.remove(&tid) {
+                t.stop_flag.store(true, Ordering::SeqCst);
+                t.stop_notify.notify_waiters();
+            }
+        }
+    }
+}
+
+async fn socks5_handshake(stream: &mut TcpStream) -> Result<(String, u16), String> {
+    let mut hdr = [0u8; 2];
+    stream
+        .read_exact(&mut hdr)
+        .await
+        .map_err(|e| format!("SOCKS5 读取握手头失败：{e}"))?;
+    if hdr[0] != 0x05 {
+        return Err("仅支持 SOCKS5 协议".to_string());
+    }
+    let nmethods = hdr[1] as usize;
+    let mut methods = vec![0u8; nmethods];
+    stream
+        .read_exact(&mut methods)
+        .await
+        .map_err(|e| format!("SOCKS5 读取认证方式失败：{e}"))?;
+    // Respond: Version 5, No Auth (0x00)
+    stream
+        .write_all(&[0x05, 0x00])
+        .await
+        .map_err(|e| format!("SOCKS5 写入握手响应失败：{e}"))?;
+
+    let mut req_hdr = [0u8; 4];
+    stream
+        .read_exact(&mut req_hdr)
+        .await
+        .map_err(|e| format!("SOCKS5 读取请求头失败：{e}"))?;
+    if req_hdr[0] != 0x05 || req_hdr[1] != 0x01 {
+        let _ = stream
+            .write_all(&[0x05, 0x07, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
+            .await;
+        return Err("SOCKS5 仅支持 CONNECT 命令".to_string());
+    }
+
+    let host = match req_hdr[3] {
+        0x01 => {
+            let mut ip = [0u8; 4];
+            stream
+                .read_exact(&mut ip)
+                .await
+                .map_err(|e| format!("SOCKS5 IPv4 失败：{e}"))?;
+            std::net::Ipv4Addr::from(ip).to_string()
+        }
+        0x03 => {
+            let mut l = [0u8; 1];
+            stream
+                .read_exact(&mut l)
+                .await
+                .map_err(|e| format!("SOCKS5 域名长度失败：{e}"))?;
+            let mut name = vec![0u8; l[0] as usize];
+            stream
+                .read_exact(&mut name)
+                .await
+                .map_err(|e| format!("SOCKS5 域名读取失败：{e}"))?;
+            String::from_utf8_lossy(&name).into_owned()
+        }
+        0x04 => {
+            let mut ip6 = [0u8; 16];
+            stream
+                .read_exact(&mut ip6)
+                .await
+                .map_err(|e| format!("SOCKS5 IPv6 失败：{e}"))?;
+            std::net::Ipv6Addr::from(ip6).to_string()
+        }
+        _ => {
+            let _ = stream
+                .write_all(&[0x05, 0x08, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
+                .await;
+            return Err("SOCKS5 不支持的地址类型".to_string());
+        }
+    };
+
+    let mut pb = [0u8; 2];
+    stream
+        .read_exact(&mut pb)
+        .await
+        .map_err(|e| format!("SOCKS5 端口读取失败：{e}"))?;
+    let port = u16::from_be_bytes(pb);
+    Ok((host, port))
+}
+
+pub async fn native_term_tunnel_start(req: SshTunnelStartRequest) -> Result<SshTunnelInfo, String> {
+    let handle_arc = {
+        let m = sessions_map()
+            .lock()
+            .map_err(|_| "终端会话锁异常".to_string())?;
+        m.get(&req.session_id)
+            .and_then(|e| e.ssh_handle.clone())
+            .ok_or_else(|| "当前会话不是活跃的 SSH 连接，无法创建端口转发隧道".to_string())?
+    };
+
+    let kind = req.kind.trim().to_ascii_lowercase();
+    if kind != "local" && kind != "socks5" {
+        return Err("仅支持 local (-L) 或 socks5 (-D) 隧道类型".to_string());
+    }
+    let bind_host = req
+        .local_bind
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("127.0.0.1")
+        .to_string();
+    let bind_host_clean = validate_host(&bind_host)?;
+
+    let (remote_host, remote_port, remote_addr) = if kind == "local" {
+        let rh_raw = req
+            .remote_host
+            .as_deref()
+            .ok_or_else(|| "本地转发 (-L) 必须填写目标主机".to_string())?;
+        let rh = validate_host(rh_raw)?;
+        let rp = req
+            .remote_port
+            .filter(|&p| p > 0)
+            .ok_or_else(|| "本地转发 (-L) 必须填写有效目标端口".to_string())?;
+        let display = format!("{rh}:{rp}");
+        (Some(rh), Some(rp), Some(display))
+    } else {
+        (None, None, None)
+    };
+
+    let listen_addr = if bind_host_clean.contains(':') && !bind_host_clean.starts_with('[') {
+        format!("[{bind_host_clean}]:{}", req.local_port)
+    } else {
+        format!("{bind_host_clean}:{}", req.local_port)
+    };
+
+    let listener = tokio::net::TcpListener::bind(&listen_addr)
+        .await
+        .map_err(|e| format!("绑定本地监听端口 {listen_addr} 失败：{e}"))?;
+    let actual_local = listener
+        .local_addr()
+        .map(|a| a.to_string())
+        .unwrap_or(listen_addr);
+
+    let tid = format!("tun-{}", TUNNEL_SEQ.fetch_add(1, Ordering::SeqCst) + 1);
+    let stop_flag = Arc::new(AtomicBool::new(false));
+    let stop_notify = Arc::new(tokio::sync::Notify::new());
+    let active_conns = Arc::new(AtomicUsize::new(0));
+    let tx_bytes = Arc::new(AtomicU64::new(0));
+    let rx_bytes = Arc::new(AtomicU64::new(0));
+
+    let info = SshTunnelInfo {
+        tunnel_id: tid.clone(),
+        session_id: req.session_id.clone(),
+        kind: kind.clone(),
+        local_addr: actual_local.clone(),
+        remote_addr: remote_addr.clone(),
+        active_connections: 0,
+        tx_bytes: 0,
+        rx_bytes: 0,
+    };
+
+    if let Ok(mut m) = tunnels_map().lock() {
+        m.insert(
+            tid.clone(),
+            TunnelEntry {
+                tunnel_id: tid.clone(),
+                session_id: req.session_id.clone(),
+                kind: kind.clone(),
+                local_addr: actual_local,
+                remote_addr,
+                stop_flag: Arc::clone(&stop_flag),
+                stop_notify: Arc::clone(&stop_notify),
+                active_conns: Arc::clone(&active_conns),
+                tx_bytes: Arc::clone(&tx_bytes),
+                rx_bytes: Arc::clone(&rx_bytes),
+            },
+        );
+    }
+
+    tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                _ = stop_notify.notified() => break,
+                acc = listener.accept() => {
+                    let Ok((mut client_sock, peer_addr)) = acc else {
+                        break;
+                    };
+                    if stop_flag.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let h_arc = Arc::clone(&handle_arc);
+                    let k = kind.clone();
+                    let rh_opt = remote_host.clone();
+                    let rp_opt = remote_port;
+                    let ac = Arc::clone(&active_conns);
+                    let tx = Arc::clone(&tx_bytes);
+                    let rx = Arc::clone(&rx_bytes);
+
+                    tokio::spawn(async move {
+                        ac.fetch_add(1, Ordering::Relaxed);
+                        let target = if k == "socks5" {
+                            socks5_handshake(&mut client_sock).await.ok()
+                        } else {
+                            rh_opt.zip(rp_opt)
+                        };
+
+                        if let Some((dst_h, dst_p)) = target {
+                            let ch_res = {
+                                let h = h_arc.lock().await;
+                                h.channel_open_direct_tcpip(
+                                    dst_h,
+                                    dst_p as u32,
+                                    peer_addr.ip().to_string(),
+                                    peer_addr.port() as u32,
+                                )
+                                .await
+                            };
+                            match ch_res {
+                                Ok(ch) => {
+                                    if k == "socks5" {
+                                        let _ = client_sock
+                                            .write_all(&[0x05, 0x00, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
+                                            .await;
+                                    }
+                                    let mut ssh_stream = ch.into_stream();
+                                    if let Ok((up, down)) =
+                                        tokio::io::copy_bidirectional(&mut client_sock, &mut ssh_stream)
+                                            .await
+                                    {
+                                        tx.fetch_add(up, Ordering::Relaxed);
+                                        rx.fetch_add(down, Ordering::Relaxed);
+                                    }
+                                }
+                                Err(_) => {
+                                    if k == "socks5" {
+                                        let _ = client_sock
+                                            .write_all(&[0x05, 0x05, 0x00, 0x01, 0, 0, 0, 0, 0, 0])
+                                            .await;
+                                    }
+                                }
+                            }
+                        }
+                        ac.fetch_sub(1, Ordering::Relaxed);
+                    });
+                }
+            }
+        }
+    });
+
+    Ok(info)
+}
+
+pub fn native_term_tunnel_stop(tunnel_id: String) -> Result<(), String> {
+    let removed = tunnels_map()
+        .lock()
+        .map_err(|_| "隧道锁异常".to_string())?
+        .remove(&tunnel_id);
+    if let Some(t) = removed {
+        t.stop_flag.store(true, Ordering::SeqCst);
+        t.stop_notify.notify_waiters();
+    }
+    Ok(())
+}
+
+pub fn native_term_tunnel_list(session_id: Option<String>) -> Result<Vec<SshTunnelInfo>, String> {
+    let m = tunnels_map()
+        .lock()
+        .map_err(|_| "隧道锁异常".to_string())?;
+    let mut out: Vec<SshTunnelInfo> = m
+        .values()
+        .filter(|t| session_id.as_deref().is_none_or(|sid| t.session_id == sid))
+        .map(|t| SshTunnelInfo {
+            tunnel_id: t.tunnel_id.clone(),
+            session_id: t.session_id.clone(),
+            kind: t.kind.clone(),
+            local_addr: t.local_addr.clone(),
+            remote_addr: t.remote_addr.clone(),
+            active_connections: t.active_conns.load(Ordering::Relaxed),
+            tx_bytes: t.tx_bytes.load(Ordering::Relaxed),
+            rx_bytes: t.rx_bytes.load(Ordering::Relaxed),
+        })
+        .collect();
+    out.sort_by(|a, b| a.tunnel_id.cmp(&b.tunnel_id));
+    Ok(out)
+}
+
+// =============================================================================
+// Linux Real-Time Resource Monitor over Active SSH Session
+// =============================================================================
+
+pub fn parse_linux_stats_output(raw: &str, sampled_at_ms: u64) -> Result<LinuxStatsSnapshot, String> {
+    let mut section = "";
+    let mut kernel = String::new();
+    let mut uptime_sec = 0u64;
+    let mut load1 = 0.0f64;
+    let mut load5 = 0.0f64;
+    let mut load15 = 0.0f64;
+    let mut cpu_total_ticks = 0u64;
+    let mut cpu_idle_ticks = 0u64;
+    let mut mem_total_kb = 0u64;
+    let mut mem_avail_kb = 0u64;
+    let mut mem_free_kb = 0u64;
+    let mut mem_buffers_kb = 0u64;
+    let mut mem_cached_kb = 0u64;
+    let mut disk_total_kb = 0u64;
+    let mut disk_used_kb = 0u64;
+    let mut nics = Vec::new();
+
+    for line in raw.lines() {
+        let t = line.trim();
+        if t.starts_with("@@") && t.ends_with("@@") {
+            section = t;
+            continue;
+        }
+        if t.is_empty() {
+            continue;
+        }
+        match section {
+            "@@UNAME@@" => {
+                if kernel.is_empty() {
+                    kernel = t.to_string();
+                }
+            }
+            "@@UPTIME@@" => {
+                if let Some(first) = t.split_whitespace().next() {
+                    uptime_sec = first.parse::<f64>().unwrap_or(0.0) as u64;
+                }
+            }
+            "@@LOAD@@" => {
+                let mut it = t.split_whitespace();
+                load1 = it.next().and_then(|s| s.parse().ok()).unwrap_or(0.0);
+                load5 = it.next().and_then(|s| s.parse().ok()).unwrap_or(0.0);
+                load15 = it.next().and_then(|s| s.parse().ok()).unwrap_or(0.0);
+            }
+            "@@CPU@@" => {
+                if t.starts_with("cpu ") {
+                    let nums: Vec<u64> = t
+                        .split_whitespace()
+                        .skip(1)
+                        .filter_map(|s| s.parse::<u64>().ok())
+                        .collect();
+                    if nums.len() >= 4 {
+                        cpu_total_ticks = nums.iter().sum();
+                        cpu_idle_ticks = nums[3].saturating_add(nums.get(4).copied().unwrap_or(0));
+                    }
+                }
+            }
+            "@@MEM@@" => {
+                let mut parts = t.split_whitespace();
+                let key = parts.next().unwrap_or("");
+                let val = parts.next().and_then(|s| s.parse::<u64>().ok()).unwrap_or(0);
+                match key {
+                    "MemTotal:" => mem_total_kb = val,
+                    "MemAvailable:" => mem_avail_kb = val,
+                    "MemFree:" => mem_free_kb = val,
+                    "Buffers:" => mem_buffers_kb = val,
+                    "Cached:" => mem_cached_kb = val,
+                    _ => {}
+                }
+            }
+            "@@DISK@@" => {
+                let cols: Vec<&str> = t.split_whitespace().collect();
+                if cols.len() >= 5 {
+                    if let (Ok(tot), Ok(used)) = (cols[1].parse::<u64>(), cols[2].parse::<u64>()) {
+                        disk_total_kb = tot;
+                        disk_used_kb = used;
+                    }
+                }
+            }
+            "@@NET@@" => {
+                if let Some((iface, rest)) = t.split_once(':') {
+                    let name = iface.trim();
+                    if name == "lo" || name.is_empty() {
+                        continue;
+                    }
+                    let cols: Vec<&str> = rest.split_whitespace().collect();
+                    if cols.len() >= 9 {
+                        let rx = cols[0].parse::<u64>().unwrap_or(0);
+                        let tx = cols[8].parse::<u64>().unwrap_or(0);
+                        nics.push(LinuxNicCounters {
+                            name: name.to_string(),
+                            rx_bytes: rx,
+                            tx_bytes: tx,
+                        });
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    if mem_total_kb == 0 && cpu_total_ticks == 0 {
+        return Err("远端设备似乎不是标准 Linux 系统（未读取到 /proc/stat 与 /proc/meminfo）".to_string());
+    }
+    if mem_avail_kb == 0 && mem_total_kb > 0 {
+        mem_avail_kb = mem_free_kb
+            .saturating_add(mem_buffers_kb)
+            .saturating_add(mem_cached_kb)
+            .min(mem_total_kb);
+    }
+    let mem_used_pct = if mem_total_kb > 0 {
+        ((mem_total_kb.saturating_sub(mem_avail_kb)) as f64 / mem_total_kb as f64) * 100.0
+    } else {
+        0.0
+    };
+    let disk_used_pct = if disk_total_kb > 0 {
+        (disk_used_kb as f64 / disk_total_kb as f64) * 100.0
+    } else {
+        0.0
+    };
+
+    Ok(LinuxStatsSnapshot {
+        kernel: if kernel.is_empty() { "Linux".into() } else { kernel },
+        uptime_sec,
+        load1,
+        load5,
+        load15,
+        cpu_total_ticks,
+        cpu_idle_ticks,
+        mem_total_kb,
+        mem_avail_kb,
+        mem_used_pct: (mem_used_pct * 10.0).round() / 10.0,
+        disk_total_kb,
+        disk_used_kb,
+        disk_used_pct: (disk_used_pct * 10.0).round() / 10.0,
+        nics,
+        sampled_at_ms,
+    })
+}
+
+pub async fn native_term_linux_stats(session_id: String) -> Result<LinuxStatsSnapshot, String> {
+    let handle_arc = {
+        let m = sessions_map()
+            .lock()
+            .map_err(|_| "终端会话锁异常".to_string())?;
+        m.get(&session_id)
+            .and_then(|e| e.ssh_handle.clone())
+            .ok_or_else(|| "当前会话不是活跃的 SSH 连接".to_string())?
+    };
+
+    let mut ch = {
+        let h = handle_arc.lock().await;
+        h.channel_open_session()
+            .await
+            .map_err(|e| format!("打开监控通道失败：{e}"))?
+    };
+
+    const PROBE_CMD: &str = "sh -c 'echo @@UNAME@@; uname -sr 2>/dev/null; echo @@UPTIME@@; cat /proc/uptime 2>/dev/null; echo @@LOAD@@; cat /proc/loadavg 2>/dev/null; echo @@CPU@@; head -n 1 /proc/stat 2>/dev/null; echo @@MEM@@; head -n 6 /proc/meminfo 2>/dev/null; echo @@DISK@@; df -k / 2>/dev/null | tail -n 1; echo @@NET@@; cat /proc/net/dev 2>/dev/null'";
+    ch.exec(true, PROBE_CMD)
+        .await
+        .map_err(|e| format!("采集远端 Linux 指标失败：{e}"))?;
+
+    let mut buf = Vec::new();
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let rem = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if rem.is_zero() {
+            break;
+        }
+        match tokio::time::timeout(rem, ch.wait()).await {
+            Ok(Some(ChannelMsg::Data { data })) => {
+                if buf.len() < 65_536 {
+                    buf.extend_from_slice(&data);
+                }
+            }
+            Ok(Some(ChannelMsg::Eof)) | Ok(Some(ChannelMsg::Close)) | Ok(None) => break,
+            Ok(_) => {}
+            Err(_) => break,
+        }
+    }
+
+    let now_ms = std::time::SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let raw = String::from_utf8_lossy(&buf);
+    parse_linux_stats_output(&raw, now_ms)
+}
+
+// =============================================================================
 // Unit Tests
 // =============================================================================
 
@@ -2478,6 +3238,42 @@ mod tests {
         // Split lone 0xF2 across TCP chunks must also be dropped cleanly without corrupting next ASCII char
         assert_eq!(c4.decode(&[0xF2]), "");
         assert_eq!(c4.decode(b"login:"), "login:");
+    }
+
+    #[test]
+    fn parses_linux_proc_stats_snapshot() {
+        let sample = "\
+@@UNAME@@
+Linux 6.6.12-generic
+@@UPTIME@@
+86400.50 172000.00
+@@LOAD@@
+0.42 0.35 0.28 1/210 12345
+@@CPU@@
+cpu  1000 50 500 8450 100 0 0 0 0 0
+@@MEM@@
+MemTotal:        8000000 kB
+MemFree:         2000000 kB
+MemAvailable:    6000000 kB
+@@DISK@@
+/dev/sda1       100000000  25000000  75000000  25% /
+@@NET@@
+Inter-|   Receive | Transmit
+    lo: 1000 10 0 0 0 0 0 0 1000 10 0 0 0 0 0 0
+  eth0: 12345678 100 0 0 0 0 0 0 87654321 200 0 0 0 0 0 0
+";
+        let snap = parse_linux_stats_output(sample, 1_750_000_000_000).unwrap();
+        assert_eq!(snap.kernel, "Linux 6.6.12-generic");
+        assert_eq!(snap.uptime_sec, 86400);
+        assert!((snap.load1 - 0.42).abs() < 1e-6);
+        assert_eq!(snap.cpu_total_ticks, 10100);
+        assert_eq!(snap.cpu_idle_ticks, 8550);
+        assert!((snap.mem_used_pct - 25.0).abs() < 0.2);
+        assert!((snap.disk_used_pct - 25.0).abs() < 0.2);
+        assert_eq!(snap.nics.len(), 1);
+        assert_eq!(snap.nics[0].name, "eth0");
+        assert_eq!(snap.nics[0].rx_bytes, 12345678);
+        assert_eq!(snap.nics[0].tx_bytes, 87654321);
     }
 
     #[test]

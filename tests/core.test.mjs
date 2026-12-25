@@ -80,6 +80,12 @@ import {
 import { TOOL_MODULES, WEB_TOOLS } from '../src/data/tools.ts';
 import { analyzeConfig, formatLintHtml, formatLintMarkdown, SAMPLE_CISCO_CONFIG, SAMPLE_HUAWEI_CONFIG } from '../src/utils/configLint.ts';
 import { RECIPE_PRESETS, runRecipe } from '../src/utils/codecRecipe.ts';
+import { matchesSharkFilter, summarizeSharkPackets } from '../src/utils/sharkFilter.ts';
+import {
+  applyWorkspaceBackup,
+  buildWorkspaceBackup,
+  scrubSensitiveFields,
+} from '../src/utils/workspaceBackup.ts';
 
 describe('subnet math', () => {
   it('computes IPv4 CIDR, RFC 3021 /31, and /32', () => {
@@ -342,7 +348,7 @@ describe('neteng offline helpers (v1.1.0)', () => {
     assert.ok(html.includes('&lt;script&gt;'));
     assert.ok(!html.includes('<script>x</script>'));
     assert.equal(TOOL_MODULES.length, 6);
-    assert.equal(WEB_TOOLS.length, 42);
+    assert.equal(WEB_TOOLS.length, 45);
     for (const id of [
       'lan-scan',
       'port-scan',
@@ -712,5 +718,121 @@ describe('terminal safety, quick buttons, highlighter & timestamper (v3.0.0-alph
     assert.ok(!md.includes('202.97.1.1'));
     const tsv = formatMtrTsv([mkHop(1, '202.97.1.1', 0, 10.5)], false);
     assert.ok(tsv.includes('202.97.1.1'));
+  });
+
+  it('evaluates Wireshark-style display filters and summarizes Shark captures', () => {
+    const pkts = [
+      {
+        no: 1,
+        tsMs: 1000,
+        relSec: 0,
+        src: '10.0.0.5',
+        dst: '140.82.114.6',
+        srcPort: 54321,
+        dstPort: 443,
+        protocol: 'TLSv1.3',
+        length: 517,
+        info: 'Client Hello SNI=api.github.com',
+        expert: null,
+        streamKey: 'tcp|10.0.0.5:54321|140.82.114.6:443',
+        tlsSni: 'api.github.com',
+        dnsQuery: null,
+      },
+      {
+        no: 2,
+        tsMs: 1200,
+        relSec: 0.2,
+        src: '140.82.114.6',
+        dst: '10.0.0.5',
+        srcPort: 443,
+        dstPort: 54321,
+        protocol: 'TCP',
+        length: 54,
+        info: '[TCP RST] 443 -> 54321 [RST, ACK]',
+        expert: 'rst',
+        streamKey: 'tcp|10.0.0.5:54321|140.82.114.6:443',
+        tlsSni: null,
+        dnsQuery: null,
+      },
+      {
+        no: 3,
+        tsMs: 1300,
+        relSec: 0.3,
+        src: '08:35:71:2e:49:13',
+        dst: '01:80:c2:00:00:0e',
+        srcPort: null,
+        dstPort: null,
+        protocol: 'LLDP',
+        length: 128,
+        info: 'Switch=CORE-SW01 Port=GE1/0/24',
+        expert: null,
+        streamKey: null,
+        tlsSni: null,
+        dnsQuery: null,
+      },
+    ];
+
+    assert.equal(pkts.filter((p) => matchesSharkFilter(p, 'tls && sni contains github')).length, 1);
+    assert.equal(pkts.filter((p) => matchesSharkFilter(p, 'tcp.rst')).length, 1);
+    assert.equal(pkts.filter((p) => matchesSharkFilter(p, 'lldp || tcp.rst')).length, 2);
+    assert.equal(pkts.filter((p) => matchesSharkFilter(p, 'ip == 10.0.0.5 && !tcp.rst')).length, 1);
+
+    const st = summarizeSharkPackets(pkts);
+    assert.equal(st.total, 3);
+    assert.equal(st.anomalyCount, 1);
+    assert.deepEqual(st.uniqueSnis, ['api.github.com']);
+  });
+
+  it('exports and restores workspace config while strictly scrubbing all credentials', () => {
+    const store = new Map();
+    const mockStorage = {
+      getItem: (k) => (store.has(k) ? store.get(k) : null),
+      setItem: (k, v) => store.set(k, v),
+    };
+    mockStorage.setItem('np_v3_pinned_tools', JSON.stringify(['terminal', 'shark']));
+    mockStorage.setItem(
+      'np_v3_term_profiles_v2',
+      JSON.stringify([
+        {
+          id: 'p1',
+          name: 'CORE-SW01',
+          host: '10.0.0.1',
+          username: 'admin',
+          password: 'SUPER_SECRET_PASSWORD',
+          privateKeyPem: '-----BEGIN OPENSSH PRIVATE KEY-----',
+          snmpCommunity: 'private123',
+        },
+      ]),
+    );
+    mockStorage.setItem('np_v3_proxy_url', JSON.stringify('http://alice:topsecret@127.0.0.1:7890'));
+    mockStorage.setItem(
+      'np_v3_monitor_targets_v1',
+      JSON.stringify([{ host: '223.5.5.5', webhookUrl: 'https://oapi.dingtalk.com/robot/send?access_token=abc', apiToken: 'tok-999' }]),
+    );
+
+    const backup = buildWorkspaceBackup(
+      mockStorage,
+      ['overview', 'terminal', 'monitor', 'network'],
+      '3.0.0-alpha.17',
+    );
+    const json = JSON.stringify(backup);
+    assert.ok(!json.includes('SUPER_SECRET_PASSWORD'));
+    assert.ok(!json.includes('BEGIN OPENSSH PRIVATE KEY'));
+    assert.ok(!json.includes('private123'));
+    assert.ok(!json.includes('topsecret'));
+    assert.ok(!json.includes('access_token=abc'));
+    assert.ok(!json.includes('tok-999'));
+    assert.ok(json.includes('CORE-SW01'));
+    assert.ok(json.includes('http://127.0.0.1:7890'));
+
+    const targetStore = new Map();
+    const targetStorage = {
+      getItem: (k) => (targetStore.has(k) ? targetStore.get(k) : null),
+      setItem: (k, v) => targetStore.set(k, v),
+    };
+    const res = applyWorkspaceBackup(targetStorage, json, ['overview', 'terminal', 'network']);
+    assert.equal(res.restoredKeys, 3);
+    assert.deepEqual(JSON.parse(targetStorage.getItem('np_v3_pinned_tools')), ['terminal', 'shark']);
+    assert.deepEqual(scrubSensitiveFields({ a: 1, secretKey: 'x' }), { a: 1 });
   });
 });

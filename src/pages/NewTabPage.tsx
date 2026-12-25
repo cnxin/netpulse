@@ -41,18 +41,6 @@ const PROBE_OPTION: LaunchOption = {
   keywords: ['ping', 'tcping', 'mtr', 'traceroute', '连通', '诊断', '路由追踪', '丢包'],
 };
 
-const SHARK_UPCOMING: LaunchOption = {
-  id: 'shark-preview',
-  path: '/tools/capture',
-  title: '网卡底层抓包仪 (NetPulse Shark)',
-  shortTitle: 'Shark 抓包',
-  subtitle: 'Wireshark 经典三栏：本机 Npcap/BPF + SSH 远端 tcpdump + PCAPNG 分析（点击先用 HTTP 抓包）',
-  module: 'debug',
-  badge: 'v3.1 规划',
-  upcoming: true,
-  keywords: ['shark', 'wireshark', 'pcap', 'pcapng', 'tcpdump', '抓包', '报文'],
-};
-
 function toLaunchOption(t: WebToolMeta): LaunchOption {
   return {
     id: t.id,
@@ -79,7 +67,7 @@ const CatIcon: React.FC<{ id: ModuleId; size?: number }> = ({ id, size = 15 }) =
 };
 
 export const NewTabPage: React.FC = () => {
-  const { navigate, pinnedToolIds, toast } = useApp();
+  const { navigate, pinnedToolIds } = useApp();
   const tabScope = useTabScope();
   const [query, setQuery] = useState('');
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -92,7 +80,7 @@ export const NewTabPage: React.FC = () => {
   }, [tabScope?.isActive]);
 
   const allOptions = useMemo<LaunchOption[]>(() => {
-    return [PROBE_OPTION, ...WEB_TOOLS.map(toLaunchOption), SHARK_UPCOMING];
+    return [PROBE_OPTION, ...WEB_TOOLS.map(toLaunchOption)];
   }, []);
 
   const pinnedOptions = useMemo<LaunchOption[]>(() => {
@@ -129,9 +117,6 @@ export const NewTabPage: React.FC = () => {
   const flatHits = useMemo(() => grouped.flatMap((g) => g.items), [grouped]);
 
   const pickOption = (opt: LaunchOption) => {
-    if (opt.upcoming) {
-      toast('NetPulse Shark 底层抓包仪将于 v3.1.0 上线，已先为你打开当前 HTTP 抓包与活跃连接');
-    }
     navigate(opt.path);
   };
 
@@ -207,7 +192,9 @@ export const NewTabPage: React.FC = () => {
                     <span className="tool-icon accent" style={{ width: 28, height: 28, borderRadius: 8 }}>
                       {opt.isProbe ? <Activity size={15} /> : <ToolGlyph id={opt.id} size={15} />}
                     </span>
-                    <span className="tool-card-title" style={{ fontSize: 13, margin: 0 }}>{opt.shortTitle}</span>
+                    <span className="tool-card-title" style={{ fontSize: 13, margin: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={opt.title}>
+                      {opt.title}
+                    </span>
                   </span>
                   <Pill sq>{opt.badge}</Pill>
                 </div>
@@ -249,8 +236,8 @@ export const NewTabPage: React.FC = () => {
                       <span style={{ color: 'var(--muted)', display: 'inline-flex', flexShrink: 0 }}>
                         {opt.isProbe ? <Activity size={14} /> : opt.upcoming ? <Sparkles size={14} style={{ color: 'var(--accent)' }} /> : <ToolGlyph id={opt.id} size={14} />}
                       </span>
-                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontWeight: 500 }}>
-                        {opt.shortTitle}
+                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontWeight: 500 }} title={opt.title}>
+                        {opt.title}
                       </span>
                     </span>
                     <Pill tone={opt.upcoming ? 'accent' : 'neutral'} sq>{opt.upcoming ? 'v3.1' : opt.badge}</Pill>

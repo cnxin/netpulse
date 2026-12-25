@@ -357,6 +357,12 @@ export interface TermOpenRequest {
   antiIdleSec?: number;
   knownFingerprint?: string;
   trustNewHost?: boolean;
+  jumpHost?: string;
+  jumpPort?: number;
+  jumpUsername?: string;
+  jumpPassword?: string;
+  jumpPrivateKeyPem?: string;
+  jumpKeyPassphrase?: string;
   cols?: number;
   rows?: number;
   timeoutMs?: number;
@@ -388,6 +394,247 @@ export interface SftpDownloadResult {
   savedPath: string;
   bytes: number;
 }
+
+export interface SshTunnelStartRequest {
+  sessionId: string;
+  kind: 'local' | 'socks5';
+  localBind?: string;
+  localPort: number;
+  remoteHost?: string;
+  remotePort?: number;
+}
+
+export interface SshTunnelInfo {
+  tunnelId: string;
+  sessionId: string;
+  kind: 'local' | 'socks5';
+  localAddr: string;
+  remoteAddr: string | null;
+  activeConnections: number;
+  txBytes: number;
+  rxBytes: number;
+}
+
+export interface LinuxNicCounters {
+  name: string;
+  rxBytes: number;
+  txBytes: number;
+}
+
+export interface LinuxStatsSnapshot {
+  kernel: string;
+  uptimeSec: number;
+  load1: number;
+  load5: number;
+  load15: number;
+  cpuTotalTicks: number;
+  cpuIdleTicks: number;
+  memTotalKb: number;
+  memAvailKb: number;
+  memUsedPct: number;
+  diskTotalKb: number;
+  diskUsedKb: number;
+  diskUsedPct: number;
+  nics: LinuxNicCounters[];
+  sampledAtMs: number;
+}
+
+export interface SharkEnvInfo {
+  os: string;
+  localCaptureAvailable: boolean;
+  driverName: string;
+  driverVersion: string | null;
+  installHint: string | null;
+  installUrl: string | null;
+  remoteSshSupported: boolean;
+  capturing: boolean;
+  sourceLabel: string | null;
+  bufferedCount: number;
+}
+
+export interface SharkInterface {
+  name: string;
+  description: string;
+  addresses: string[];
+  isLoopback: boolean;
+  isUp: boolean;
+}
+
+export interface SharkPacketSummary {
+  no: number;
+  tsMs: number;
+  relSec: number;
+  src: string;
+  dst: string;
+  srcPort: number | null;
+  dstPort: number | null;
+  protocol: string;
+  length: number;
+  info: string;
+  expert: string | null;
+  streamKey: string | null;
+  tlsSni: string | null;
+  dnsQuery: string | null;
+}
+
+export interface SharkField {
+  label: string;
+  value: string;
+  startByte: number;
+  endByte: number;
+}
+
+export interface SharkLayer {
+  name: string;
+  protoKey: string;
+  startByte: number;
+  endByte: number;
+  fields: SharkField[];
+}
+
+export interface SharkPacketDetail {
+  summary: SharkPacketSummary;
+  linkType: number;
+  origLen: number;
+  layers: SharkLayer[];
+  rawHex: string;
+}
+
+export interface SharkStreamChunk {
+  packetNo: number;
+  tsMs: number;
+  direction: 'c2s' | 's2c';
+  src: string;
+  dst: string;
+  bytesLen: number;
+  text: string;
+  hex: string;
+}
+
+export interface SharkFollowStreamResult {
+  streamKey: string;
+  protocol: string;
+  clientEndpoint: string;
+  serverEndpoint: string;
+  totalPackets: number;
+  c2sBytes: number;
+  s2cBytes: number;
+  chunks: SharkStreamChunk[];
+}
+
+export interface SharkImportResult {
+  format: string;
+  packets: SharkPacketSummary[];
+  totalBuffered: number;
+  truncated: boolean;
+}
+
+export interface SharkSaveResult {
+  savedPath: string;
+  packetCount: number;
+  bytes: number;
+}
+
+export type SharkStreamEvent =
+  | { event: 'started'; data: { source: string; linkType: number } }
+  | { event: 'batch'; data: { packets: SharkPacketSummary[]; totalBuffered: number; dropped: number } }
+  | { event: 'status'; data: { message: string } }
+  | { event: 'stopped'; data: { reason: string; totalBuffered: number } }
+  | { event: 'error'; data: { message: string } };
+
+export interface SharkLocalStartRequest {
+  interface: string;
+  bpfFilter?: string;
+  promiscuous?: boolean;
+  snaplen?: number;
+}
+
+export interface SharkSshStartRequest {
+  host: string;
+  port?: number;
+  username: string;
+  password?: string;
+  privateKeyPem?: string;
+  keyPassphrase?: string;
+  jumpHost?: string;
+  jumpPort?: number;
+  jumpUsername?: string;
+  jumpPassword?: string;
+  jumpPrivateKeyPem?: string;
+  jumpKeyPassphrase?: string;
+  interface?: string;
+  bpfFilter?: string;
+  useSudo?: boolean;
+  timeoutMs?: number;
+}
+
+export interface BatchTargetInput {
+  id: string;
+  name: string;
+  host: string;
+  port?: number;
+  protocol?: 'ssh' | 'telnet';
+  vendor?: string;
+  username?: string;
+  password?: string;
+  privateKeyPem?: string;
+  keyPassphrase?: string;
+}
+
+export interface BatchExecRequest {
+  targets: BatchTargetInput[];
+  commands: string[];
+  defaultUsername?: string;
+  defaultPassword?: string;
+  defaultPrivateKeyPem?: string;
+  defaultKeyPassphrase?: string;
+  jumpHost?: string;
+  jumpPort?: number;
+  jumpUsername?: string;
+  jumpPassword?: string;
+  jumpPrivateKeyPem?: string;
+  jumpKeyPassphrase?: string;
+  concurrency?: number;
+  connectTimeoutMs?: number;
+  commandTimeoutMs?: number;
+  disablePaging?: boolean;
+}
+
+export interface BatchCommandOutput {
+  command: string;
+  output: string;
+  durationMs: number;
+  ok: boolean;
+  error: string | null;
+}
+
+export interface BatchHostResult {
+  targetId: string;
+  name: string;
+  host: string;
+  port: number;
+  protocol: string;
+  vendor: string;
+  ok: boolean;
+  durationMs: number;
+  error: string | null;
+  commands: BatchCommandOutput[];
+}
+
+export interface BatchExecSummary {
+  totalHosts: number;
+  succeededHosts: number;
+  failedHosts: number;
+  cancelled: boolean;
+  totalDurationMs: number;
+  results: BatchHostResult[];
+}
+
+export type BatchExecEvent =
+  | { event: 'started'; data: { totalHosts: number; totalCommands: number } }
+  | { event: 'hostStarted'; data: { targetId: string; name: string; host: string } }
+  | { event: 'hostDone'; data: { result: BatchHostResult } }
+  | { event: 'finished'; data: { summary: BatchExecSummary } };
 
 export interface NativePingResult {
   ok: boolean;
@@ -843,6 +1090,24 @@ export interface DiscoveryResult {
   note: string | null;
 }
 
+export interface DhcpServerOffer {
+  serverId: string;
+  sourceIp: string;
+  offeredIp: string;
+  subnetMask: string | null;
+  router: string | null;
+  dnsServers: string[];
+  leaseSec: number | null;
+}
+
+export interface RogueDhcpResult {
+  supported: boolean;
+  rogueDetected: boolean;
+  servers: DhcpServerOffer[];
+  elapsedMs: number;
+  note: string | null;
+}
+
 export interface IpMatrixEntry {
   ip: string;
   label: string;
@@ -1025,6 +1290,8 @@ export const nativeBridge = {
     invoke<WebhookAlertResult>('native_send_webhook', { req }),
   discoverServices: (durationMs = 2400, customService?: string) =>
     invoke<DiscoveryResult>('native_discover_services', { durationMs, customService }),
+  rogueDhcpProbe: (timeoutMs = 2400) =>
+    invoke<RogueDhcpResult>('native_rogue_dhcp_probe', { timeoutMs }),
   ipMatrixScan: (
     rawSpec: string,
     ports: number[],
@@ -1211,4 +1478,41 @@ export const nativeBridge = {
     invoke<number>('native_term_sftp_upload_base64', { sessionId, remotePath, contentBase64 }),
   termSftpDownloadToLocal: (sessionId: string, remotePath: string) =>
     invoke<SftpDownloadResult>('native_term_sftp_download_to_local', { sessionId, remotePath }),
+  termTunnelStart: (req: SshTunnelStartRequest) =>
+    invoke<SshTunnelInfo>('native_term_tunnel_start', { req }),
+  termTunnelStop: (tunnelId: string) => invoke<void>('native_term_tunnel_stop', { tunnelId }),
+  termTunnelList: (sessionId?: string) =>
+    invoke<SshTunnelInfo[]>('native_term_tunnel_list', { sessionId }),
+  termLinuxStats: (sessionId: string) =>
+    invoke<LinuxStatsSnapshot>('native_term_linux_stats', { sessionId }),
+  sharkEnvInfo: () => invoke<SharkEnvInfo>('native_shark_env_info'),
+  sharkListInterfaces: () => invoke<SharkInterface[]>('native_shark_list_interfaces'),
+  sharkStartLocalStream: (req: SharkLocalStartRequest, onEvent: (ev: SharkStreamEvent) => void) => {
+    const channel = new Channel<SharkStreamEvent>();
+    channel.onmessage = onEvent;
+    return invoke<void>('native_shark_start_local_stream', { req, onEvent: channel });
+  },
+  sharkStartSshStream: (req: SharkSshStartRequest, onEvent: (ev: SharkStreamEvent) => void) => {
+    const channel = new Channel<SharkStreamEvent>();
+    channel.onmessage = onEvent;
+    return invoke<void>('native_shark_start_ssh_stream', { req, onEvent: channel });
+  },
+  sharkStop: () => invoke<number>('native_shark_stop'),
+  sharkClear: () => invoke<void>('native_shark_clear'),
+  sharkPacketDetail: (packetNo: number) =>
+    invoke<SharkPacketDetail>('native_shark_packet_detail', { packetNo }),
+  sharkFollowStream: (streamKey: string) =>
+    invoke<SharkFollowStreamResult>('native_shark_follow_stream', { streamKey }),
+  sharkImportBase64: (contentBase64: string, sourceName?: string) =>
+    invoke<SharkImportResult>('native_shark_import_base64', { contentBase64, sourceName }),
+  sharkExportPcapngBase64: (packetNos?: number[]) =>
+    invoke<string>('native_shark_export_pcapng_base64', { packetNos }),
+  sharkSavePcapngFile: (suggestedName: string, packetNos?: number[]) =>
+    invoke<SharkSaveResult>('native_shark_save_pcapng_file', { suggestedName, packetNos }),
+  batchExecStream: (req: BatchExecRequest, onEvent: (ev: BatchExecEvent) => void) => {
+    const channel = new Channel<BatchExecEvent>();
+    channel.onmessage = onEvent;
+    return invoke<BatchExecSummary>('native_batch_exec_stream', { req, onEvent: channel });
+  },
+  batchCancel: () => invoke<void>('native_batch_cancel'),
 };

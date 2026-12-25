@@ -52,6 +52,9 @@ const CapturePage = lazy(() => import('./pages/tools/CapturePage').then((m) => (
 const AssetsPage = lazy(() => import('./pages/tools/AssetsPage').then((m) => ({ default: m.AssetsPage })));
 const WifiInfoPage = lazy(() => import('./pages/tools/WifiInfoPage').then((m) => ({ default: m.WifiInfoPage })));
 const TerminalPage = lazy(() => import('./pages/tools/TerminalPage').then((m) => ({ default: m.TerminalPage })));
+const SharkPage = lazy(() => import('./pages/tools/SharkPage').then((m) => ({ default: m.SharkPage })));
+const CutoverOpsPage = lazy(() => import('./pages/tools/CutoverOpsPage').then((m) => ({ default: m.CutoverOpsPage })));
+const CheckupPage = lazy(() => import('./pages/tools/CheckupPage').then((m) => ({ default: m.CheckupPage })));
 
 function renderPathPage(p: string): React.ReactNode {
   if (p === '/new-tab') return <NewTabPage />;
@@ -104,6 +107,9 @@ function renderPathPage(p: string): React.ReactNode {
       case 'assets': return <AssetsPage />;
       case 'wifi-info': return <WifiInfoPage />;
       case 'terminal': return <TerminalPage />;
+      case 'shark': return <SharkPage />;
+      case 'cutover-ops': return <CutoverOpsPage />;
+      case 'net-checkup': return <CheckupPage />;
       default: return <ToolboxPage />;
     }
   }

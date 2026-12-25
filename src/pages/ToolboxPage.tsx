@@ -112,7 +112,7 @@ export const ToolboxPage: React.FC = () => {
         style={{ width: '100%', height: 34, paddingLeft: 32, paddingRight: kw ? 28 : 10, borderRadius: 10 }}
         value={kw}
         onChange={(e) => setKw(e.target.value)}
-        placeholder={`搜索全部 ${WEB_TOOLS.length} 个工具...`}
+        placeholder={`搜索全部 ${WEB_TOOLS.length + 1} 个工具...`}
       />
       {kw && (
         <button
@@ -237,7 +237,7 @@ export const ToolboxPage: React.FC = () => {
                 />
                 {activeMod.title}
                 <span style={{ fontSize: 12.5, fontWeight: 500, color: 'var(--muted)' }}>
-                  {moduleTools.length} 项
+                  {activeMod.id === 'diag' ? moduleTools.length + 1 : moduleTools.length} 项
                 </span>
               </h1>
               <p className="page-subtitle">{activeMod.subtitle}</p>
@@ -303,8 +303,8 @@ export const ToolboxPage: React.FC = () => {
         title="工具箱"
         subtitle={
           isNative
-            ? `${TOOL_MODULES.length} 大功能模块 · 共 ${WEB_TOOLS.length} 个网络诊断与运维工具，点击模块进入专注视图`
-            : `${TOOL_MODULES.length} 大功能模块 · 共 ${WEB_TOOLS.length} 个网络与开发工具，点击模块进入专注视图`
+            ? `${TOOL_MODULES.length} 大功能模块 · 共 ${WEB_TOOLS.length + 1} 个网络诊断与运维工具，点击模块进入专注视图`
+            : `${TOOL_MODULES.length} 大功能模块 · 共 ${WEB_TOOLS.length + 1} 个网络与开发工具，点击模块进入专注视图`
         }
         actions={searchBox}
       />
@@ -347,7 +347,7 @@ export const ToolboxPage: React.FC = () => {
                 <ToolGlyph id={t.id} size={15} />
               </span>
               <div style={{ minWidth: 0, flex: 1 }}>
-                <div className="recent-card-title">{t.shortTitle}</div>
+                <div className="recent-card-title" title={t.title}>{t.title}</div>
                 <div className="recent-card-sub">{t.mode === 'offline' ? '纯离线' : t.mode === 'native' ? '本地直连' : '联网'}</div>
               </div>
             </a>

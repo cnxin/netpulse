@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Download,
   ExternalLink,
@@ -7,8 +7,15 @@ import {
   RotateCw,
   ShieldCheck,
   Trash2,
+  Upload,
 } from 'lucide-react';
 import { RELEASES_URL, REPO_URL, WEB_VERSION } from '../data/tools';
+import {
+  BACKUP_CATEGORIES,
+  applyWorkspaceBackup,
+  buildWorkspaceBackup,
+  type BackupCategoryId,
+} from '../utils/workspaceBackup';
 import { useApp } from '../context/AppContext';
 import {
   isTauriNative,
@@ -57,6 +64,10 @@ export const SettingsPage: React.FC = () => {
   const [checkInfo, setCheckInfo] = useState<UpdateCheckInfo | null>(null);
   const [verified, setVerified] = useState<VerifiedDownload | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [backupCats, setBackupCats] = useState<BackupCategoryId[]>(() =>
+    BACKUP_CATEGORIES.map((c) => c.id),
+  );
+  const backupFileRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
     if (!native) return;
@@ -153,6 +164,51 @@ export const SettingsPage: React.FC = () => {
     } catch (e) {
       toast(e instanceof Error ? e.message : String(e));
     }
+  };
+
+  const toggleBackupCat = (id: BackupCategoryId) => {
+    setBackupCats((prev) =>
+      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id],
+    );
+  };
+
+  const handleExportWorkspace = () => {
+    if (backupCats.length === 0) {
+      toast('请至少勾选一项要导出的配置');
+      return;
+    }
+    const payload = buildWorkspaceBackup(
+      window.localStorage,
+      backupCats,
+      runtime?.appVersion ?? WEB_VERSION,
+    );
+    const blob = new Blob([JSON.stringify(payload, null, 2)], {
+      type: 'application/json;charset=utf-8',
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `netpulse-workspace-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    toast(`已导出 ${Object.keys(payload.data).length} 项无凭证工作台配置`);
+  };
+
+  const handleImportWorkspace = (file: File) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const res = applyWorkspaceBackup(
+          window.localStorage,
+          String(reader.result ?? ''),
+          backupCats.length > 0 ? backupCats : undefined,
+        );
+        toast(`已恢复 ${res.restoredKeys} 项配置，刷新页面或重新打开对应工具即可生效`);
+      } catch (e) {
+        toast(e instanceof Error ? e.message : String(e));
+      }
+    };
+    reader.readAsText(file);
   };
 
   const os = runtime?.os ?? '';
@@ -445,6 +501,76 @@ export const SettingsPage: React.FC = () => {
             </div>
           </div>
         )}
+      </div>
+
+      {/* Workspace Config Backup & Restore (Strictly Credential-Free) */}
+      <div className="card">
+        <div className="row-wrap" style={{ justifyContent: 'space-between', alignItems: 'center', gap: 10, marginBottom: 10 }}>
+          <div>
+            <div className="row" style={{ gap: 8 }}>
+              <span style={{ fontWeight: 700, fontSize: 15 }}>工作台配置备份与恢复</span>
+              <Pill tone="ok">零凭证脱敏</Pill>
+            </div>
+            <div style={{ fontSize: 12, color: 'var(--muted)', marginTop: 3 }}>
+              跨设备换机一键迁移首页固定工具、设备台账、终端无密码档案/快捷按钮/高亮规则与监控目标；严格递归过滤任何密码、私钥、口令与 Webhook 密钥。
+            </div>
+          </div>
+          <div className="row-wrap" style={{ gap: 6 }}>
+            <input
+              ref={backupFileRef}
+              type="file"
+              accept=".json,application/json"
+              style={{ display: 'none' }}
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (f) handleImportWorkspace(f);
+                e.target.value = '';
+              }}
+            />
+            <button type="button" className="btn btn-sm" onClick={handleExportWorkspace}>
+              <Download size={13} /> 导出配置 JSON
+            </button>
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              onClick={() => backupFileRef.current?.click()}
+            >
+              <Upload size={13} /> 导入恢复配置
+            </button>
+          </div>
+        </div>
+
+        <div className="grid-2" style={{ gap: 8 }}>
+          {BACKUP_CATEGORIES.map((cat) => {
+            const checked = backupCats.includes(cat.id);
+            return (
+              <label
+                key={cat.id}
+                style={{
+                  display: 'flex',
+                  alignItems: 'flex-start',
+                  gap: 8,
+                  padding: '8px 10px',
+                  borderRadius: 8,
+                  border: `1px solid ${checked ? 'color-mix(in srgb, var(--accent) 45%, var(--border))' : 'var(--border)'}`,
+                  background: checked ? 'color-mix(in srgb, var(--accent) 5%, transparent)' : 'var(--bg-elev)',
+                  cursor: 'pointer',
+                }}
+              >
+                <input
+                  type="checkbox"
+                  checked={checked}
+                  onChange={() => toggleBackupCat(cat.id)}
+                  style={{ marginTop: 3 }}
+                />
+                <div style={{ minWidth: 0 }}>
+                  <div style={{ fontWeight: 600, fontSize: 12.8 }}>{cat.label}</div>
+                  <div style={{ fontSize: 11.5, color: 'var(--muted)', marginTop: 2 }}>{cat.description}</div>
+                </div>
+              </label>
+            );
+          })}
+        </div>
       </div>
 
       <div className="card">

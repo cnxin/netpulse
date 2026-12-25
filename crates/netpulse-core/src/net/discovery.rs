@@ -40,6 +40,28 @@ pub struct DiscoveryResult {
     pub note: Option<String>,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DhcpServerOffer {
+    pub server_id: String,
+    pub source_ip: String,
+    pub offered_ip: String,
+    pub subnet_mask: Option<String>,
+    pub router: Option<String>,
+    pub dns_servers: Vec<String>,
+    pub lease_sec: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RogueDhcpResult {
+    pub supported: bool,
+    pub rogue_detected: bool,
+    pub servers: Vec<DhcpServerOffer>,
+    pub elapsed_ms: u64,
+    pub note: Option<String>,
+}
+
 /// Builds a DNS-SD PTR query packet with the QU (unicast response) bit (`0x8001`) set
 /// so Bonjour/Avahi responders reply directly to our unprivileged ephemeral UDP port.
 pub fn build_mdns_ptr_query(name: &str) -> Vec<u8> {
@@ -414,6 +436,206 @@ pub async fn native_discover_services(
     })
 }
 
+// =============================================================================
+// Rogue DHCP Broadcast Probe (UDP 68 -> 255.255.255.255:67)
+// =============================================================================
+
+pub fn build_dhcp_discover(xid: u32, mac: [u8; 6]) -> Vec<u8> {
+    let mut pkt = vec![0u8; 240];
+    pkt[0] = 1; // BOOTREQUEST
+    pkt[1] = 1; // Ethernet
+    pkt[2] = 6; // MAC length
+    pkt[4..8].copy_from_slice(&xid.to_be_bytes());
+    pkt[10..12].copy_from_slice(&0x8000u16.to_be_bytes()); // BROADCAST flag so replies broadcast back
+    pkt[28..34].copy_from_slice(&mac);
+    pkt[236..240].copy_from_slice(&[99, 130, 83, 99]); // DHCP magic cookie
+    // Option 53: DHCP Discover (1)
+    pkt.extend_from_slice(&[53, 1, 1]);
+    // Option 55: Parameter Request List (Mask, Router, DNS, Lease)
+    pkt.extend_from_slice(&[55, 4, 1, 3, 6, 51]);
+    // Option 255: End
+    pkt.push(255);
+    pkt
+}
+
+pub fn parse_dhcp_offer(
+    pkt: &[u8],
+    expected_xid: u32,
+    source_ip: &str,
+) -> Option<DhcpServerOffer> {
+    if pkt.len() < 244 || pkt[0] != 2 || pkt[236..240] != [99, 130, 83, 99] {
+        return None;
+    }
+    let xid = u32::from_be_bytes([pkt[4], pkt[5], pkt[6], pkt[7]]);
+    if xid != expected_xid {
+        return None;
+    }
+    let offered_ip = Ipv4Addr::new(pkt[16], pkt[17], pkt[18], pkt[19]).to_string();
+    let mut is_offer = false;
+    let mut server_id: Option<String> = None;
+    let mut subnet_mask: Option<String> = None;
+    let mut router: Option<String> = None;
+    let mut dns_servers = Vec::new();
+    let mut lease_sec: Option<u32> = None;
+
+    let mut idx = 240usize;
+    while idx < pkt.len() {
+        let code = pkt[idx];
+        if code == 255 {
+            break;
+        }
+        if code == 0 {
+            idx += 1;
+            continue;
+        }
+        if idx + 1 >= pkt.len() {
+            break;
+        }
+        let olen = pkt[idx + 1] as usize;
+        let vs = idx + 2;
+        let ve = (vs + olen).min(pkt.len());
+        let val = &pkt[vs..ve];
+        match code {
+            53 if val.first() == Some(&2) => is_offer = true,
+            54 if val.len() == 4 => {
+                server_id = Some(Ipv4Addr::new(val[0], val[1], val[2], val[3]).to_string());
+            }
+            1 if val.len() == 4 => {
+                subnet_mask = Some(Ipv4Addr::new(val[0], val[1], val[2], val[3]).to_string());
+            }
+            3 if val.len() >= 4 => {
+                router = Some(Ipv4Addr::new(val[0], val[1], val[2], val[3]).to_string());
+            }
+            6 if val.len() >= 4 => {
+                for c in val.as_chunks::<4>().0 {
+                    dns_servers.push(Ipv4Addr::new(c[0], c[1], c[2], c[3]).to_string());
+                }
+            }
+            51 if val.len() == 4 => {
+                lease_sec = Some(u32::from_be_bytes([val[0], val[1], val[2], val[3]]));
+            }
+            _ => {}
+        }
+        idx = ve;
+    }
+
+    if !is_offer {
+        return None;
+    }
+
+    Some(DhcpServerOffer {
+        server_id: server_id.unwrap_or_else(|| source_ip.to_string()),
+        source_ip: source_ip.to_string(),
+        offered_ip,
+        subnet_mask,
+        router,
+        dns_servers,
+        lease_sec,
+    })
+}
+
+pub async fn native_rogue_dhcp_probe(timeout_ms: Option<u64>) -> Result<RogueDhcpResult, String> {
+    let dur = Duration::from_millis(timeout_ms.unwrap_or(2400).clamp(1000, 6000));
+    let started = Instant::now();
+
+    let sock_res = (|| -> Result<UdpSocket, String> {
+        let s = socket2::Socket::new(
+            socket2::Domain::IPV4,
+            socket2::Type::DGRAM,
+            Some(socket2::Protocol::UDP),
+        )
+        .map_err(|e| format!("创建 UDP 套接字失败：{e}"))?;
+        let _ = s.set_reuse_address(true);
+        let _ = s.set_broadcast(true);
+        let _ = s.set_nonblocking(true);
+        let bind_addr = std::net::SocketAddr::from(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 68));
+        s.bind(&bind_addr.into())
+            .map_err(|e| format!("绑定 UDP 68 端口受限（需管理员/root 权限或已被系统 DHCP 客户端占用）：{e}"))?;
+        let std_udp: std::net::UdpSocket = s.into();
+        UdpSocket::from_std(std_udp).map_err(|e| format!("转换异步 UDP 套接字失败：{e}"))
+    })();
+
+    let sock = match sock_res {
+        Ok(s) => s,
+        Err(reason) => {
+            return Ok(RogueDhcpResult {
+                supported: false,
+                rogue_detected: false,
+                servers: Vec::new(),
+                elapsed_ms: started.elapsed().as_millis() as u64,
+                note: Some(reason),
+            });
+        }
+    };
+
+    let seed = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0x4E50_1234);
+    let xid = (seed as u32) ^ 0x4E50_5333;
+    // Locally administered unicast synthetic MAC (02:4E:50:xx:xx:xx) so we never disturb host's real lease
+    let mac = [
+        0x02,
+        0x4E,
+        0x50,
+        ((seed >> 16) & 0xFF) as u8,
+        ((seed >> 8) & 0xFF) as u8,
+        (seed & 0xFF) as u8,
+    ];
+    let discover = build_dhcp_discover(xid, mac);
+    let bcast = SocketAddrV4::new(Ipv4Addr::BROADCAST, 67);
+    if let Err(e) = sock.send_to(&discover, bcast).await {
+        return Ok(RogueDhcpResult {
+            supported: false,
+            rogue_detected: false,
+            servers: Vec::new(),
+            elapsed_ms: started.elapsed().as_millis() as u64,
+            note: Some(format!("发送 DHCPDISCOVER 广播失败：{e}")),
+        });
+    }
+
+    let mut offers: HashMap<String, DhcpServerOffer> = HashMap::new();
+    let deadline = tokio::time::Instant::now() + dur;
+    let mut buf = [0u8; 1500];
+
+    loop {
+        let rem = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if rem.is_zero() {
+            break;
+        }
+        match tokio::time::timeout(rem, sock.recv_from(&mut buf)).await {
+            Ok(Ok((n, src))) => {
+                if let Some(offer) = parse_dhcp_offer(&buf[..n], xid, &src.ip().to_string()) {
+                    offers.insert(offer.server_id.clone(), offer);
+                }
+            }
+            _ => break,
+        }
+    }
+
+    let mut servers: Vec<DhcpServerOffer> = offers.into_values().collect();
+    servers.sort_by(|a, b| a.server_id.cmp(&b.server_id));
+    let rogue_detected = servers.len() > 1;
+    let note = if rogue_detected {
+        Some(format!(
+            "警告：同一广播域发现 {} 台 DHCP 服务器同时响应，疑似存在私接小路由器或冲突 DHCP！",
+            servers.len()
+        ))
+    } else if servers.is_empty() {
+        Some("广播域内未收到 DHCP Offer（可能采用静态 IP、DHCP Snooping 限速或防火墙拦截 UDP 68）".to_string())
+    } else {
+        None
+    };
+
+    Ok(RogueDhcpResult {
+        supported: true,
+        rogue_detected,
+        servers,
+        elapsed_ms: started.elapsed().as_millis() as u64,
+        note,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -453,5 +675,34 @@ mod tests {
         assert_eq!(acc.ptrs.len(), 1);
         assert_eq!(acc.ptrs[0].0, "_ssh._tcp.local");
         assert_eq!(acc.ptrs[0].1, "nas._ssh._tcp.local");
+    }
+
+    #[test]
+    fn builds_dhcp_discover_and_parses_offer() {
+        let xid = 0x1122_3344;
+        let disc = build_dhcp_discover(xid, [0x02, 0x4e, 0x50, 0x01, 0x02, 0x03]);
+        assert!(disc.len() > 245);
+        assert_eq!(&disc[236..240], &[99, 130, 83, 99]);
+
+        let mut offer = vec![0u8; 240];
+        offer[0] = 2;
+        offer[4..8].copy_from_slice(&xid.to_be_bytes());
+        offer[16..20].copy_from_slice(&[192, 168, 1, 128]);
+        offer[236..240].copy_from_slice(&[99, 130, 83, 99]);
+        offer.extend_from_slice(&[53, 1, 2]); // DHCPOFFER
+        offer.extend_from_slice(&[54, 4, 192, 168, 1, 1]); // Server ID
+        offer.extend_from_slice(&[1, 4, 255, 255, 255, 0]); // Mask
+        offer.extend_from_slice(&[3, 4, 192, 168, 1, 1]); // Router
+        offer.extend_from_slice(&[6, 8, 223, 5, 5, 5, 119, 29, 29, 29]); // DNS
+        offer.extend_from_slice(&[51, 4, 0, 0, 0x0e, 0x10]); // 3600s
+        offer.push(255);
+
+        let parsed = parse_dhcp_offer(&offer, xid, "192.168.1.1").unwrap();
+        assert_eq!(parsed.server_id, "192.168.1.1");
+        assert_eq!(parsed.offered_ip, "192.168.1.128");
+        assert_eq!(parsed.subnet_mask.as_deref(), Some("255.255.255.0"));
+        assert_eq!(parsed.router.as_deref(), Some("192.168.1.1"));
+        assert_eq!(parsed.dns_servers, vec!["223.5.5.5", "119.29.29.29"]);
+        assert_eq!(parsed.lease_sec, Some(3600));
     }
 }

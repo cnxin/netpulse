@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Activity,
   Bookmark,
   Check,
   ChevronDown,
@@ -7,6 +8,7 @@ import {
   ChevronUp,
   Columns2,
   Copy,
+  Cpu,
   Download,
   Edit3,
   FileCode2,
@@ -32,13 +34,16 @@ import {
   Trash2,
   Upload,
   Usb,
+  Waypoints,
   X,
 } from 'lucide-react';
 import {
   isTauriNative,
   nativeBridge,
+  type LinuxStatsSnapshot,
   type SerialPortRow,
   type SftpFileEntry,
+  type SshTunnelInfo,
   type TermCharset,
   type TermOpenRequest,
 } from '../../services/nativeBridge';
@@ -430,6 +435,12 @@ export const TerminalPage: React.FC = () => {
   const [password, setPassword] = useState('');
   const [privateKeyPem, setPrivateKeyPem] = useState('');
   const [keyPassphrase, setKeyPassphrase] = useState('');
+  // Optional SSH ProxyJump bastion (all credentials in-memory only)
+  const [showJumpBox, setShowJumpBox] = useState(false);
+  const [jumpHost, setJumpHost] = useState('');
+  const [jumpPort, setJumpPort] = useState('22');
+  const [jumpUsername, setJumpUsername] = useState('');
+  const [jumpPassword, setJumpPassword] = useState('');
   const [serialPorts, setSerialPorts] = useState<SerialPortRow[]>([]);
   const [serialPort, setSerialPort] = useState('');
   const [baudRate, setBaudRate] = useState(9600);
@@ -522,6 +533,22 @@ export const TerminalPage: React.FC = () => {
 
   // SFTP drawer state
   const [sftpOpen, setSftpOpen] = useState(false);
+
+  // SSH Port Forwarding Tunnels (-L / -D) modal state
+  const [tunnelModalOpen, setTunnelModalOpen] = useState(false);
+  const [tunnels, setTunnels] = useState<SshTunnelInfo[]>([]);
+  const [tunKind, setTunKind] = useState<'local' | 'socks5'>('local');
+  const [tunLocalBind, setTunLocalBind] = useState('127.0.0.1');
+  const [tunLocalPort, setTunLocalPort] = useState('13306');
+  const [tunRemoteHost, setTunRemoteHost] = useState('127.0.0.1');
+  const [tunRemotePort, setTunRemotePort] = useState('3306');
+  const [tunErr, setTunErr] = useState<string | null>(null);
+
+  // Linux Real-Time Resource Sidebar (reuses live SSH handle)
+  const [linuxMonOpen, setLinuxMonOpen] = useState(false);
+  const [linuxStats, setLinuxStats] = useState<LinuxStatsSnapshot | null>(null);
+  const [prevLinuxStats, setPrevLinuxStats] = useState<LinuxStatsSnapshot | null>(null);
+  const [linuxMonErr, setLinuxMonErr] = useState<string | null>(null);
   const [sftpPath, setSftpPath] = useState('.');
   const [sftpEntries, setSftpEntries] = useState<SftpFileEntry[]>([]);
   const [sftpLoading, setSftpLoading] = useState(false);
@@ -844,6 +871,12 @@ export const TerminalPage: React.FC = () => {
       } else {
         req.password = password;
       }
+      if (jumpHost.trim()) {
+        req.jumpHost = jumpHost.trim();
+        req.jumpPort = Number(jumpPort) || 22;
+        if (jumpUsername.trim()) req.jumpUsername = jumpUsername.trim();
+        if (jumpPassword) req.jumpPassword = jumpPassword;
+      }
     } else if (protocol === 'telnet') {
       req.host = host.trim();
       req.port = Number(port) || 23;
@@ -874,6 +907,7 @@ export const TerminalPage: React.FC = () => {
       if (activeId === sessionId) {
         setActiveId(next.length > 0 ? next[next.length - 1].sessionId : null);
         setSftpOpen(false);
+        setLinuxMonOpen(false);
         setEditingFile(null);
         if (next.length === 0) {
           setShowConnectForm(true);
@@ -1552,6 +1586,114 @@ export const TerminalPage: React.FC = () => {
     toast(`已向 ${targets.length} 个终端广播命令`);
   };
 
+  const refreshTunnels = useCallback(async (sid?: string) => {
+    if (!native) return;
+    try {
+      const list = await nativeBridge.termTunnelList(sid);
+      setTunnels(list);
+    } catch {
+      // ignore
+    }
+  }, [native]);
+
+  useEffect(() => {
+    if (!tunnelModalOpen || !activeId) return;
+    void refreshTunnels(activeId);
+    const id = window.setInterval(() => void refreshTunnels(activeId), 2000);
+    return () => window.clearInterval(id);
+  }, [tunnelModalOpen, activeId, refreshTunnels]);
+
+  const activeIsOpenSsh = Boolean(
+    activeTab && activeTab.sftpSupported && activeTab.status === 'open',
+  );
+
+  useEffect(() => {
+    if (!linuxMonOpen || !activeIsOpenSsh || !activeId || !native) return;
+    let cancelled = false;
+    const poll = async () => {
+      try {
+        const snap = await nativeBridge.termLinuxStats(activeId);
+        if (cancelled) return;
+        setLinuxMonErr(null);
+        setLinuxStats((prev) => {
+          setPrevLinuxStats(prev);
+          return snap;
+        });
+      } catch (e) {
+        if (!cancelled) {
+          setLinuxMonErr(e instanceof Error ? e.message : String(e));
+        }
+      }
+    };
+    void poll();
+    const timer = window.setInterval(() => void poll(), 3000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [linuxMonOpen, activeIsOpenSsh, activeId, native]);
+
+  const linuxCpuPct = useMemo(() => {
+    if (!linuxStats || !prevLinuxStats) return null;
+    const dTotal = linuxStats.cpuTotalTicks - prevLinuxStats.cpuTotalTicks;
+    const dIdle = linuxStats.cpuIdleTicks - prevLinuxStats.cpuIdleTicks;
+    if (dTotal <= 0) return null;
+    return Math.max(0, Math.min(100, ((dTotal - dIdle) / dTotal) * 100));
+  }, [linuxStats, prevLinuxStats]);
+
+  const linuxNicRates = useMemo(() => {
+    if (!linuxStats) return [];
+    const dtSec = prevLinuxStats
+      ? Math.max(0.5, (linuxStats.sampledAtMs - prevLinuxStats.sampledAtMs) / 1000)
+      : null;
+    return linuxStats.nics.map((nic) => {
+      const prev = prevLinuxStats?.nics.find((p) => p.name === nic.name);
+      const rxMbps =
+        prev && dtSec && nic.rxBytes >= prev.rxBytes
+          ? ((nic.rxBytes - prev.rxBytes) * 8) / (dtSec * 1_000_000)
+          : null;
+      const txMbps =
+        prev && dtSec && nic.txBytes >= prev.txBytes
+          ? ((nic.txBytes - prev.txBytes) * 8) / (dtSec * 1_000_000)
+          : null;
+      return { ...nic, rxMbps, txMbps };
+    });
+  }, [linuxStats, prevLinuxStats]);
+
+  const startSshTunnel = async () => {
+    if (!activeId) return;
+    setTunErr(null);
+    try {
+      const lp = Number(tunLocalPort);
+      if (!Number.isInteger(lp) || lp < 1 || lp > 65535) {
+        setTunErr('本地监听端口必须为 1–65535');
+        return;
+      }
+      await nativeBridge.termTunnelStart({
+        sessionId: activeId,
+        kind: tunKind,
+        localBind: tunLocalBind.trim() || '127.0.0.1',
+        localPort: lp,
+        remoteHost: tunKind === 'local' ? tunRemoteHost.trim() : undefined,
+        remotePort: tunKind === 'local' ? Number(tunRemotePort) || undefined : undefined,
+      });
+      await refreshTunnels(activeId);
+      toast(tunKind === 'socks5' ? `已启动 SOCKS5 隧道 127.0.0.1:${lp}` : `已启动本地转发隧道 :${lp}`);
+    } catch (e) {
+      setTunErr(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const stopSshTunnel = async (tid: string) => {
+    try {
+      await nativeBridge.termTunnelStop(tid);
+      await refreshTunnels(activeId ?? undefined);
+      toast('已关闭 SSH 隧道');
+    } catch (e) {
+      toast(e instanceof Error ? e.message : String(e));
+    }
+  };
+
   const paneHeight: string | number = zenMode ? '100%' : 440;
 
   return (
@@ -1574,14 +1716,40 @@ export const TerminalPage: React.FC = () => {
                   {showConnectForm ? '收起新建连接' : '新建会话'}
                 </button>
                 {activeTab && activeTab.sftpSupported && activeTab.status === 'open' && (
-                  <button
-                    type="button"
-                    className={`btn btn-sm${sftpOpen ? ' btn-primary' : ''}`}
-                    onClick={toggleSftp}
-                  >
-                    <FolderOpen size={14} />
-                    {sftpOpen ? '关闭 SFTP' : 'SFTP 文件管理'}
-                  </button>
+                  <>
+                    <button
+                      type="button"
+                      className={`btn btn-sm${sftpOpen ? ' btn-primary' : ''}`}
+                      onClick={() => {
+                        if (!sftpOpen) setLinuxMonOpen(false);
+                        toggleSftp();
+                      }}
+                    >
+                      <FolderOpen size={14} />
+                      {sftpOpen ? '关闭 SFTP' : 'SFTP 文件管理'}
+                    </button>
+                    <button
+                      type="button"
+                      className={`btn btn-sm${tunnelModalOpen ? ' btn-primary' : ''}`}
+                      onClick={() => setTunnelModalOpen(true)}
+                    >
+                      <Waypoints size={14} />
+                      隧道 (-L/-D){tunnels.length > 0 ? ` (${tunnels.length})` : ''}
+                    </button>
+                    <button
+                      type="button"
+                      className={`btn btn-sm${linuxMonOpen ? ' btn-primary' : ''}`}
+                      onClick={() => {
+                        setLinuxMonOpen((v) => {
+                          if (!v) setSftpOpen(false);
+                          return !v;
+                        });
+                      }}
+                    >
+                      <Activity size={14} />
+                      {linuxMonOpen ? '关闭监控' : 'Linux 监控'}
+                    </button>
+                  </>
                 )}
               </div>
             ) : undefined
@@ -1761,6 +1929,59 @@ export const TerminalPage: React.FC = () => {
                   </div>
                 </div>
               )}
+
+              {/* Collapsible SSH ProxyJump Bastion */}
+              <div style={{ paddingTop: 6, borderTop: '1px dashed var(--border)' }}>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => setShowJumpBox((v) => !v)}
+                >
+                  <Waypoints size={13} />
+                  {showJumpBox ? '收起跳板机 (ProxyJump)' : jumpHost.trim() ? `跳板机：${jumpHost}` : '配置跳板机 (SSH ProxyJump，可选)'}
+                </button>
+                {showJumpBox && (
+                  <div className="grid-4" style={{ marginTop: 8, gap: 8 }}>
+                    <div>
+                      <label className="field-label">跳板机 IP / 域名</label>
+                      <input
+                        className="input mono"
+                        value={jumpHost}
+                        onChange={(e) => setJumpHost(e.target.value)}
+                        placeholder="bastion.corp.local"
+                      />
+                    </div>
+                    <div>
+                      <label className="field-label">跳板机端口</label>
+                      <input
+                        className="input mono"
+                        value={jumpPort}
+                        onChange={(e) => setJumpPort(e.target.value)}
+                        placeholder="22"
+                      />
+                    </div>
+                    <div>
+                      <label className="field-label">跳板机用户名（留空同目标）</label>
+                      <input
+                        className="input mono"
+                        value={jumpUsername}
+                        onChange={(e) => setJumpUsername(e.target.value)}
+                        placeholder={username || 'admin'}
+                      />
+                    </div>
+                    <div>
+                      <label className="field-label">跳板机密码（仅内存使用）</label>
+                      <input
+                        type="password"
+                        className="input mono"
+                        value={jumpPassword}
+                        onChange={(e) => setJumpPassword(e.target.value)}
+                        placeholder="留空则复用目标凭证"
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
             </div>
           )}
 
@@ -2777,8 +2998,8 @@ export const TerminalPage: React.FC = () => {
             style={{
               display: 'grid',
               gridTemplateColumns:
-                sftpOpen && activeTab?.sftpSupported
-                  ? 'minmax(0, 1.35fr) minmax(300px, 0.9fr)'
+                (sftpOpen || linuxMonOpen) && activeTab?.sftpSupported
+                  ? 'minmax(0, 1.35fr) minmax(290px, 0.85fr)'
                   : splitMode === 'split' && secondaryTab
                     ? 'minmax(0, 1fr) minmax(0, 1fr)'
                     : 'minmax(0, 1fr)',
@@ -2830,8 +3051,8 @@ export const TerminalPage: React.FC = () => {
               })}
             </div>
 
-            {/* Secondary split pane (when split mode enabled and SFTP closed) */}
-            {!(sftpOpen && activeTab?.sftpSupported) && splitMode === 'split' && secondaryTab && (
+            {/* Secondary split pane (when split mode enabled and side panes closed) */}
+            {!((sftpOpen || linuxMonOpen) && activeTab?.sftpSupported) && splitMode === 'split' && secondaryTab && (
               <div style={{ minWidth: 0, display: 'flex', flexDirection: 'column', gap: 6 }}>
                 <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
                   <select
@@ -2889,6 +3110,143 @@ export const TerminalPage: React.FC = () => {
                     }}
                   />
                 </div>
+              </div>
+            )}
+
+            {/* Linux Real-Time Resource Monitor Side Pane */}
+            {linuxMonOpen && !sftpOpen && activeTab?.sftpSupported && (
+              <div
+                style={{
+                  border: '1px solid var(--border)',
+                  borderRadius: 10,
+                  background: 'var(--surface-2)',
+                  padding: 12,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 10,
+                  height: zenMode ? '100%' : 440,
+                  overflowY: 'auto',
+                  minWidth: 0,
+                }}
+              >
+                <div className="row" style={{ justifyContent: 'space-between', gap: 6 }}>
+                  <div className="row" style={{ gap: 6, fontWeight: 700, fontSize: 13 }}>
+                    <Cpu size={14} style={{ color: 'var(--accent)' }} />
+                    <span>Linux 实时状态监控 (3s)</span>
+                  </div>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => setLinuxMonOpen(false)}
+                  >
+                    <X size={13} />
+                  </button>
+                </div>
+
+                {linuxMonErr ? (
+                  <Banner tone="warn">{linuxMonErr}</Banner>
+                ) : !linuxStats ? (
+                  <div style={{ fontSize: 12.5, color: 'var(--muted)', padding: 12 }}>
+                    正在通过当前 SSH 通道采集 /proc 与网卡计数...
+                  </div>
+                ) : (
+                  <div className="stack" style={{ gap: 10, fontSize: 12.2 }}>
+                    <div style={{ padding: 8, borderRadius: 8, background: 'var(--bg-elev)' }}>
+                      <div className="mono" style={{ fontWeight: 600 }}>{linuxStats.kernel}</div>
+                      <div style={{ color: 'var(--muted)', fontSize: 11.5, marginTop: 2 }}>
+                        运行 {Math.floor(linuxStats.uptimeSec / 86400)} 天 {Math.floor((linuxStats.uptimeSec % 86400) / 3600)} 小时 {Math.floor((linuxStats.uptimeSec % 3600) / 60)} 分
+                      </div>
+                    </div>
+
+                    <div>
+                      <div className="row" style={{ justifyContent: 'space-between', marginBottom: 4 }}>
+                        <span>CPU 占用</span>
+                        <span className="mono" style={{ fontWeight: 700 }}>
+                          {linuxCpuPct !== null ? `${linuxCpuPct.toFixed(1)}%` : '采样中...'}
+                        </span>
+                      </div>
+                      <div style={{ height: 7, borderRadius: 99, background: 'var(--border)', overflow: 'hidden' }}>
+                        <div
+                          style={{
+                            width: `${Math.min(100, linuxCpuPct ?? 0)}%`,
+                            height: '100%',
+                            background: (linuxCpuPct ?? 0) > 85 ? 'var(--err)' : 'var(--accent)',
+                            transition: 'width .3s',
+                          }}
+                        />
+                      </div>
+                      <div className="mono" style={{ fontSize: 11, color: 'var(--muted)', marginTop: 4 }}>
+                        Load: {linuxStats.load1.toFixed(2)} / {linuxStats.load5.toFixed(2)} / {linuxStats.load15.toFixed(2)}
+                      </div>
+                    </div>
+
+                    <div>
+                      <div className="row" style={{ justifyContent: 'space-between', marginBottom: 4 }}>
+                        <span>内存使用</span>
+                        <span className="mono" style={{ fontWeight: 700 }}>
+                          {linuxStats.memUsedPct.toFixed(1)}% ({((linuxStats.memTotalKb - linuxStats.memAvailKb) / 1048576).toFixed(2)} / {(linuxStats.memTotalKb / 1048576).toFixed(2)} GB)
+                        </span>
+                      </div>
+                      <div style={{ height: 7, borderRadius: 99, background: 'var(--border)', overflow: 'hidden' }}>
+                        <div
+                          style={{
+                            width: `${Math.min(100, linuxStats.memUsedPct)}%`,
+                            height: '100%',
+                            background: linuxStats.memUsedPct > 85 ? 'var(--err)' : 'var(--ok)',
+                            transition: 'width .3s',
+                          }}
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <div className="row" style={{ justifyContent: 'space-between', marginBottom: 4 }}>
+                        <span>根分区 / 磁盘</span>
+                        <span className="mono" style={{ fontWeight: 700 }}>
+                          {linuxStats.diskUsedPct.toFixed(1)}% ({(linuxStats.diskUsedKb / 1048576).toFixed(1)} / {(linuxStats.diskTotalKb / 1048576).toFixed(1)} GB)
+                        </span>
+                      </div>
+                      <div style={{ height: 7, borderRadius: 99, background: 'var(--border)', overflow: 'hidden' }}>
+                        <div
+                          style={{
+                            width: `${Math.min(100, linuxStats.diskUsedPct)}%`,
+                            height: '100%',
+                            background: linuxStats.diskUsedPct > 88 ? 'var(--err)' : 'var(--warn)',
+                          }}
+                        />
+                      </div>
+                    </div>
+
+                    <div>
+                      <div style={{ fontWeight: 700, marginBottom: 5 }}>网卡实时速率</div>
+                      {linuxNicRates.length === 0 ? (
+                        <div style={{ color: 'var(--muted)' }}>未读取到非回环网卡</div>
+                      ) : (
+                        <div className="stack" style={{ gap: 5 }}>
+                          {linuxNicRates.slice(0, 6).map((n) => (
+                            <div
+                              key={n.name}
+                              style={{
+                                padding: '6px 8px',
+                                borderRadius: 6,
+                                background: 'var(--bg-elev)',
+                                display: 'flex',
+                                justifyContent: 'space-between',
+                                alignItems: 'center',
+                              }}
+                            >
+                              <span className="mono" style={{ fontWeight: 600 }}>{n.name}</span>
+                              <span className="mono" style={{ fontSize: 11.2, color: 'var(--muted)' }}>
+                                ↓ {n.rxMbps !== null ? `${n.rxMbps.toFixed(2)} Mbps` : '—'} · ↑{' '}
+                                {n.txMbps !== null ? `${n.txMbps.toFixed(2)} Mbps` : '—'}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
               </div>
             )}
 
@@ -3853,6 +4211,160 @@ export const TerminalPage: React.FC = () => {
           onClose={() => setImportProfileOpen(false)}
           onImport={handleImportProfilesJson}
         />
+      )}
+
+      {/* SSH Port Forwarding Tunnels (-L Local / -D Dynamic SOCKS5) Modal */}
+      {tunnelModalOpen && activeTab && (
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            background: 'rgba(15, 23, 42, 0.55)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            zIndex: 1000,
+            padding: 16,
+          }}
+          onClick={() => setTunnelModalOpen(false)}
+        >
+          <div
+            className="card"
+            onClick={(e) => e.stopPropagation()}
+            style={{ width: 'min(640px, 95vw)', maxHeight: '85vh', overflowY: 'auto' }}
+          >
+            <div className="row" style={{ justifyContent: 'space-between', marginBottom: 10 }}>
+              <div className="row" style={{ gap: 8, fontWeight: 700, fontSize: 15 }}>
+                <Waypoints size={16} style={{ color: 'var(--accent)' }} />
+                <span>SSH 端口转发隧道（复用当前会话：{activeTab.title}）</span>
+              </div>
+              <button type="button" className="btn btn-sm" onClick={() => setTunnelModalOpen(false)}>
+                <X size={13} /> 关闭
+              </button>
+            </div>
+
+            {tunErr && <Banner tone="err">{tunErr}</Banner>}
+
+            <div className="stack" style={{ gap: 10, marginTop: 8 }}>
+              <div className="seg-tabs">
+                <button
+                  type="button"
+                  className={`seg-tab${tunKind === 'local' ? ' active' : ''}`}
+                  onClick={() => {
+                    setTunKind('local');
+                    setTunLocalPort('13306');
+                  }}
+                >
+                  -L 本地端口转发（映射内网 Web / DB）
+                </button>
+                <button
+                  type="button"
+                  className={`seg-tab${tunKind === 'socks5' ? ' active' : ''}`}
+                  onClick={() => {
+                    setTunKind('socks5');
+                    setTunLocalPort('10808');
+                  }}
+                >
+                  -D 动态 SOCKS5 代理（一键穿透内网）
+                </button>
+              </div>
+
+              <div className="row-wrap" style={{ gap: 8 }}>
+                <input
+                  className="input mono"
+                  style={{ width: 120 }}
+                  value={tunLocalBind}
+                  onChange={(e) => setTunLocalBind(e.target.value)}
+                  placeholder="127.0.0.1"
+                />
+                <input
+                  className="input mono"
+                  style={{ width: 90 }}
+                  value={tunLocalPort}
+                  onChange={(e) => setTunLocalPort(e.target.value)}
+                  placeholder="本地端口"
+                />
+                {tunKind === 'local' && (
+                  <>
+                    <span style={{ color: 'var(--muted)' }}>→</span>
+                    <input
+                      className="input mono"
+                      style={{ flex: '1 1 150px' }}
+                      value={tunRemoteHost}
+                      onChange={(e) => setTunRemoteHost(e.target.value)}
+                      placeholder="内网目标 IP (如 10.0.1.50)"
+                    />
+                    <input
+                      className="input mono"
+                      style={{ width: 82 }}
+                      value={tunRemotePort}
+                      onChange={(e) => setTunRemotePort(e.target.value)}
+                      placeholder="目标端口"
+                    />
+                  </>
+                )}
+                <button type="button" className="btn btn-primary btn-sm" onClick={() => void startSshTunnel()}>
+                  <Plus size={13} /> 启动隧道
+                </button>
+              </div>
+
+              <div style={{ fontSize: 12, color: 'var(--muted)' }}>
+                {tunKind === 'socks5'
+                  ? `启动后浏览器或 curl 可直接配置 socks5h://${tunLocalBind}:${tunLocalPort} 访问远端内网（SSH 会话断开时自动释放端口）。`
+                  : `启动后访问本机 ${tunLocalBind}:${tunLocalPort} 将通过当前 SSH 加密转发至 ${tunRemoteHost}:${tunRemotePort}。`}
+              </div>
+
+              <div style={{ borderTop: '1px solid var(--border)', paddingTop: 10 }}>
+                <div style={{ fontWeight: 700, fontSize: 13, marginBottom: 6 }}>
+                  活跃隧道列表 ({tunnels.length})
+                </div>
+                {tunnels.length === 0 ? (
+                  <div style={{ fontSize: 12.5, color: 'var(--muted)', padding: 10 }}>
+                    当前会话尚未创建任何端口转发隧道。
+                  </div>
+                ) : (
+                  <div className="stack" style={{ gap: 6 }}>
+                    {tunnels.map((t) => (
+                      <div
+                        key={t.tunnelId}
+                        style={{
+                          padding: '8px 10px',
+                          borderRadius: 8,
+                          background: 'var(--bg-elev)',
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          alignItems: 'center',
+                          gap: 8,
+                        }}
+                      >
+                        <div>
+                          <div className="row" style={{ gap: 6 }}>
+                            <Pill tone={t.kind === 'socks5' ? 'violet' : 'accent'} sq>
+                              {t.kind === 'socks5' ? '-D SOCKS5' : '-L LOCAL'}
+                            </Pill>
+                            <span className="mono" style={{ fontWeight: 600 }}>
+                              {t.localAddr} {t.remoteAddr ? `→ ${t.remoteAddr}` : '→ 动态路由'}
+                            </span>
+                          </div>
+                          <div className="mono" style={{ fontSize: 11.5, color: 'var(--muted)', marginTop: 3 }}>
+                            活跃连接: {t.activeConnections} · ↑ {formatBytes(t.txBytes)} · ↓ {formatBytes(t.rxBytes)}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          className="btn btn-danger btn-sm"
+                          onClick={() => void stopSshTunnel(t.tunnelId)}
+                        >
+                          停止
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

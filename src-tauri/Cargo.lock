@@ -2408,7 +2408,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b76d3d67eb285f611b14654cd097f52eb7e83acc2b59913147f8ac695b61149"
 dependencies = [
  "gtk-sys",
- "libloading",
+ "libloading 0.9.1",
 ]
 
 [[package]]
@@ -2424,6 +2424,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "328c4789d42200f1eeec05bd86c9c13c7f091d2ba9a6ea35acdf51f31bc0f043"
 dependencies = [
  "pkg-config",
+]
+
+[[package]]
+name = "libloading"
+version = "0.8.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d7c4b02199fee7c5d21a5ae7d8cfa79a6ef5bb2fc834d6e9058e89c825efdc55"
+dependencies = [
+ "cfg-if",
+ "windows-link 0.2.1",
 ]
 
 [[package]]
@@ -2661,7 +2671,7 @@ dependencies = [
 
 [[package]]
 name = "netpulse"
-version = "3.0.0-alpha.16"
+version = "3.0.0-alpha.17"
 dependencies = [
  "netpulse-core",
  "serde",
@@ -2672,7 +2682,7 @@ dependencies = [
 
 [[package]]
 name = "netpulse-core"
-version = "3.0.0-alpha.16"
+version = "3.0.0-alpha.17"
 dependencies = [
  "aes 0.8.4",
  "cfb-mode",
@@ -2682,6 +2692,7 @@ dependencies = [
  "hmac 0.12.1",
  "if-addrs",
  "jiff 0.2.46",
+ "libloading 0.8.9",
  "md-5",
  "portable-pty",
  "reqwest 0.12.28",

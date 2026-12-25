@@ -101,25 +101,37 @@ export const OverviewPage: React.FC = () => {
 
   const filteredModules = useMemo(() => {
     const q = pinSearch.trim().toLowerCase();
-    return TOOL_MODULES.map((m) => ({
-      module: m,
-      tools: WEB_TOOLS.filter((t) => {
+    const probeMatches =
+      !q ||
+      PROBE_ENTRY.title.toLowerCase().includes(q) ||
+      PROBE_ENTRY.subtitle.toLowerCase().includes(q) ||
+      '连通诊断 ping tcping mtr traceroute 路由追踪 链路诊断与测速'.includes(q);
+    return TOOL_MODULES.map((m) => {
+      const moduleTools: PinnedCardEntry[] = WEB_TOOLS.filter((t) => {
         if (t.module !== m.id) return false;
         if (!q) return true;
         return (
           t.title.toLowerCase().includes(q) ||
           t.shortTitle.toLowerCase().includes(q) ||
           t.subtitle.toLowerCase().includes(q) ||
+          m.title.toLowerCase().includes(q) ||
           t.keywords.some((k) => k.toLowerCase().includes(q))
         );
-      }),
-    })).filter((g) => g.tools.length > 0);
-  }, [pinSearch]);
-
-  const showProbeInSearch = useMemo(() => {
-    const q = pinSearch.trim().toLowerCase();
-    if (!q) return true;
-    return '连通诊断 ping tcping mtr traceroute 路由追踪'.includes(q);
+      }).map((t) => ({
+        id: t.id,
+        path: `/tools/${t.id}`,
+        title: t.title,
+        shortTitle: t.shortTitle,
+        subtitle: t.subtitle,
+        tone: t.tone,
+        mode: t.mode,
+        modeLabel: t.modeLabel,
+      }));
+      if (m.id === 'diag' && probeMatches) {
+        moduleTools.unshift(PROBE_ENTRY);
+      }
+      return { module: m, tools: moduleTools };
+    }).filter((g) => g.tools.length > 0);
   }, [pinSearch]);
 
   return (
@@ -159,8 +171,8 @@ export const OverviewPage: React.FC = () => {
             </h1>
             <p className="page-subtitle" style={{ marginTop: 4, maxWidth: 680 }}>
               {native
-                ? `内置 ${WEB_TOOLS.length} 个网络诊断、安全巡检与网工运维工具（涵盖 ICMP/TCPing/路由追踪、SSH/Telnet 终端、SNMP、TLS 证书、路由表与后台掉线监控）。`
-                : `面向开发者与运维的轻量在线工具：内置 ${WEB_TOOLS.length} 个免安装工具，支持「访客本机直连」与「可选本机伴侣」本地 Ping / TCPing。`}
+                ? `内置 ${WEB_TOOLS.length + 1} 个网络诊断、安全巡检与网工运维工具（涵盖 ICMP/TCPing/MTR、SSH/Telnet 终端、SNMP、TLS 证书、路由表与后台掉线监控）。`
+                : `面向开发者与运维的轻量在线工具：内置 ${WEB_TOOLS.length + 1} 个免安装工具，支持「访客本机直连」与「可选本机伴侣」本地 Ping / TCPing。`}
             </p>
           </div>
           <div className="row-wrap">
@@ -268,7 +280,7 @@ export const OverviewPage: React.FC = () => {
             自定义固定 ({quickTools.length})
           </button>
           <button type="button" className="btn btn-sm" onClick={() => navigate('/toolbox')}>
-            查看全部 {WEB_TOOLS.length} 个工具
+            查看全部 {WEB_TOOLS.length + 1} 个工具
             <ArrowRight size={13} />
           </button>
         </div>
@@ -377,7 +389,7 @@ export const OverviewPage: React.FC = () => {
                         fontWeight: 600,
                       }}
                     >
-                      <span>{item.shortTitle}</span>
+                      <span>{item.title}</span>
                       <button
                         type="button"
                         aria-label="左移"
@@ -422,49 +434,17 @@ export const OverviewPage: React.FC = () => {
             </div>
 
             <div style={{ overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 12, paddingRight: 4 }}>
-              {showProbeInSearch && (
-                <div>
-                  <div className="stat-label" style={{ marginBottom: 6 }}>核心诊断</div>
-                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(190px, 1fr))', gap: 6 }}>
-                    <button
-                      type="button"
-                      onClick={() => togglePinTool('probe')}
-                      style={{
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'space-between',
-                        gap: 8,
-                        padding: '8px 10px',
-                        borderRadius: 9,
-                        border: `1px solid ${isToolPinned('probe') ? 'var(--accent)' : 'var(--border)'}`,
-                        background: isToolPinned('probe') ? 'var(--accent-soft)' : 'var(--surface)',
-                        color: isToolPinned('probe') ? 'var(--accent)' : 'var(--ink)',
-                        fontSize: 12.5,
-                        fontWeight: 600,
-                        textAlign: 'left',
-                        cursor: 'pointer',
-                      }}
-                    >
-                      <span className="row" style={{ gap: 6, minWidth: 0 }}>
-                        <Activity size={14} />
-                        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>连通诊断 / MTR</span>
-                      </span>
-                      {isToolPinned('probe') ? <Check size={14} /> : <Pin size={12} style={{ opacity: 0.45 }} />}
-                    </button>
-                  </div>
-                </div>
-              )}
-
               {filteredModules.map(({ module: mod, tools }) => (
                 <div key={mod.id}>
                   <div className="stat-label" style={{ marginBottom: 6 }}>{mod.title} ({tools.length})</div>
-                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(190px, 1fr))', gap: 6 }}>
+                  <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))', gap: 6 }}>
                     {tools.map((t) => {
                       const pinned = isToolPinned(t.id);
                       return (
                         <button
                           key={t.id}
                           type="button"
+                          title={t.title}
                           onClick={() => togglePinTool(t.id)}
                           style={{
                             display: 'flex',
@@ -483,10 +463,10 @@ export const OverviewPage: React.FC = () => {
                           }}
                         >
                           <span className="row" style={{ gap: 6, minWidth: 0 }}>
-                            <ToolGlyph id={t.id} size={14} />
-                            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{t.shortTitle}</span>
+                            {t.isProbe ? <Activity size={14} /> : <ToolGlyph id={t.id} size={14} />}
+                            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{t.title}</span>
                           </span>
-                          {pinned ? <Check size={14} /> : <Pin size={12} style={{ opacity: 0.45 }} />}
+                          {pinned ? <Check size={14} style={{ flexShrink: 0 }} /> : <Pin size={12} style={{ opacity: 0.45, flexShrink: 0 }} />}
                         </button>
                       );
                     })}

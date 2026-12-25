@@ -1,7 +1,7 @@
 export const RELEASES_URL = 'https://github.com/cnxin/netpulse/releases/latest';
 export const REPO_URL = 'https://github.com/cnxin/netpulse';
-export const WEB_VERSION = 'v3.0.0-alpha.16';
-export const CLIENT_VERSION = 'v3.0.0-alpha.16';
+export const WEB_VERSION = 'v3.0.0-alpha.17';
+export const CLIENT_VERSION = 'v3.0.0-alpha.17';
 
 export type Tone = 'accent' | 'ok' | 'warn' | 'err' | 'violet';
 export type ModuleId = 'diag' | 'scan' | 'ops' | 'debug' | 'domain' | 'calc';
@@ -42,10 +42,10 @@ export interface DesktopOnlyMeta {
 }
 
 export const TOOL_MODULES: ToolModule[] = [
-  { id: 'diag', title: '链路诊断与测速', shortTitle: '诊断测速', subtitle: '连通诊断 / MTR、专业双端打流、HTTP 瀑布、路径 MTU、TWAMP 与代理测试', tone: 'ok' },
+  { id: 'diag', title: '链路诊断与测速', shortTitle: '诊断测速', subtitle: '连通诊断 / MTR、插网线 10 秒全链路体检、双端打流、HTTP 瀑布、路径 MTU 与 TWAMP', tone: 'ok' },
   { id: 'scan', title: '网络发现与扫描', shortTitle: '发现扫描', subtitle: '局域网扫描、TCP 端口扫描、IP 资产矩阵、本机路由/端口、Wi-Fi 信道与服务发现', tone: 'accent' },
-  { id: 'ops', title: '设备运维与割接', shortTitle: '设备运维', subtitle: '全协议运维终端、SNMP 巡检、后台掉线监控、Syslog、配置 Diff/体检、割接时钟与文件服务', tone: 'violet' },
-  { id: 'debug', title: '抓包与协议调试', shortTitle: '抓包调试', subtitle: 'HTTP 本地抓包与活跃连接、HAR 分析、Socket 原始报文、API / WebSocket 调试与正则', tone: 'accent' },
+  { id: 'ops', title: '设备运维与割接', shortTitle: '设备运维', subtitle: '全协议运维终端（含跳板机/隧道/Linux 监控）、割接巡检单与多设备批量运维、SNMP 与配置 Diff/体检', tone: 'violet' },
+  { id: 'debug', title: '抓包与协议调试', shortTitle: '抓包调试', subtitle: 'NetPulse Shark 网卡底层抓包仪、HTTP 本地代理抓包、HAR 分析、Socket 原始报文与 API/WS 调试', tone: 'accent' },
   { id: 'domain', title: '域名与证书查询', shortTitle: '域名证书', subtitle: 'DNS 多源对比、SSL/TLS 证书链巡检、IP 归属地与 ASN、RDAP 域名与 ICP 备案', tone: 'violet' },
   { id: 'calc', title: '计算、编码与速查', shortTitle: '计算速查', subtitle: '子网掩码、IP/MAC 换算、带宽 MTU、光功率、编码加密管道、Cron/YAML 与全厂商 CLI 速查', tone: 'warn' },
 ];
@@ -324,7 +324,7 @@ export const WEB_TOOLS: WebToolMeta[] = [
   {
     id: 'http-timing',
     title: 'HTTP 细分耗时诊断',
-    shortTitle: 'HTTP 瀑布',
+    shortTitle: 'HTTP 耗时',
     subtitle: '精确拆解 DNS / TCP / TLS / TTFB / 下载瀑布耗时条与完整重定向链，支持指定回源解析 IP',
     module: 'diag',
     tone: 'accent',
@@ -528,14 +528,50 @@ export const WEB_TOOLS: WebToolMeta[] = [
   {
     id: 'terminal',
     title: '全协议运维终端 (SSH/SFTP/Telnet/串口)',
-    shortTitle: '全协议终端',
-    subtitle: '多标签 xterm 终端：SSH（兼容老旧交换机与 PuTTY PPK）+ 同会话 SFTP 文件管理 + Telnet + 串口 Console + 本地 Shell',
+    shortTitle: '运维终端',
+    subtitle: '多标签 xterm 终端：SSH 跳板机 / -L -D 隧道 / Linux 实时监控 + 同会话 SFTP + Telnet + 串口 + 本地 Shell',
     module: 'ops',
     tone: 'ok',
     mode: 'native',
     modeLabel: '本地直连',
-    badgeRev: '3.0.0-alpha.9',
-    keywords: ['ssh', 'sftp', 'telnet', 'serial', 'console', 'com', 'pty', 'shell', 'terminal', 'putty', 'ppk', '终端', '串口', '交换机'],
+    badgeRev: '3.0.0-alpha.17',
+    keywords: ['ssh', 'sftp', 'telnet', 'serial', 'console', 'com', 'pty', 'shell', 'terminal', 'putty', 'ppk', 'proxyjump', 'tunnel', 'socks5', '跳板机', '隧道', '终端', '串口', '交换机'],
+  },
+  {
+    id: 'shark',
+    title: '网卡底层抓包仪 (NetPulse Shark)',
+    shortTitle: 'Shark 抓包',
+    subtitle: 'Wireshark 经典三栏：本机 Npcap/libpcap 动态抓包 + SSH 远端 tcpdump + L2–L7 协议拆解、TCP 流追踪与 PCAPNG 导入导出',
+    module: 'debug',
+    tone: 'accent',
+    mode: 'native',
+    modeLabel: '本地直连',
+    badgeRev: '3.0.0-alpha.17',
+    keywords: ['shark', 'wireshark', 'pcap', 'pcapng', 'tcpdump', 'npcap', 'libpcap', 'lldp', 'sni', 'bpf', '抓包', '底层抓包', '报文', '协议分析'],
+  },
+  {
+    id: 'cutover-ops',
+    title: '割接巡检单与多设备批量运维',
+    shortTitle: '割接巡检',
+    subtitle: 'SSH / Telnet 并发多设备巡检（自动关分页与跳板机），割接前/后一键采集红绿 Diff、高危拦截与 HTML/Markdown 验收报告',
+    module: 'ops',
+    tone: 'violet',
+    mode: 'native',
+    modeLabel: '本地直连',
+    badgeRev: '3.0.0-alpha.17',
+    keywords: ['cutover', 'batch', 'ssh', 'telnet', 'checkbook', 'diff', 'ops', '割接', '巡检单', '批量', '巡检', '并发', '验收报告'],
+  },
+  {
+    id: 'net-checkup',
+    title: '插网线 10 秒全链路体检',
+    shortTitle: '10秒体检',
+    subtitle: '一键串行体检 6 大层级：本机网卡/网关 → 5 轮网关抖动 → 私接 Rogue DHCP 探测 → 多源 DNS → 路径 MTU → 公网出口',
+    module: 'diag',
+    tone: 'ok',
+    mode: 'hybrid',
+    modeLabel: '本地直连',
+    badgeRev: '3.0.0-alpha.17',
+    keywords: ['checkup', 'health', 'dhcp', 'rogue', 'mtu', 'gateway', 'dns', '体检', '全链路', '插网线', '私接路由', '一键诊断'],
   },
 ];
 

@@ -1,3 +1,4 @@
+pub mod batch_ops;
 pub mod bench;
 pub mod capture;
 pub mod discovery;
@@ -12,6 +13,7 @@ pub mod ping;
 pub mod proxy_check;
 pub mod routes_ports;
 pub mod scanner;
+pub mod shark;
 pub mod snmp;
 pub mod socket_debug;
 pub mod sysinfo;

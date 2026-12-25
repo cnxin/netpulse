@@ -10,6 +10,7 @@ import {
   Calculator,
   Check,
   CheckCircle2,
+  ClipboardCheck,
   Clock,
   Code2,
   Columns3,
@@ -42,6 +43,7 @@ import {
   Terminal,
   Timer,
   TriangleAlert,
+  Waves,
   Waypoints,
   Wifi,
   XCircle,
@@ -95,6 +97,9 @@ export const ToolGlyph: React.FC<{ id: string; size?: number }> = ({ id, size = 
     case 'assets': return <Server {...p} />;
     case 'wifi-info': return <Wifi {...p} />;
     case 'terminal': return <Terminal {...p} />;
+    case 'shark': return <Waves {...p} />;
+    case 'cutover-ops': return <ClipboardCheck {...p} />;
+    case 'net-checkup': return <ShieldCheck {...p} />;
     default: return <Globe {...p} />;
   }
 };

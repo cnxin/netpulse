@@ -51,12 +51,15 @@ import {
   TERMINAL_THEMES,
 } from '../src/utils/terminalThemes.ts';
 import {
+  batchProcessIpv4,
   calcIpv4Subnet,
   calcIpv6Subnet,
+  detectRouteOverlaps,
   ipv4ToString,
   macToEui64,
   parseIpv4,
   splitVlsm,
+  subtractIpv4Cidrs,
   summarizeIpv4Cidrs,
 } from '../src/utils/subnet.ts';
 import {
@@ -80,7 +83,34 @@ import {
 import { TOOL_MODULES, WEB_TOOLS } from '../src/data/tools.ts';
 import { analyzeConfig, formatLintHtml, formatLintMarkdown, SAMPLE_CISCO_CONFIG, SAMPLE_HUAWEI_CONFIG } from '../src/utils/configLint.ts';
 import { RECIPE_PRESETS, runRecipe } from '../src/utils/codecRecipe.ts';
-import { matchesSharkFilter, summarizeSharkPackets } from '../src/utils/sharkFilter.ts';
+import {
+  analyzeSharkColasoft,
+  analyzeStreamTimeline,
+  formatSharkDiagnosisMarkdown,
+  matchesSharkFilter,
+  summarizeSharkPackets,
+} from '../src/utils/sharkFilter.ts';
+import { parseMultiPingTargets, resolvePingCue } from '../src/utils/audioCue.ts';
+import {
+  auditControlBytes,
+  extractConfigBlocks,
+  generateSequenceConfig,
+  inspectHexSelection,
+  runTextCleanPipeline,
+  tokenizeNetworkConfigLine,
+} from '../src/utils/logWorkbench.ts';
+import {
+  buildColasoftDemoCapture,
+  buildPacketFrame,
+  buildPcapFileBytes,
+  DEFAULT_PACKET_CONFIG,
+  rfc1071Checksum,
+} from '../src/utils/packetBuilder.ts';
+import {
+  buildOsIpSwitchCommands,
+  BUILTIN_IP_PROFILES,
+  validateNicIpProfile,
+} from '../src/utils/ipProfiles.ts';
 import {
   applyWorkspaceBackup,
   buildWorkspaceBackup,
@@ -348,7 +378,8 @@ describe('neteng offline helpers (v1.1.0)', () => {
     assert.ok(html.includes('&lt;script&gt;'));
     assert.ok(!html.includes('<script>x</script>'));
     assert.equal(TOOL_MODULES.length, 6);
-    assert.equal(WEB_TOOLS.length, 45);
+    assert.equal(WEB_TOOLS.length, 46);
+    assert.ok(WEB_TOOLS.some((t) => t.id === 'log-workbench' && t.mode === 'hybrid'), 'missing hybrid tool: log-workbench');
     for (const id of [
       'lan-scan',
       'port-scan',
@@ -834,5 +865,237 @@ describe('terminal safety, quick buttons, highlighter & timestamper (v3.0.0-alph
     assert.equal(res.restoredKeys, 3);
     assert.deepEqual(JSON.parse(targetStorage.getItem('np_v3_pinned_tools')), ['terminal', 'shark']);
     assert.deepEqual(scrubSensitiveFields({ a: 1, secretKey: 'x' }), { a: 1 });
+  });
+});
+
+describe('Qianyue / Colasoft / EverEdit / UltraEdit iteration utilities', () => {
+  it('detects route overlaps, computes CIDR subtraction, and batch-processes IPv4 ACL templates', () => {
+    const ov = detectRouteOverlaps([
+      '10.10.0.0/16 # HQ',
+      '10.10.1.0/24 # Office',
+      '10.10.1.0 255.255.255.0 # Dup',
+      '172.16.0.10-172.16.0.40 # Range',
+      '172.16.0.32/27 # Overlap',
+      '192.168.99.0/24 # Clean',
+    ]);
+    assert.equal(ov.entries.length, 6);
+    assert.equal(ov.invalidLines.length, 0);
+    assert.ok(ov.conflicts.some((c) => c.relation === 'contains'));
+    assert.ok(ov.conflicts.some((c) => c.relation === 'duplicate'));
+    assert.ok(ov.conflicts.some((c) => c.relation === 'overlap'));
+
+    const sub = subtractIpv4Cidrs(['10.0.0.0/22'], ['10.0.0.0/24', '10.0.1.0/25']);
+    assert.equal(sub.error, undefined);
+    assert.deepEqual(sub.remainingCidrs, ['10.0.1.128/25', '10.0.2.0/23']);
+    assert.equal(sub.remainingAddresses, 128 + 512);
+
+    const batch = batchProcessIpv4(
+      ['10.0.10.0/24', '10.0.2.0 0.0.0.255', '10.0.10.0/24', '10.0.1.0 255.255.255.0'],
+      {
+        sort: 'asc',
+        dedup: true,
+        format: 'template',
+        template: 'rule {n} permit ip source {net} {wildcard}',
+        startIndex: 5,
+        indexStep: 5,
+      },
+    );
+    assert.equal(batch.dedupRemoved, 1);
+    assert.deepEqual(batch.outputLines, [
+      'rule 5 permit ip source 10.0.1.0 0.0.0.255',
+      'rule 10 permit ip source 10.0.2.0 0.0.0.255',
+      'rule 15 permit ip source 10.0.10.0 0.0.0.255',
+    ]);
+  });
+
+  it('resolves Ping audio cues and parses Multi-Ping target lists with ports & comments', () => {
+    assert.equal(resolvePingCue('off', true, false), null);
+    assert.equal(resolvePingCue('transition', true, true), null);
+    assert.equal(resolvePingCue('transition', true, false), 'down');
+    assert.equal(resolvePingCue('transition', false, true), 'recover');
+    assert.equal(resolvePingCue('all', true, true), 'ok');
+    assert.equal(resolvePingCue('all', false, false), 'fail');
+
+    const targets = parseMultiPingTargets(
+      '# comment\n223.5.5.5 # AliDNS\n10.0.0.1:22 # SW-SSH\n223.5.5.5\n[2001:db8::1]:443 v6web\nhttps://github.com/cnxin',
+    );
+    assert.equal(targets.length, 4);
+    assert.deepEqual(
+      targets.map((t) => [t.host, t.port, t.label]),
+      [
+        ['223.5.5.5', null, 'AliDNS'],
+        ['10.0.0.1', 22, 'SW-SSH'],
+        ['2001:db8::1', 443, 'v6web'],
+        ['github.com', null, ''],
+      ],
+    );
+  });
+
+  it('produces Colasoft-style Shark diagnosis, matrix, conversations, timeline & Markdown report', () => {
+    const pkts = [
+      { no: 1, tsMs: 1000, relSec: 0.0, src: '10.0.0.5', dst: '10.0.0.10', srcPort: 50000, dstPort: 443, protocol: 'TCP', length: 66, info: 'SYN', expert: null, streamKey: 'tcp|10.0.0.5:50000<->10.0.0.10:443', tlsSni: null, dnsQuery: null },
+      { no: 2, tsMs: 1250, relSec: 0.25, src: '10.0.0.10', dst: '10.0.0.5', srcPort: 443, dstPort: 50000, protocol: 'TCP', length: 66, info: 'SYN, ACK', expert: null, streamKey: 'tcp|10.0.0.5:50000<->10.0.0.10:443', tlsSni: null, dnsQuery: null },
+      { no: 3, tsMs: 1300, relSec: 0.3, src: '10.0.0.5', dst: '10.0.0.10', srcPort: 50000, dstPort: 443, protocol: 'TCP', length: 1400, info: 'PSH, ACK [Retransmission]', expert: 'retransmission', streamKey: 'tcp|10.0.0.5:50000<->10.0.0.10:443', tlsSni: null, dnsQuery: null },
+      { no: 4, tsMs: 1320, relSec: 0.32, src: '10.0.0.10', dst: '10.0.0.5', srcPort: 443, dstPort: 50000, protocol: 'TCP', length: 60, info: 'ACK Win=0', expert: 'zero_window', streamKey: 'tcp|10.0.0.5:50000<->10.0.0.10:443', tlsSni: null, dnsQuery: null },
+      { no: 5, tsMs: 1340, relSec: 0.34, src: '10.0.0.5', dst: '223.5.5.5', srcPort: 51111, dstPort: 53, protocol: 'DNS', length: 92, info: 'NXDOMAIN bad.local', expert: 'dns_error', streamKey: null, tlsSni: null, dnsQuery: 'bad.local' },
+    ];
+    const report = analyzeSharkColasoft(pkts);
+    assert.ok(report.healthScore < 70);
+    assert.ok(report.findings.some((f) => f.id === 'retrans'));
+    assert.ok(report.findings.some((f) => f.id === 'zero_window'));
+    assert.ok(report.findings.some((f) => f.id === 'dns_error'));
+    assert.equal(report.conversations[0].endpointA, '10.0.0.10');
+    assert.equal(report.conversations[0].endpointB, '10.0.0.5');
+    assert.ok(report.matrix.nodes.includes('10.0.0.5'));
+
+    const tl = analyzeStreamTimeline(pkts, 'tcp|10.0.0.5:50000<->10.0.0.10:443');
+    assert.equal(tl.packetCount, 4);
+    assert.equal(tl.maxGapMs, 250);
+    assert.equal(tl.maxGapPacketNo, 2);
+
+    const md = formatSharkDiagnosisMarkdown(report, 'test.pcapng');
+    assert.ok(md.includes('专家故障诊断结论'));
+    assert.ok(md.includes('TCP 零窗口'));
+  });
+
+  it('highlights configs, generates sequences, cleans logs, extracts blocks, and previews Hex encodings', () => {
+    const tokens = tokenizeNetworkConfigLine('interface GigabitEthernet0/0/1 shutdown 10.0.0.1');
+    assert.ok(tokens.some((t) => t.kind === 'section' && t.text === 'interface'));
+    assert.ok(tokens.some((t) => t.kind === 'iface' && t.text === 'GigabitEthernet0/0/1'));
+    assert.ok(tokens.some((t) => t.kind === 'danger' && t.text === 'shutdown'));
+    assert.ok(tokens.some((t) => t.kind === 'ip' && t.text === '10.0.0.1'));
+
+    const seq = generateSequenceConfig({
+      mode: 'range',
+      start: 1,
+      step: 1,
+      count: 3,
+      padWidth: 2,
+      startVlan: 100,
+      vlanStep: 1,
+      startIp: '10.1.0.1',
+      ipStep: 256,
+      template: 'port {i0} vlan {vlan} gw {ip}',
+    });
+    assert.equal(seq.itemCount, 3);
+    assert.equal(
+      seq.output,
+      'port 01 vlan 100 gw 10.1.0.1\nport 02 vlan 101 gw 10.1.1.1\nport 03 vlan 102 gw 10.1.2.1',
+    );
+
+    const tbl = generateSequenceConfig({
+      mode: 'table',
+      tableInput: 'Gi0/0/1\tCORE-A\t100\nGi0/0/2\tCORE-B\t200',
+      template: 'int {c1} desc {c2} vlan {c3}',
+    });
+    assert.equal(tbl.output, 'int Gi0/0/1 desc CORE-A vlan 100\nint Gi0/0/2 desc CORE-B vlan 200');
+
+    const cleaned = runTextCleanPipeline(
+      '\x1b[32m10.0.0.10 aa-bb GE1\x1b[0m\n---- More ----\n10.0.0.2 cc-dd GE2\n10.0.0.10 aa-bb GE1\n\n',
+      {
+        stripAnsi: true,
+        stripPaging: true,
+        removeEmpty: true,
+        dedup: true,
+        sortMode: 'ip-asc',
+        extractCols: '1,3',
+        colOutputFormat: 'csv',
+      },
+    );
+    assert.equal(cleaned.ansiStripped, 2);
+    assert.equal(cleaned.removedDedup, 1);
+    assert.equal(cleaned.output, '10.0.0.2,GE2\n10.0.0.10,GE1');
+
+    const cfg = 'interface Gi0/0/1\n port default vlan 100\n#\ninterface Gi0/0/2\n port default vlan 200\n#';
+    const blocks = extractConfigBlocks(cfg, 'vlan 200');
+    assert.equal(blocks.length, 1);
+    assert.equal(blocks[0].header, 'interface Gi0/0/2');
+
+    const bytes = new Uint8Array([0xc0, 0xa8, 0x01, 0x01, 0x0d, 0x0a, 0x1b, 0x00]);
+    const audit = auditControlBytes(bytes);
+    assert.equal(audit.crCount, 1);
+    assert.equal(audit.lfCount, 1);
+    assert.equal(audit.escCount, 1);
+    assert.equal(audit.nulCount, 1);
+
+    const preview = inspectHexSelection(bytes, 0, 6);
+    assert.equal(preview.ipv4, '192.168.1.1');
+    assert.equal(preview.uint16BE, 0xc0a8);
+    assert.equal(preview.mac, 'C0:A8:01:01:0D:0A');
+  });
+
+  it('constructs valid Ethernet/VLAN/ARP/ICMP/TCP/UDP/DNS frames with RFC 1071 checksums and .pcap export', () => {
+    // Classic RFC 1071 IPv4 header checksum self-check: checksum over header containing valid checksum == 0
+    const tcpBuilt = buildPacketFrame({
+      ...DEFAULT_PACKET_CONFIG,
+      kind: 'tcp',
+      vlanId: 100,
+      dstPort: 443,
+      tcpFlags: { syn: true, ack: false, fin: false, rst: false, psh: false, urg: false },
+      payloadText: 'hello',
+    });
+    assert.equal(tcpBuilt.error, undefined);
+    assert.ok(tcpBuilt.ipv4ChecksumHex?.startsWith('0x'));
+    assert.ok(tcpBuilt.l4ChecksumHex?.startsWith('0x'));
+    // Ethernet (14) + 802.1Q (4) = 18; IPv4 header is bytes 18..38
+    assert.equal(rfc1071Checksum(tcpBuilt.bytes.subarray(18, 38)), 0);
+
+    const icmpBuilt = buildPacketFrame({
+      ...DEFAULT_PACKET_CONFIG,
+      kind: 'icmp',
+      vlanId: null,
+      payloadText: 'ping-test',
+    });
+    assert.equal(icmpBuilt.error, undefined);
+    // ICMP starts at 14 + 20 = 34
+    assert.equal(rfc1071Checksum(icmpBuilt.bytes.subarray(34)), 0);
+
+    const arpBuilt = buildPacketFrame({
+      ...DEFAULT_PACKET_CONFIG,
+      kind: 'arp',
+      dstMac: 'FF:FF:FF:FF:FF:FF',
+      arpOp: 1,
+    });
+    assert.equal(arpBuilt.bytes.length, 42);
+    assert.equal(arpBuilt.summary.protocol, 'ARP');
+
+    const dnsBuilt = buildPacketFrame({
+      ...DEFAULT_PACKET_CONFIG,
+      kind: 'dns',
+      dnsDomain: 'api.github.com',
+      dnsQtype: 1,
+    });
+    assert.equal(dnsBuilt.summary.protocol, 'DNS');
+    assert.equal(dnsBuilt.summary.dnsQuery, 'api.github.com');
+
+    const pcap = buildPcapFileBytes([{ bytes: tcpBuilt.bytes }, { bytes: arpBuilt.bytes }]);
+    assert.equal(pcap.length, 24 + 16 + tcpBuilt.bytes.length + 16 + arpBuilt.bytes.length);
+    const dv = new DataView(pcap.buffer, pcap.byteOffset, pcap.byteLength);
+    assert.equal(dv.getUint32(0, true), 0xa1b2c3d4);
+
+    const demo = buildColasoftDemoCapture();
+    assert.equal(demo.packets.length, 13);
+    const diag = analyzeSharkColasoft(demo.packets);
+    assert.ok(diag.findings.length >= 4);
+    assert.ok(diag.healthScore < 60);
+  });
+
+  it('validates NIC IP profiles strictly and builds safe Windows/macOS/Linux switch commands', () => {
+    const hwProfile = BUILTIN_IP_PROFILES.find((p) => p.id === 'huawei-192-0');
+    assert.ok(hwProfile);
+    assert.equal(validateNicIpProfile('Ethernet', hwProfile), null);
+    assert.notEqual(validateNicIpProfile('eth0; rm -rf /', hwProfile), null);
+    assert.notEqual(validateNicIpProfile('Ethernet', { ...hwProfile, mask: '255.0.255.0' }), null);
+
+    const cmds = buildOsIpSwitchCommands('Ethernet', hwProfile);
+    assert.ok(cmds.windows.includes('netsh interface ip set address name="Ethernet" static 192.168.0.100 255.255.255.0 192.168.0.1'));
+    assert.ok(cmds.macos.includes('networksetup -setmanual "Ethernet" 192.168.0.100 255.255.255.0 192.168.0.1'));
+    assert.ok(cmds.linux.includes('192.168.0.100/24'));
+
+    const dhcpProfile = BUILTIN_IP_PROFILES.find((p) => p.id === 'dhcp-auto');
+    assert.ok(dhcpProfile);
+    const dhcpCmds = buildOsIpSwitchCommands('en0', dhcpProfile);
+    assert.ok(dhcpCmds.macos.includes('-setdhcp "Wi-Fi"'));
+    assert.ok(dhcpCmds.windows.includes('source=dhcp'));
   });
 });

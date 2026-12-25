@@ -1,4 +1,8 @@
 use netpulse_core::clock::{self, NtpProbeResult};
+use netpulse_core::log_reader::{
+    self, LogExportRequest, LogExportResult, LogFileMeta, LogFilterRequest, LogFilterResult,
+    LogHexSlice, LogLinesPage,
+};
 use netpulse_core::net::{
     batch_ops::{self, BatchExecEvent, BatchExecRequest, BatchExecSummary},
     bench::{
@@ -25,7 +29,7 @@ use netpulse_core::net::{
     },
     snmp::{self, SnmpDeviceSummary, SnmpQueryResult, SnmpTargetConfig},
     socket_debug::{self, SocketExchangeRequest, SocketExchangeResult},
-    sysinfo::{self, SystemNetInfo},
+    sysinfo::{self, ApplyIpProfileRequest, ApplyIpProfileResult, SystemNetInfo},
     syslog::{self, SyslogPollResult, SyslogStatus},
     terminal::{
         self, LinuxStatsSnapshot, SerialPortRow, SftpDownloadResult, SftpFileEntry, SshTunnelInfo,
@@ -857,6 +861,60 @@ fn updater_cleanup_cache() -> Result<usize, String> {
     updater::updater_cleanup_cache()
 }
 
+#[tauri::command]
+async fn native_apply_ip_profile(req: ApplyIpProfileRequest) -> Result<ApplyIpProfileResult, String> {
+    sysinfo::native_apply_ip_profile(req).await
+}
+
+#[tauri::command]
+async fn native_log_open(
+    path: String,
+    forced_charset: Option<String>,
+) -> Result<LogFileMeta, String> {
+    tauri::async_runtime::spawn_blocking(move || log_reader::native_log_open(path, forced_charset))
+        .await
+        .map_err(|e| format!("任务执行失败: {}", e))?
+}
+
+#[tauri::command]
+async fn native_log_read_lines(
+    path: String,
+    start_line: usize,
+    line_count: usize,
+    forced_charset: Option<String>,
+) -> Result<LogLinesPage, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        log_reader::native_log_read_lines(path, start_line, line_count, forced_charset)
+    })
+    .await
+    .map_err(|e| format!("任务执行失败: {}", e))?
+}
+
+#[tauri::command]
+async fn native_log_filter(req: LogFilterRequest) -> Result<LogFilterResult, String> {
+    tauri::async_runtime::spawn_blocking(move || log_reader::native_log_filter(req))
+        .await
+        .map_err(|e| format!("任务执行失败: {}", e))?
+}
+
+#[tauri::command]
+async fn native_log_export_filtered(req: LogExportRequest) -> Result<LogExportResult, String> {
+    tauri::async_runtime::spawn_blocking(move || log_reader::native_log_export_filtered(req))
+        .await
+        .map_err(|e| format!("任务执行失败: {}", e))?
+}
+
+#[tauri::command]
+async fn native_log_read_hex(
+    path: String,
+    offset: u64,
+    length: usize,
+) -> Result<LogHexSlice, String> {
+    tauri::async_runtime::spawn_blocking(move || log_reader::native_log_read_hex(path, offset, length))
+        .await
+        .map_err(|e| format!("任务执行失败: {}", e))?
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let args: Vec<String> = std::env::args().collect();
@@ -930,6 +988,7 @@ pub fn run() {
             native_port_scan,
             native_lan_scan,
             native_system_info,
+            native_apply_ip_profile,
             native_routes_and_ports,
             native_http_request,
             native_tls_inspect,
@@ -979,6 +1038,11 @@ pub fn run() {
             updater_apply_and_restart,
             updater_open_cache_dir,
             updater_cleanup_cache,
+            native_log_open,
+            native_log_read_lines,
+            native_log_filter,
+            native_log_export_filtered,
+            native_log_read_hex,
         ])
         .run(tauri::generate_context!())
         .expect("error while running NetPulse v3.0 Tauri application");

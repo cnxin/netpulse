@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::net::Ipv4Addr;
 use std::time::Duration;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tokio::process::Command;
 
 use super::{configure_hidden_command, decode_os_bytes};
@@ -687,6 +687,320 @@ pub async fn native_system_info() -> Result<SystemNetInfo, String> {
     })
 }
 
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApplyIpProfileRequest {
+    pub interface_name: String,
+    pub mode: String, // "static" | "dhcp"
+    pub ip: Option<String>,
+    pub mask: Option<String>,
+    pub gateway: Option<String>,
+    pub dns1: Option<String>,
+    pub dns2: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApplyIpProfileResult {
+    pub ok: bool,
+    pub message: String,
+    pub command_summary: String,
+    pub requires_elevation: bool,
+}
+
+pub fn validate_ip_profile_request(req: &ApplyIpProfileRequest) -> Result<(), String> {
+    let iface = req.interface_name.trim();
+    if iface.is_empty() || iface.len() > 64 || iface.starts_with('-') {
+        return Err("网卡/服务名称无效".to_string());
+    }
+    if iface
+        .chars()
+        .any(|c| c.is_control() || matches!(c, '"' | '\'' | '`' | '$' | ';' | '|' | '&' | '<' | '>' | '\\'))
+    {
+        return Err("网卡/服务名称包含非法字符".to_string());
+    }
+    match req.mode.as_str() {
+        "dhcp" => Ok(()),
+        "static" => {
+            let ip_s = req.ip.as_deref().unwrap_or("").trim();
+            let mask_s = req.mask.as_deref().unwrap_or("").trim();
+            ip_s.parse::<Ipv4Addr>()
+                .map_err(|_| format!("静态 IPv4 无效: {}", ip_s))?;
+            let mask_addr = mask_s
+                .parse::<Ipv4Addr>()
+                .map_err(|_| format!("子网掩码无效: {}", mask_s))?;
+            if ipv4_mask_to_prefix(mask_addr).is_none() {
+                return Err(format!("子网掩码不是连续有效掩码: {}", mask_s));
+            }
+            if let Some(gw) = req.gateway.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                gw.parse::<Ipv4Addr>()
+                    .map_err(|_| format!("默认网关无效: {}", gw))?;
+            }
+            for dns_opt in [&req.dns1, &req.dns2] {
+                if let Some(d) = dns_opt.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    d.parse::<Ipv4Addr>()
+                        .map_err(|_| format!("DNS 地址无效: {}", d))?;
+                }
+            }
+            Ok(())
+        }
+        other => Err(format!("不支持的 IP 模式: {}", other)),
+    }
+}
+
+async fn run_sys_step(program: &str, args: &[String]) -> Result<(bool, String), String> {
+    let mut cmd = Command::new(program);
+    cmd.args(args);
+    configure_hidden_command(&mut cmd);
+    let out = tokio::time::timeout(Duration::from_secs(8), cmd.output())
+        .await
+        .map_err(|_| format!("执行 {} 超时", program))?
+        .map_err(|e| format!("无法调用 {}: {}", program, e))?;
+    let stdout = decode_os_bytes(&out.stdout).trim().to_string();
+    let stderr = decode_os_bytes(&out.stderr).trim().to_string();
+    let msg = [stdout, stderr]
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" | ");
+    Ok((out.status.success(), msg))
+}
+
+pub async fn native_apply_ip_profile(req: ApplyIpProfileRequest) -> Result<ApplyIpProfileResult, String> {
+    validate_ip_profile_request(&req)?;
+    let iface = req.interface_name.trim().to_string();
+    let is_dhcp = req.mode == "dhcp";
+    let ip = req.ip.unwrap_or_default().trim().to_string();
+    let mask = req.mask.unwrap_or_default().trim().to_string();
+    let gw = req.gateway.unwrap_or_default().trim().to_string();
+    let dns1 = req.dns1.unwrap_or_default().trim().to_string();
+    let dns2 = req.dns2.unwrap_or_default().trim().to_string();
+
+    #[cfg(target_os = "windows")]
+    let steps: Vec<(&str, Vec<String>)> = {
+        let mut s = Vec::new();
+        if is_dhcp {
+            s.push((
+                "netsh",
+                vec![
+                    "interface".into(),
+                    "ip".into(),
+                    "set".into(),
+                    "address".into(),
+                    format!("name={}", iface),
+                    "source=dhcp".into(),
+                ],
+            ));
+            s.push((
+                "netsh",
+                vec![
+                    "interface".into(),
+                    "ip".into(),
+                    "set".into(),
+                    "dns".into(),
+                    format!("name={}", iface),
+                    "source=dhcp".into(),
+                ],
+            ));
+        } else {
+            let mut addr_args = vec![
+                "interface".into(),
+                "ip".into(),
+                "set".into(),
+                "address".into(),
+                format!("name={}", iface),
+                "static".into(),
+                ip.clone(),
+                mask.clone(),
+            ];
+            if !gw.is_empty() {
+                addr_args.push(gw.clone());
+            }
+            s.push(("netsh", addr_args));
+            if !dns1.is_empty() {
+                s.push((
+                    "netsh",
+                    vec![
+                        "interface".into(),
+                        "ip".into(),
+                        "set".into(),
+                        "dns".into(),
+                        format!("name={}", iface),
+                        "static".into(),
+                        dns1.clone(),
+                    ],
+                ));
+            }
+            if !dns2.is_empty() {
+                s.push((
+                    "netsh",
+                    vec![
+                        "interface".into(),
+                        "ip".into(),
+                        "add".into(),
+                        "dns".into(),
+                        format!("name={}", iface),
+                        dns2.clone(),
+                        "index=2".into(),
+                    ],
+                ));
+            }
+        }
+        s
+    };
+
+    #[cfg(target_os = "macos")]
+    let steps: Vec<(&str, Vec<String>)> = {
+        let svc = if iface == "en0" {
+            "Wi-Fi".to_string()
+        } else {
+            iface.clone()
+        };
+        let mut s = Vec::new();
+        if is_dhcp {
+            s.push(("networksetup", vec!["-setdhcp".into(), svc.clone()]));
+            s.push((
+                "networksetup",
+                vec!["-setdnsservers".into(), svc, "Empty".into()],
+            ));
+        } else {
+            let mut man = vec!["-setmanual".into(), svc.clone(), ip.clone(), mask.clone()];
+            if !gw.is_empty() {
+                man.push(gw.clone());
+            }
+            s.push(("networksetup", man));
+            let mut dns_args = vec!["-setdnsservers".into(), svc];
+            if !dns1.is_empty() {
+                dns_args.push(dns1.clone());
+            }
+            if !dns2.is_empty() {
+                dns_args.push(dns2.clone());
+            }
+            if dns_args.len() > 2 {
+                s.push(("networksetup", dns_args));
+            }
+        }
+        s
+    };
+
+    #[cfg(target_os = "linux")]
+    let steps: Vec<(&str, Vec<String>)> = {
+        let mut s = Vec::new();
+        if is_dhcp {
+            s.push((
+                "nmcli",
+                vec![
+                    "con".into(),
+                    "mod".into(),
+                    iface.clone(),
+                    "ipv4.method".into(),
+                    "auto".into(),
+                    "ipv4.addresses".into(),
+                    "".into(),
+                    "ipv4.gateway".into(),
+                    "".into(),
+                    "ipv4.dns".into(),
+                    "".into(),
+                ],
+            ));
+        } else {
+            let prefix = mask
+                .parse::<Ipv4Addr>()
+                .ok()
+                .and_then(ipv4_mask_to_prefix)
+                .unwrap_or(24);
+            let mut mod_args = vec![
+                "con".into(),
+                "mod".into(),
+                iface.clone(),
+                "ipv4.method".into(),
+                "manual".into(),
+                "ipv4.addresses".into(),
+                format!("{}/{}", ip, prefix),
+            ];
+            if !gw.is_empty() {
+                mod_args.push("ipv4.gateway".into());
+                mod_args.push(gw.clone());
+            }
+            let dns_joined = [dns1, dns2]
+                .into_iter()
+                .filter(|d| !d.is_empty())
+                .collect::<Vec<_>>()
+                .join(" ");
+            if !dns_joined.is_empty() {
+                mod_args.push("ipv4.dns".into());
+                mod_args.push(dns_joined);
+            }
+            s.push(("nmcli", mod_args));
+        }
+        s.push(("nmcli", vec!["con".into(), "up".into(), iface.clone()]));
+        s
+    };
+
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+    let steps: Vec<(&str, Vec<String>)> = Vec::new();
+
+    if steps.is_empty() {
+        return Ok(ApplyIpProfileResult {
+            ok: false,
+            message: "当前移动平台不支持直接修改系统网卡 IP，请使用系统网络设置。".to_string(),
+            command_summary: String::new(),
+            requires_elevation: false,
+        });
+    }
+
+    let command_summary = steps
+        .iter()
+        .map(|(bin, args)| format!("{} {}", bin, args.join(" ")))
+        .collect::<Vec<_>>()
+        .join(" && ");
+
+    let mut notes = Vec::new();
+    for (bin, args) in &steps {
+        let (ok, msg) = run_sys_step(bin, args).await?;
+        if !msg.is_empty() {
+            notes.push(msg.clone());
+        }
+        if !ok {
+            let low = msg.to_lowercase();
+            let requires_elevation = low.contains("elevation")
+                || low.contains("administrator")
+                || low.contains("permission")
+                || low.contains("privilege")
+                || low.contains("denied")
+                || low.contains("requires root")
+                || msg.contains("提升")
+                || msg.contains("管理员")
+                || msg.contains("权限");
+            return Ok(ApplyIpProfileResult {
+                ok: false,
+                message: if msg.is_empty() {
+                    "系统拒绝修改网卡配置，请尝试以管理员/sudo 权限执行等价命令。".to_string()
+                } else {
+                    msg
+                },
+                command_summary,
+                requires_elevation,
+            });
+        }
+    }
+
+    Ok(ApplyIpProfileResult {
+        ok: true,
+        message: if notes.is_empty() {
+            format!(
+                "已成功对「{}」应用 {} 配置",
+                iface,
+                if is_dhcp { "DHCP 自动获取" } else { &ip }
+            )
+        } else {
+            notes.join(" | ")
+        },
+        command_summary,
+        requires_elevation: false,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -769,5 +1083,41 @@ en0: flags=8863<UP,BROADCAST,SMART,RUNNING,SIMPLEX,MULTICAST> mtu 1500
             Some("08:35:71:2E:49:13")
         );
         assert!(!m.contains_key("192.168.1.255"));
+    }
+
+    #[test]
+    fn validates_ip_profile_inputs_strictly() {
+        let ok_static = ApplyIpProfileRequest {
+            interface_name: "Ethernet".into(),
+            mode: "static".into(),
+            ip: Some("192.168.0.100".into()),
+            mask: Some("255.255.255.0".into()),
+            gateway: Some("192.168.0.1".into()),
+            dns1: Some("223.5.5.5".into()),
+            dns2: None,
+        };
+        assert!(validate_ip_profile_request(&ok_static).is_ok());
+
+        let bad_iface = ApplyIpProfileRequest {
+            interface_name: "eth0; rm -rf /".into(),
+            mode: "dhcp".into(),
+            ip: None,
+            mask: None,
+            gateway: None,
+            dns1: None,
+            dns2: None,
+        };
+        assert!(validate_ip_profile_request(&bad_iface).is_err());
+
+        let bad_mask = ApplyIpProfileRequest {
+            interface_name: "Wi-Fi".into(),
+            mode: "static".into(),
+            ip: Some("192.168.1.10".into()),
+            mask: Some("255.0.255.0".into()),
+            gateway: None,
+            dns1: None,
+            dns2: None,
+        };
+        assert!(validate_ip_profile_request(&bad_mask).is_err());
     }
 }

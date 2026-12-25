@@ -1,7 +1,7 @@
 export const RELEASES_URL = 'https://github.com/cnxin/netpulse/releases/latest';
 export const REPO_URL = 'https://github.com/cnxin/netpulse';
-export const WEB_VERSION = 'v3.0.0-alpha.19';
-export const CLIENT_VERSION = 'v3.0.0-alpha.19';
+export const WEB_VERSION = 'v3.0.0-alpha.20';
+export const CLIENT_VERSION = 'v3.0.0-alpha.20';
 
 export type Tone = 'accent' | 'ok' | 'warn' | 'err' | 'violet';
 export type ModuleId = 'diag' | 'scan' | 'ops' | 'debug' | 'domain' | 'calc';
@@ -185,14 +185,15 @@ export const WEB_TOOLS: WebToolMeta[] = [
   },
   {
     id: 'subnet',
-    title: '子网掩码计算',
-    shortTitle: '掩码计算',
-    subtitle: 'IPv4/IPv6 CIDR、32 位二进制条、VLSM 拆分、CIDR 聚合与 EUI-64',
+    title: '子网掩码与 IP 工程',
+    shortTitle: '子网工程',
+    subtitle: 'IPv4/IPv6 CIDR、VLSM 拆分、路由汇总、路由冲突重叠检测、网段差集与批量 ACL/路由脚本生成',
     module: 'calc',
     tone: 'accent',
     mode: 'offline',
     modeLabel: '纯离线',
-    keywords: ['subnet', 'cidr', 'mask', 'vlsm', 'ipv4', 'ipv6', 'eui64', '子网', '掩码', '聚合'],
+    badgeRev: '3.0.0-alpha.20',
+    keywords: ['subnet', 'cidr', 'mask', 'vlsm', 'ipv4', 'ipv6', 'eui64', 'overlap', 'subtract', 'acl', 'qianyue', '子网', '掩码', '聚合', '冲突', '重叠', '差集', '批处理', '千月'],
   },
   {
     id: 'converter',
@@ -299,15 +300,15 @@ export const WEB_TOOLS: WebToolMeta[] = [
   },
   {
     id: 'sys-info',
-    title: '本机网络、路由与监听端口',
+    title: '本机网络、路由与 IP 方案切换',
     shortTitle: '本机与路由',
-    subtitle: '读取本机网卡、默认网关、完整路由表、进程监听端口 (PID)、系统代理与 ARP 表',
+    subtitle: '读取本机网卡/网关/路由表/监听端口/ARP，并内置机房调试静态 IP 与 DHCP 预设方案一键切换',
     module: 'scan',
     tone: 'accent',
     mode: 'native',
     modeLabel: '本地直连',
-    badgeRev: '3.0.0-alpha.2',
-    keywords: ['sys', 'interface', 'nic', 'gateway', 'proxy', 'arp', 'route', 'netstat', 'listen', 'pid', '本机', '网卡', '代理', '网关', '路由表', '监听端口'],
+    badgeRev: '3.0.0-alpha.20',
+    keywords: ['sys', 'interface', 'nic', 'gateway', 'proxy', 'arp', 'route', 'netstat', 'listen', 'pid', 'dhcp', 'static', 'netsh', 'networksetup', '本机', '网卡', '代理', '网关', '路由表', '监听端口', '静态IP', '切IP', '方案'],
   },
   {
     id: 'tls-cert',
@@ -541,13 +542,13 @@ export const WEB_TOOLS: WebToolMeta[] = [
     id: 'shark',
     title: '网卡底层抓包仪 (NetPulse Shark)',
     shortTitle: 'Shark 抓包',
-    subtitle: 'Wireshark 经典三栏：本机 Npcap/libpcap 动态抓包 + SSH 远端 tcpdump + L2–L7 协议拆解、TCP 流追踪与 PCAPNG 导入导出',
+    subtitle: 'Wireshark 三栏 + 科来式专家体检、通信热力矩阵、Top 会话与 TCP 流时序分析，支持本机/SSH/离线 PCAPNG',
     module: 'debug',
     tone: 'accent',
     mode: 'native',
     modeLabel: '本地直连',
-    badgeRev: '3.0.0-alpha.17',
-    keywords: ['shark', 'wireshark', 'pcap', 'pcapng', 'tcpdump', 'npcap', 'libpcap', 'lldp', 'sni', 'bpf', '抓包', '底层抓包', '报文', '协议分析'],
+    badgeRev: '3.0.0-alpha.20',
+    keywords: ['shark', 'wireshark', 'colasoft', 'capsa', 'pcap', 'pcapng', 'tcpdump', 'npcap', 'libpcap', 'lldp', 'sni', 'bpf', 'matrix', '抓包', '底层抓包', '报文', '协议分析', '科来', '专家诊断', '矩阵'],
   },
   {
     id: 'cutover-ops',
@@ -572,6 +573,18 @@ export const WEB_TOOLS: WebToolMeta[] = [
     modeLabel: '本地直连',
     badgeRev: '3.0.0-alpha.17',
     keywords: ['checkup', 'health', 'dhcp', 'rogue', 'mtu', 'gateway', 'dns', '体检', '全链路', '插网线', '私接路由', '一键诊断'],
+  },
+  {
+    id: 'log-workbench',
+    title: '配置与大日志工作台',
+    shortTitle: '大日志工作台',
+    subtitle: 'Rust 流式秒开大日志、书签/配置块抽取、多厂商语法高亮、列序列批量生成、文本清洗管道与 Hex 实时编码预览',
+    module: 'ops',
+    tone: 'accent',
+    mode: 'hybrid',
+    modeLabel: '离线/原生',
+    badgeRev: '3.0.0-alpha.20',
+    keywords: ['log', 'config', 'everedit', 'ultraedit', 'ue', 'hex', 'column', 'bookmark', 'sort', 'dedup', 'gbk', '大日志', '大文件', '配置生成', '列编辑', '书签', '清洗', '十六进制', '高亮'],
   },
 ];
 

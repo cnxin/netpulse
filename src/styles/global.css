@@ -1583,6 +1583,10 @@ table.shark-table td:last-child {
   grid-template-columns: repeat(2, minmax(0, 1fr));
   max-width: 310px;
 }
+.seg-3.seg-4 {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  max-width: 560px;
+}
 .seg-3 .seg-btn {
   justify-content: center;
   text-align: center;

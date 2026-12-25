@@ -26,6 +26,7 @@ import {
   Columns3,
   Copy,
   Cpu,
+  FileCode2,
   FileDiff,
   FileSearch,
   FolderUp,
@@ -110,6 +111,7 @@ export const ToolGlyph: React.FC<{ id: string; size?: number }> = ({ id, size = 
     case 'shark': return <Waves {...p} />;
     case 'cutover-ops': return <ClipboardCheck {...p} />;
     case 'net-checkup': return <ShieldCheck {...p} />;
+    case 'log-workbench': return <FileCode2 {...p} />;
     default: return <Globe {...p} />;
   }
 };
@@ -234,7 +236,8 @@ export const StatBox: React.FC<{
 export const LatencyChart: React.FC<{
   points: Array<{ seq: number; ok: boolean; rttMs: number | null }>;
   height?: number;
-}> = ({ points, height = 136 }) => {
+  variant?: 'line' | 'bar';
+}> = ({ points, height = 136, variant = 'line' }) => {
   const [hover, setHover] = useState<number | null>(null);
   const arrowRef = useRef<SVGSVGElement | null>(null);
 
@@ -290,11 +293,68 @@ export const LatencyChart: React.FC<{
             </g>
           );
         })}
-        {linePath && (
+        {variant === 'line' && linePath && (
           <path d={linePath} fill="none" stroke="var(--chart-1)" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
         )}
         {recent.map((p, i) => {
           const cx = xOf(i);
+          if (variant === 'bar') {
+            const slotW = innerW / Math.max(recent.length, 1);
+            const bw = Math.min(20, Math.max(4, slotW * 0.68));
+            const bx = padL + i * slotW + (slotW - bw) / 2;
+            if (!p.ok || p.rttMs === null) {
+              return (
+                <g
+                  key={p.seq}
+                  style={{ cursor: 'pointer' }}
+                  onMouseEnter={(e) => enterPoint(i, e.currentTarget)}
+                  onMouseLeave={() => setHover(null)}
+                >
+                  <rect
+                    x={bx}
+                    y={padT + innerH - 10}
+                    width={bw}
+                    height={10}
+                    rx={2}
+                    fill="var(--err)"
+                    opacity={hover === i ? 1 : 0.85}
+                  />
+                  <line
+                    x1={bx + bw / 2}
+                    y1={padT}
+                    x2={bx + bw / 2}
+                    y2={padT + innerH - 12}
+                    stroke="var(--err)"
+                    strokeDasharray="2 3"
+                    strokeOpacity="0.35"
+                  />
+                  <rect x={bx - 2} y={padT} width={bw + 4} height={innerH} fill="transparent" />
+                </g>
+              );
+            }
+            const cy = yOf(p.rttMs);
+            const bh = Math.max(4, padT + innerH - cy);
+            const color = p.rttMs > 200 ? 'var(--err)' : p.rttMs > 100 ? 'var(--warn)' : 'var(--ok)';
+            return (
+              <g
+                key={p.seq}
+                style={{ cursor: 'pointer' }}
+                onMouseEnter={(e) => enterPoint(i, e.currentTarget)}
+                onMouseLeave={() => setHover(null)}
+              >
+                <rect
+                  x={bx}
+                  y={cy}
+                  width={bw}
+                  height={bh}
+                  rx={3}
+                  fill={color}
+                  opacity={hover === i ? 1 : 0.86}
+                />
+                <rect x={bx - 2} y={padT} width={bw + 4} height={innerH} fill="transparent" />
+              </g>
+            );
+          }
           if (!p.ok || p.rttMs === null) {
             return (
               <g

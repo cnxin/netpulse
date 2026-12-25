@@ -1,15 +1,57 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { useApp } from '../../context/AppContext';
-import { calcIpv4Subnet, calcIpv6Subnet, macToEui64, splitVlsm, summarizeIpv4Cidrs } from '../../utils/subnet';
-import { Banner, CopyButton, Copyable, PageHeader, Pill } from '../../components/ui';
+import {
+  BATCH_IP_TEMPLATE_PRESETS,
+  batchProcessIpv4,
+  calcIpv4Subnet,
+  calcIpv6Subnet,
+  detectRouteOverlaps,
+  macToEui64,
+  splitVlsm,
+  subtractIpv4Cidrs,
+  summarizeIpv4Cidrs,
+  type BatchIpFormat,
+  type OverlapRelation,
+} from '../../utils/subnet';
+import { Banner, CopyButton, Copyable, PageHeader, Pill, StatBox } from '../../components/ui';
+
+type SubnetTab = 'v4' | 'vlsm' | 'agg' | 'overlap' | 'batch' | 'v6';
+
+const OVERLAP_META: Record<OverlapRelation, { label: string; tone: 'err' | 'warn' | 'accent' }> = {
+  duplicate: { label: '完全重复', tone: 'err' },
+  contains: { label: '前者包含后者', tone: 'warn' },
+  contained_by: { label: '后者包含前者', tone: 'warn' },
+  overlap: { label: '交叉重叠', tone: 'err' },
+};
 
 export const SubnetPage: React.FC = () => {
   const { route } = useApp();
-  const [tab, setTab] = useState<'v4' | 'vlsm' | 'agg' | 'v6'>('v4');
+  const [tab, setTab] = useState<SubnetTab>('v4');
   const [v4In, setV4In] = useState('192.168.1.10/24');
   const [vlsmBase, setVlsmBase] = useState('192.168.10.0/24');
   const [vlsmReq, setVlsmReq] = useState('办公区: 100\n服务器: 50\n访客: 20\n管理: 10');
   const [aggIn, setAggIn] = useState('10.0.0.0/24\n10.0.1.0/24\n10.0.2.0/24\n10.0.3.0/24\n10.0.8.0/24');
+
+  // Qianyue-style route overlap detection & CIDR subtraction
+  const [overlapIn, setOverlapIn] = useState(
+    '10.10.0.0/16 # 总部汇总\n10.10.1.0/24 # 办公网段\n10.10.1.0 255.255.255.0 # 重复录入\n10.20.0.0/23 # 生产区\n10.20.1.128/25 # 数据库区\n172.16.10.1-172.16.10.50 # 管理段\n172.16.10.32/27 # 交叉段',
+  );
+  const [subBaseIn, setSubBaseIn] = useState('10.10.0.0/22');
+  const [subExclIn, setSubExclIn] = useState('10.10.0.0/24\n10.10.1.0/25\n10.10.2.0/26');
+
+  // Qianyue-style IP batch sort / dedup / mask convert / prefix-suffix & ACL template generator
+  const [batchIn, setBatchIn] = useState(
+    '10.0.10.0/24\n10.0.2.0 255.255.255.0\n10.0.1.0 0.0.0.255\n10.0.10.0/24\n192.168.20.1\n192.168.3.0/25',
+  );
+  const [batchSort, setBatchSort] = useState<'none' | 'asc' | 'desc'>('asc');
+  const [batchDedup, setBatchDedup] = useState(true);
+  const [batchFormat, setBatchFormat] = useState<BatchIpFormat>('template');
+  const [batchPrefix, setBatchPrefix] = useState('permit ip source ');
+  const [batchSuffix, setBatchSuffix] = useState('');
+  const [batchTemplate, setBatchTemplate] = useState(BATCH_IP_TEMPLATE_PRESETS[0].template);
+  const [batchStartIdx, setBatchStartIdx] = useState(5);
+  const [batchStep, setBatchStep] = useState(5);
+
   const [v6In, setV6In] = useState('2001:db8:85a3::8a2e:370:7334/64');
   const [euiMac, setEuiMac] = useState('A4:83:E7:11:22:33');
   const [euiPrefix, setEuiPrefix] = useState('fe80::');
@@ -34,16 +76,51 @@ export const SubnetPage: React.FC = () => {
     return splitVlsm(vlsmBase, reqs);
   }, [vlsmBase, vlsmReq]);
   const agg = useMemo(() => summarizeIpv4Cidrs(aggIn.split(/\r?\n/)), [aggIn]);
+  const overlapReport = useMemo(() => detectRouteOverlaps(overlapIn.split(/\r?\n/)), [overlapIn]);
+  const subtractRes = useMemo(
+    () => subtractIpv4Cidrs(subBaseIn.split(/\r?\n/), subExclIn.split(/\r?\n/)),
+    [subBaseIn, subExclIn],
+  );
+  const batchRes = useMemo(
+    () =>
+      batchProcessIpv4(batchIn.split(/\r?\n/), {
+        sort: batchSort,
+        dedup: batchDedup,
+        format: batchFormat,
+        prefixText: batchPrefix,
+        suffixText: batchSuffix,
+        template: batchTemplate,
+        startIndex: batchStartIdx,
+        indexStep: batchStep,
+      }),
+    [batchIn, batchSort, batchDedup, batchFormat, batchPrefix, batchSuffix, batchTemplate, batchStartIdx, batchStep],
+  );
   const v6 = useMemo(() => calcIpv6Subnet(v6In), [v6In]);
   const eui = useMemo(() => macToEui64(euiMac, euiPrefix), [euiMac, euiPrefix]);
 
   return (
     <div className="stack">
-      <PageHeader title="子网掩码与 CIDR 计算" subtitle="IPv4/IPv6 CIDR、32 位二进制网络/主机位、VLSM 拆分、CIDR 聚合与 EUI-64" back badge={<Pill tone="ok">纯离线</Pill>} />
+      <PageHeader
+        title="子网掩码与 IP 工程计算"
+        subtitle="IPv4/IPv6 CIDR、VLSM 拆分、路由汇总、路由重叠冲突检测、网段差集与批量 ACL/路由脚本生成"
+        back
+        badge={<Pill tone="ok">纯离线</Pill>}
+      />
 
-      <div className="seg">
-        {([['v4', 'IPv4 CIDR'], ['vlsm', 'VLSM 拆分'], ['agg', 'CIDR 聚合'], ['v6', 'IPv6 / EUI-64']] as const).map(([id, label]) => (
-          <button key={id} type="button" className={`seg-btn${tab === id ? ' active' : ''}`} onClick={() => setTab(id)}>{label}</button>
+      <div className="seg" style={{ flexWrap: 'wrap' }}>
+        {(
+          [
+            ['v4', 'IPv4 CIDR'],
+            ['vlsm', 'VLSM 拆分'],
+            ['agg', '路由汇总'],
+            ['overlap', '冲突与差集'],
+            ['batch', 'IP 批处理'],
+            ['v6', 'IPv6 / EUI-64'],
+          ] as const
+        ).map(([id, label]) => (
+          <button key={id} type="button" className={`seg-btn${tab === id ? ' active' : ''}`} onClick={() => setTab(id)}>
+            {label}
+          </button>
         ))}
       </div>
 
@@ -148,6 +225,258 @@ export const SubnetPage: React.FC = () => {
               {agg.cidrs && <CopyButton text={agg.cidrs.join('\n')} label="复制" />}
             </div>
             {agg.error ? <Banner tone="err">{agg.error}</Banner> : <pre className="code-block" style={{ minHeight: 160 }}>{agg.cidrs!.join('\n')}</pre>}
+          </div>
+        </div>
+      )}
+
+      {tab === 'overlap' && (
+        <div className="stack">
+          <div className="kpi-4">
+            <StatBox label="有效网段" value={overlapReport.entries.length} />
+            <StatBox
+              label="冲突 / 重叠对"
+              value={overlapReport.conflicts.length}
+              tone={overlapReport.conflicts.length > 0 ? 'err' : 'ok'}
+            />
+            <StatBox label="聚合后路由数" value={overlapReport.mergedCidrs.length} tone="accent" />
+            <StatBox label="覆盖总地址数" value={overlapReport.totalCoveredAddresses.toLocaleString()} />
+          </div>
+
+          <div className="card">
+            <div className="row-wrap" style={{ justifyContent: 'space-between', marginBottom: 6 }}>
+              <label className="label" style={{ margin: 0 }}>
+                路由重叠 / 冲突检测（支持 CIDR、点分掩码、反掩码、范围 `a-b` 及 `# 备注`）
+              </label>
+              {overlapReport.mergedCidrs.length > 0 && (
+                <CopyButton text={overlapReport.mergedCidrs.join('\n')} label="复制去重汇总" />
+              )}
+            </div>
+            <textarea
+              className="textarea mono"
+              style={{ minHeight: 140 }}
+              value={overlapIn}
+              onChange={(e) => setOverlapIn(e.target.value)}
+            />
+            {overlapReport.invalidLines.length > 0 && (
+              <div style={{ marginTop: 8 }}>
+                <Banner tone="warn">
+                  有 {overlapReport.invalidLines.length} 行格式未能识别：
+                  {overlapReport.invalidLines.map((x) => `第 ${x.lineNo} 行「${x.raw}」`).join('、')}
+                </Banner>
+              </div>
+            )}
+          </div>
+
+          {overlapReport.conflicts.length === 0 ? (
+            <Banner tone="ok">未发现任何路由重叠、包含或重复网段，地址规划干净无冲突。</Banner>
+          ) : (
+            <div className="card card-tight">
+              <div className="row-wrap" style={{ justifyContent: 'space-between', padding: '10px 14px', borderBottom: '1px solid var(--border)' }}>
+                <strong style={{ fontSize: 13 }}>检测到 {overlapReport.conflicts.length} 组冲突关系</strong>
+                <Pill tone="err" sq>割接 / VPN 对接请先消解冲突</Pill>
+              </div>
+              <div className="table-wrap">
+                <table className="np-table">
+                  <thead>
+                    <tr>
+                      <th>网段 A</th>
+                      <th>关系</th>
+                      <th>网段 B</th>
+                      <th>重叠区间</th>
+                      <th className="num">冲突地址数</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {overlapReport.conflicts.map((c, idx) => {
+                      const meta = OVERLAP_META[c.relation];
+                      return (
+                        <tr key={idx}>
+                          <td className="mono">
+                            <div>
+                              <span style={{ color: 'var(--muted)', marginRight: 6 }}>L{c.a.lineNo}</span>
+                              <strong>{c.a.canonical}</strong>
+                            </div>
+                            {c.a.label && <div style={{ fontSize: 11, color: 'var(--muted)' }}>{c.a.label}</div>}
+                          </td>
+                          <td>
+                            <Pill tone={meta.tone} sq>{meta.label}</Pill>
+                          </td>
+                          <td className="mono">
+                            <div>
+                              <span style={{ color: 'var(--muted)', marginRight: 6 }}>L{c.b.lineNo}</span>
+                              <strong>{c.b.canonical}</strong>
+                            </div>
+                            {c.b.label && <div style={{ fontSize: 11, color: 'var(--muted)' }}>{c.b.label}</div>}
+                          </td>
+                          <td className="mono" style={{ fontSize: 12 }}>
+                            {c.overlapStart === c.overlapEnd ? c.overlapStart : `${c.overlapStart} – ${c.overlapEnd}`}
+                          </td>
+                          <td className="num mono" style={{ fontWeight: 700, color: 'var(--err)' }}>
+                            {c.overlapCount.toLocaleString()}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
+          <div className="card">
+            <div className="row-wrap" style={{ justifyContent: 'space-between', marginBottom: 8 }}>
+              <strong style={{ fontSize: 13.5 }}>网段差集计算（大网段 − 已分配子网 = 剩余可用 CIDR）</strong>
+              {subtractRes.remainingCidrs.length > 0 && (
+                <CopyButton text={subtractRes.remainingCidrs.join('\n')} label="复制剩余 CIDR" />
+              )}
+            </div>
+            <div className="grid-2" style={{ marginBottom: 10 }}>
+              <div>
+                <label className="label">总池基础网段（每行一条）</label>
+                <textarea className="textarea mono" style={{ minHeight: 96 }} value={subBaseIn} onChange={(e) => setSubBaseIn(e.target.value)} />
+              </div>
+              <div>
+                <label className="label">已使用 / 待排除子网（每行一条）</label>
+                <textarea className="textarea mono" style={{ minHeight: 96 }} value={subExclIn} onChange={(e) => setSubExclIn(e.target.value)} />
+              </div>
+            </div>
+            {subtractRes.error ? (
+              <Banner tone="err">{subtractRes.error}</Banner>
+            ) : (
+              <div className="stack" style={{ gap: 8 }}>
+                <div className="row-wrap" style={{ gap: 8, fontSize: 12, color: 'var(--muted)' }}>
+                  <span>总池：{subtractRes.baseAddresses.toLocaleString()}</span>
+                  <span>已扣除：{subtractRes.excludedAddresses.toLocaleString()}</span>
+                  <span style={{ color: 'var(--ok)', fontWeight: 700 }}>
+                    剩余可用：{subtractRes.remainingAddresses.toLocaleString()}（{subtractRes.remainingCidrs.length} 段）
+                  </span>
+                </div>
+                <pre className="code-block" style={{ minHeight: 72 }}>
+                  {subtractRes.remainingCidrs.length > 0 ? subtractRes.remainingCidrs.join('\n') : '（已全部分配，无剩余网段）'}
+                </pre>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {tab === 'batch' && (
+        <div className="stack">
+          <div className="card">
+            <div className="row-wrap" style={{ gap: 10, justifyContent: 'space-between', marginBottom: 10 }}>
+              <div className="row-wrap" style={{ gap: 8 }}>
+                <select
+                  className="select select-sm"
+                  value={batchFormat}
+                  onChange={(e) => setBatchFormat(e.target.value as BatchIpFormat)}
+                >
+                  <option value="template">模板生成（ACL / 路由 / 配置）</option>
+                  <option value="cidr">转标准 CIDR（x.x.x.x/24）</option>
+                  <option value="ip-mask">转 IP + 点分掩码</option>
+                  <option value="ip-wildcard">转 IP + 通配符反掩码</option>
+                  <option value="ip-only">仅提取网络/IP 地址</option>
+                  <option value="range">转起止范围（a-b）</option>
+                </select>
+                <select
+                  className="select select-sm"
+                  value={batchSort}
+                  onChange={(e) => setBatchSort(e.target.value as 'none' | 'asc' | 'desc')}
+                >
+                  <option value="asc">IP 数值升序</option>
+                  <option value="desc">IP 数值降序</option>
+                  <option value="none">保持原始顺序</option>
+                </select>
+                <label className="row" style={{ gap: 5, fontSize: 12.5, cursor: 'pointer' }}>
+                  <input type="checkbox" checked={batchDedup} onChange={(e) => setBatchDedup(e.target.checked)} />
+                  自动去重
+                </label>
+              </div>
+              <div className="row-wrap" style={{ gap: 6 }}>
+                <Pill tone="accent" mono>有效 {batchRes.validCount} 条</Pill>
+                {batchRes.dedupRemoved > 0 && <Pill tone="ok" mono>已去重 {batchRes.dedupRemoved}</Pill>}
+                {batchRes.invalidLines.length > 0 && <Pill tone="warn" mono>无效 {batchRes.invalidLines.length}</Pill>}
+              </div>
+            </div>
+
+            {batchFormat === 'template' ? (
+              <div className="stack" style={{ gap: 8, marginBottom: 10 }}>
+                <div className="row-wrap" style={{ gap: 6 }}>
+                  <span style={{ fontSize: 12, color: 'var(--muted)' }}>网工模板：</span>
+                  {BATCH_IP_TEMPLATE_PRESETS.map((p) => (
+                    <button
+                      key={p.id}
+                      type="button"
+                      className={`chip${batchTemplate === p.template ? ' active' : ''}`}
+                      onClick={() => setBatchTemplate(p.template)}
+                      title={p.desc}
+                    >
+                      {p.label}
+                    </button>
+                  ))}
+                </div>
+                <div className="row-wrap" style={{ gap: 8 }}>
+                  <input
+                    className="input mono"
+                    style={{ flex: '1 1 320px' }}
+                    value={batchTemplate}
+                    onChange={(e) => setBatchTemplate(e.target.value)}
+                    placeholder="可用占位符: {net} {ip} {mask} {wildcard} {prefix} {cidr} {first} {last} {n} {n0}"
+                  />
+                  <label className="row" style={{ gap: 4, fontSize: 12, color: 'var(--muted)' }}>
+                    起始序号
+                    <input
+                      className="input mono"
+                      type="number"
+                      style={{ width: 68 }}
+                      value={batchStartIdx}
+                      onChange={(e) => setBatchStartIdx(Number(e.target.value))}
+                    />
+                  </label>
+                  <label className="row" style={{ gap: 4, fontSize: 12, color: 'var(--muted)' }}>
+                    步长
+                    <input
+                      className="input mono"
+                      type="number"
+                      style={{ width: 60 }}
+                      value={batchStep}
+                      onChange={(e) => setBatchStep(Number(e.target.value))}
+                    />
+                  </label>
+                </div>
+                <div style={{ fontSize: 11.5, color: 'var(--muted)' }}>
+                  支持变量：<code>{'{net}'}</code> <code>{'{ip}'}</code> <code>{'{mask}'}</code> <code>{'{wildcard}'}</code>{' '}
+                  <code>{'{prefix}'}</code> <code>{'{cidr}'}</code> <code>{'{first}'}</code> <code>{'{last}'}</code>{' '}
+                  <code>{'{bcast}'}</code> <code>{'{n}'}</code>（按步长递增） <code>{'{n0}'}</code>（从 0 递增）
+                </div>
+              </div>
+            ) : (
+              <div className="grid-2" style={{ marginBottom: 10 }}>
+                <div>
+                  <label className="label">批量前缀（可选）</label>
+                  <input className="input mono" value={batchPrefix} onChange={(e) => setBatchPrefix(e.target.value)} placeholder="如 permit ip source " />
+                </div>
+                <div>
+                  <label className="label">批量后缀（可选）</label>
+                  <input className="input mono" value={batchSuffix} onChange={(e) => setBatchSuffix(e.target.value)} placeholder="如  any" />
+                </div>
+              </div>
+            )}
+
+            <div className="grid-2">
+              <div>
+                <label className="label">输入原始 IP / CIDR / 掩码 / 反掩码列表（每行一条）</label>
+                <textarea className="textarea mono" style={{ minHeight: 200 }} value={batchIn} onChange={(e) => setBatchIn(e.target.value)} />
+              </div>
+              <div>
+                <div className="row" style={{ justifyContent: 'space-between', marginBottom: 6 }}>
+                  <label className="label" style={{ margin: 0 }}>批量输出结果</label>
+                  <CopyButton text={batchRes.outputLines.join('\n')} label="复制全部" />
+                </div>
+                <pre className="code-block" style={{ minHeight: 200, maxHeight: 340, overflowY: 'auto' }}>
+                  {batchRes.outputLines.join('\n')}
+                </pre>
+              </div>
+            </div>
           </div>
         </div>
       )}

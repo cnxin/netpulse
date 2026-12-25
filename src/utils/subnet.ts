@@ -329,3 +329,463 @@ export function macToEui64(macRaw: string, prefixRaw = 'fe80::'): string | null 
   const net = (p >> 64n) << 64n;
   return ipv6Compress(net | iid);
 }
+
+// ---------------------------------------------------------------------------
+// Qianyue-style IPv4 engineering utilities:
+// 1. Route overlap / conflict detection
+// 2. CIDR subtraction (remaining unallocated space)
+// 3. Batch IP sort / dedup / mask conversion / ACL & route template generation
+// ---------------------------------------------------------------------------
+
+export interface ParsedIpv4Range {
+  lineNo: number;
+  raw: string;
+  label: string;
+  canonical: string;
+  start: number;
+  end: number;
+  size: number;
+  prefix: number | null;
+}
+
+export type OverlapRelation = 'duplicate' | 'contains' | 'contained_by' | 'overlap';
+
+export interface RouteOverlapConflict {
+  a: ParsedIpv4Range;
+  b: ParsedIpv4Range;
+  relation: OverlapRelation;
+  overlapStart: string;
+  overlapEnd: string;
+  overlapCount: number;
+}
+
+export interface RouteOverlapReport {
+  entries: ParsedIpv4Range[];
+  invalidLines: Array<{ lineNo: number; raw: string }>;
+  conflicts: RouteOverlapConflict[];
+  totalCoveredAddresses: number;
+  mergedCidrs: string[];
+}
+
+function rangesToMinimalCidrs(ranges: Array<[number, number]>): string[] {
+  if (ranges.length === 0) return [];
+  const sorted = [...ranges].sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const merged: Array<[number, number]> = [];
+  for (const r of sorted) {
+    const prev = merged[merged.length - 1];
+    if (!prev || r[0] > prev[1] + 1) merged.push([r[0], r[1]]);
+    else if (r[1] > prev[1]) prev[1] = r[1];
+  }
+  const out: string[] = [];
+  for (let [start, end] of merged) {
+    while (start <= end) {
+      let maxBits = 32;
+      while (maxBits > 0) {
+        const size = 2 ** (32 - (maxBits - 1));
+        if (start % size !== 0 || start + size - 1 > end) break;
+        maxBits--;
+      }
+      out.push(`${ipv4ToString(start)}/${maxBits}`);
+      start += 2 ** (32 - maxBits);
+    }
+  }
+  return out;
+}
+
+/**
+ * Parses a single IPv4 entry: CIDR (`10.0.0.0/24`), dotted mask (`10.0.0.0 255.255.255.0` or `/255.255.255.0`),
+ * wildcard mask (`10.0.0.0 0.0.0.255`), range (`10.0.0.1-10.0.0.50` or `10.0.0.1-50`), or plain host IP.
+ * Optional trailing/leading note separated by `#` or `//` is preserved as `label`.
+ */
+export function parseIpv4Entry(rawLine: string, lineNo = 1): ParsedIpv4Range | null {
+  let label = '';
+  let body = rawLine.trim();
+  if (!body) return null;
+
+  const commentMatch = /^([^#]+?)\s*(?:#|\/\/)\s*(.+)$/.exec(body);
+  if (commentMatch) {
+    body = commentMatch[1].trim();
+    label = commentMatch[2].trim();
+  }
+
+  // Range format: 192.168.1.10-192.168.1.50 or 192.168.1.10-50
+  const rangeMatch = /^(\d{1,3}(?:\.\d{1,3}){3})\s*[-–~]\s*(\d{1,3}(?:\.\d{1,3}){3}|\d{1,3})$/.exec(body);
+  if (rangeMatch) {
+    const sInt = parseIpv4(rangeMatch[1]);
+    if (sInt === null) return null;
+    let eInt: number | null;
+    if (rangeMatch[2].includes('.')) {
+      eInt = parseIpv4(rangeMatch[2]);
+    } else {
+      const lastOct = Number(rangeMatch[2]);
+      if (!Number.isInteger(lastOct) || lastOct < 0 || lastOct > 255) return null;
+      eInt = ((sInt & 0xffffff00) | lastOct) >>> 0;
+    }
+    if (eInt === null) return null;
+    const start = Math.min(sInt, eInt);
+    const end = Math.max(sInt, eInt);
+    const size = end - start + 1;
+    // Detect whether the range is an exact aligned CIDR
+    let prefix: number | null = null;
+    if ((size & (size - 1)) === 0 && start % size === 0) {
+      prefix = 32 - Math.round(Math.log2(size));
+    }
+    return {
+      lineNo,
+      raw: rawLine.trim(),
+      label,
+      canonical: prefix !== null ? `${ipv4ToString(start)}/${prefix}` : `${ipv4ToString(start)}-${ipv4ToString(end)}`,
+      start,
+      end,
+      size,
+      prefix,
+    };
+  }
+
+  // Space-separated mask or wildcard: `10.0.0.0 255.255.255.0` or `10.0.0.0 0.0.0.255`
+  const spaceMaskMatch = /^(\d{1,3}(?:\.\d{1,3}){3})\s+(\d{1,3}(?:\.\d{1,3}){3})$/.exec(body);
+  if (spaceMaskMatch) {
+    const ipInt = parseIpv4(spaceMaskMatch[1]);
+    const secondInt = parseIpv4(spaceMaskMatch[2]);
+    if (ipInt === null || secondInt === null) return null;
+    let prefix = maskToPrefix(secondInt);
+    if (prefix === null) {
+      // Try wildcard mask (inverse of contiguous mask)
+      const inv = (~secondInt) >>> 0;
+      prefix = maskToPrefix(inv);
+    }
+    if (prefix === null) return null;
+    const sub = calcIpv4Subnet(`${ipv4ToString(ipInt)}/${prefix}`);
+    if (!sub) return null;
+    const start = parseIpv4(sub.network)!;
+    const end = parseIpv4(sub.broadcast)!;
+    return {
+      lineNo,
+      raw: rawLine.trim(),
+      label,
+      canonical: `${sub.network}/${sub.prefix}`,
+      start,
+      end,
+      size: end - start + 1,
+      prefix: sub.prefix,
+    };
+  }
+
+  // Standard CIDR / IP/mask / plain IP
+  const sub = calcIpv4Subnet(body, 32);
+  if (!sub) return null;
+  const start = parseIpv4(sub.network)!;
+  const end = parseIpv4(sub.broadcast)!;
+  return {
+    lineNo,
+    raw: rawLine.trim(),
+    label,
+    canonical: `${sub.network}/${sub.prefix}`,
+    start,
+    end,
+    size: end - start + 1,
+    prefix: sub.prefix,
+  };
+}
+
+export function detectRouteOverlaps(lines: string[]): RouteOverlapReport {
+  const entries: ParsedIpv4Range[] = [];
+  const invalidLines: Array<{ lineNo: number; raw: string }> = [];
+
+  lines.forEach((raw, idx) => {
+    const trimmed = raw.trim();
+    if (!trimmed || trimmed.startsWith('#') || trimmed.startsWith('//')) return;
+    const parsed = parseIpv4Entry(trimmed, idx + 1);
+    if (!parsed) {
+      invalidLines.push({ lineNo: idx + 1, raw: trimmed });
+    } else {
+      entries.push(parsed);
+    }
+  });
+
+  const conflicts: RouteOverlapConflict[] = [];
+  for (let i = 0; i < entries.length; i++) {
+    for (let j = i + 1; j < entries.length; j++) {
+      const a = entries[i];
+      const b = entries[j];
+      const ovStart = Math.max(a.start, b.start);
+      const ovEnd = Math.min(a.end, b.end);
+      if (ovStart <= ovEnd) {
+        let relation: OverlapRelation;
+        if (a.start === b.start && a.end === b.end) {
+          relation = 'duplicate';
+        } else if (a.start <= b.start && a.end >= b.end) {
+          relation = 'contains';
+        } else if (b.start <= a.start && b.end >= a.end) {
+          relation = 'contained_by';
+        } else {
+          relation = 'overlap';
+        }
+        conflicts.push({
+          a,
+          b,
+          relation,
+          overlapStart: ipv4ToString(ovStart),
+          overlapEnd: ipv4ToString(ovEnd),
+          overlapCount: ovEnd - ovStart + 1,
+        });
+      }
+    }
+  }
+
+  const rawRanges: Array<[number, number]> = entries.map((e) => [e.start, e.end]);
+  const sorted = [...rawRanges].sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+  const merged: Array<[number, number]> = [];
+  for (const r of sorted) {
+    const prev = merged[merged.length - 1];
+    if (!prev || r[0] > prev[1] + 1) merged.push([r[0], r[1]]);
+    else if (r[1] > prev[1]) prev[1] = r[1];
+  }
+  const totalCoveredAddresses = merged.reduce((sum, [s, e]) => sum + (e - s + 1), 0);
+
+  return {
+    entries,
+    invalidLines,
+    conflicts,
+    totalCoveredAddresses,
+    mergedCidrs: rangesToMinimalCidrs(merged),
+  };
+}
+
+export interface CidrSubtractResult {
+  remainingCidrs: string[];
+  remainingAddresses: number;
+  baseAddresses: number;
+  excludedAddresses: number;
+  error?: string;
+}
+
+/**
+ * Subtracts a set of allocated/excluded IPv4 CIDRs or ranges from one or more base CIDRs,
+ * returning the minimal list of remaining free CIDRs.
+ */
+export function subtractIpv4Cidrs(baseLines: string[], excludeLines: string[]): CidrSubtractResult {
+  const baseRanges: Array<[number, number]> = [];
+  for (let i = 0; i < baseLines.length; i++) {
+    const t = baseLines[i].trim();
+    if (!t || t.startsWith('#')) continue;
+    const p = parseIpv4Entry(t, i + 1);
+    if (!p) {
+      return { remainingCidrs: [], remainingAddresses: 0, baseAddresses: 0, excludedAddresses: 0, error: `基础网段无效（第 ${i + 1} 行）：${t}` };
+    }
+    baseRanges.push([p.start, p.end]);
+  }
+  if (baseRanges.length === 0) {
+    return { remainingCidrs: [], remainingAddresses: 0, baseAddresses: 0, excludedAddresses: 0, error: '请输入至少一条基础网段' };
+  }
+
+  const mergeIntervals = (arr: Array<[number, number]>): Array<[number, number]> => {
+    const s = [...arr].sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+    const out: Array<[number, number]> = [];
+    for (const r of s) {
+      const prev = out[out.length - 1];
+      if (!prev || r[0] > prev[1] + 1) out.push([r[0], r[1]]);
+      else if (r[1] > prev[1]) prev[1] = r[1];
+    }
+    return out;
+  };
+
+  let current = mergeIntervals(baseRanges);
+  const baseAddresses = current.reduce((acc, [s, e]) => acc + (e - s + 1), 0);
+
+  const exclRanges: Array<[number, number]> = [];
+  for (let i = 0; i < excludeLines.length; i++) {
+    const t = excludeLines[i].trim();
+    if (!t || t.startsWith('#')) continue;
+    const p = parseIpv4Entry(t, i + 1);
+    if (!p) {
+      return { remainingCidrs: [], remainingAddresses: 0, baseAddresses, excludedAddresses: 0, error: `扣除网段无效（第 ${i + 1} 行）：${t}` };
+    }
+    exclRanges.push([p.start, p.end]);
+  }
+
+  const mergedExcl = mergeIntervals(exclRanges);
+  for (const [exS, exE] of mergedExcl) {
+    const next: Array<[number, number]> = [];
+    for (const [s, e] of current) {
+      if (exE < s || exS > e) {
+        next.push([s, e]);
+      } else {
+        if (exS > s) next.push([s, exS - 1]);
+        if (exE < e) next.push([exE + 1, e]);
+      }
+    }
+    current = next;
+  }
+
+  const remainingAddresses = current.reduce((acc, [s, e]) => acc + (e - s + 1), 0);
+  return {
+    remainingCidrs: rangesToMinimalCidrs(current),
+    remainingAddresses,
+    baseAddresses,
+    excludedAddresses: baseAddresses - remainingAddresses,
+  };
+}
+
+export type BatchIpFormat = 'cidr' | 'ip-mask' | 'ip-wildcard' | 'ip-only' | 'range' | 'template';
+
+export interface BatchIpOptions {
+  sort: 'none' | 'asc' | 'desc';
+  dedup: boolean;
+  format: BatchIpFormat;
+  prefixText?: string;
+  suffixText?: string;
+  template?: string;
+  startIndex?: number;
+  indexStep?: number;
+}
+
+export interface BatchIpResult {
+  outputLines: string[];
+  validCount: number;
+  dedupRemoved: number;
+  invalidLines: Array<{ lineNo: number; raw: string }>;
+}
+
+export const BATCH_IP_TEMPLATE_PRESETS: Array<{ id: string; label: string; template: string; desc: string }> = [
+  {
+    id: 'huawei-acl',
+    label: '华为/华三 ACL',
+    template: 'rule {n} permit ip source {net} {wildcard}',
+    desc: '按步长生成华为 VRP / 华三 Comware ACL 规则',
+  },
+  {
+    id: 'cisco-acl',
+    label: '思科标准 ACL',
+    template: 'access-list 100 permit ip {net} {wildcard} any',
+    desc: '生成思科 IOS 扩展 ACL 条目',
+  },
+  {
+    id: 'huawei-route',
+    label: '华为/华三静态路由',
+    template: 'ip route-static {net} {prefix} 10.0.0.1',
+    desc: '生成华为/华三静态路由（可按需修改下一跳）',
+  },
+  {
+    id: 'cisco-route',
+    label: '思科静态路由',
+    template: 'ip route {net} {mask} 10.0.0.1',
+    desc: '生成思科点分掩码静态路由',
+  },
+  {
+    id: 'fw-addrset',
+    label: '防火墙地址对象',
+    template: 'address {n0} {net} mask {prefix}',
+    desc: '生成华为 USG / 国产防火墙地址组条目',
+  },
+  {
+    id: 'nginx-allow',
+    label: 'Nginx / 防火墙白名单',
+    template: 'allow {cidr};',
+    desc: '生成 Nginx 白名单规则',
+  },
+];
+
+/**
+ * Qianyue-style IPv4 batch processor: numeric sort, deduplication, mask/wildcard/CIDR conversion,
+ * and prefix/suffix or placeholder template rendering (`{ip}`, `{net}`, `{mask}`, `{wildcard}`,
+ * `{prefix}`, `{cidr}`, `{first}`, `{last}`, `{bcast}`, `{n}`, `{n0}`).
+ */
+export function batchProcessIpv4(lines: string[], opts: BatchIpOptions): BatchIpResult {
+  const parsed: Array<{ entry: ParsedIpv4Range; sub: Ipv4SubnetInfo }> = [];
+  const invalidLines: Array<{ lineNo: number; raw: string }> = [];
+
+  lines.forEach((raw, idx) => {
+    const trimmed = raw.trim();
+    if (!trimmed) return;
+    const entry = parseIpv4Entry(trimmed, idx + 1);
+    if (!entry) {
+      invalidLines.push({ lineNo: idx + 1, raw: trimmed });
+      return;
+    }
+    const sub =
+      entry.prefix !== null
+        ? calcIpv4Subnet(`${ipv4ToString(entry.start)}/${entry.prefix}`)!
+        : calcIpv4Subnet(`${ipv4ToString(entry.start)}/32`)!;
+    parsed.push({ entry, sub });
+  });
+
+  let working = parsed;
+  let dedupRemoved = 0;
+  if (opts.dedup) {
+    const seen = new Set<string>();
+    const next: typeof parsed = [];
+    for (const item of working) {
+      const key = `${item.entry.start}-${item.entry.end}`;
+      if (seen.has(key)) {
+        dedupRemoved += 1;
+      } else {
+        seen.add(key);
+        next.push(item);
+      }
+    }
+    working = next;
+  }
+
+  if (opts.sort !== 'none') {
+    const dir = opts.sort === 'asc' ? 1 : -1;
+    working = [...working].sort((a, b) => {
+      if (a.entry.start !== b.entry.start) return (a.entry.start - b.entry.start) * dir;
+      return (a.entry.end - b.entry.end) * dir;
+    });
+  }
+
+  const startIdx = Number.isFinite(opts.startIndex) ? Number(opts.startIndex) : 5;
+  const step = Number.isFinite(opts.indexStep) && Number(opts.indexStep) !== 0 ? Number(opts.indexStep) : 5;
+  const pre = opts.prefixText ?? '';
+  const suf = opts.suffixText ?? '';
+  const tpl = opts.template || '{cidr}';
+
+  const outputLines = working.map(({ entry, sub }, idx) => {
+    const num = startIdx + idx * step;
+    if (opts.format === 'template') {
+      return tpl
+        .replace(/\{ip\}/g, sub.ip)
+        .replace(/\{net\}/g, sub.network)
+        .replace(/\{mask\}/g, sub.mask)
+        .replace(/\{wildcard\}/g, sub.wildcard)
+        .replace(/\{prefix\}/g, String(sub.prefix))
+        .replace(/\{cidr\}/g, `${sub.network}/${sub.prefix}`)
+        .replace(/\{first\}/g, sub.firstUsable)
+        .replace(/\{last\}/g, sub.lastUsable)
+        .replace(/\{bcast\}/g, sub.broadcast)
+        .replace(/\{range\}/g, `${ipv4ToString(entry.start)}-${ipv4ToString(entry.end)}`)
+        .replace(/\{label\}/g, entry.label)
+        .replace(/\{n0\}/g, String(idx))
+        .replace(/\{n\}/g, String(num));
+    }
+
+    let core: string;
+    switch (opts.format) {
+      case 'ip-mask':
+        core = `${sub.network} ${sub.mask}`;
+        break;
+      case 'ip-wildcard':
+        core = `${sub.network} ${sub.wildcard}`;
+        break;
+      case 'ip-only':
+        core = sub.network;
+        break;
+      case 'range':
+        core = `${ipv4ToString(entry.start)}-${ipv4ToString(entry.end)}`;
+        break;
+      case 'cidr':
+      default:
+        core = entry.canonical;
+        break;
+    }
+    return `${pre}${core}${suf}`;
+  });
+
+  return {
+    outputLines,
+    validCount: working.length,
+    dedupRemoved,
+    invalidLines,
+  };
+}

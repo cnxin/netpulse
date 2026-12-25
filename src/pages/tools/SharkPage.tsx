@@ -12,11 +12,14 @@ import {
   FolderOpen,
   Layers,
   Play,
+  Plus,
   RefreshCw,
   Server,
+  Sparkles,
   Square,
   Trash2,
   Waves,
+  Wrench,
   X,
 } from 'lucide-react';
 import {
@@ -29,7 +32,22 @@ import {
   type SharkPacketSummary,
   type SharkStreamEvent,
 } from '../../services/nativeBridge';
-import { matchesSharkFilter, summarizeSharkPackets } from '../../utils/sharkFilter';
+import {
+  analyzeSharkColasoft,
+  analyzeStreamTimeline,
+  formatSharkDiagnosisMarkdown,
+  matchesSharkFilter,
+  summarizeSharkPackets,
+} from '../../utils/sharkFilter';
+import {
+  buildColasoftDemoCapture,
+  buildPacketFrame,
+  buildPcapFileBytes,
+  DEFAULT_PACKET_CONFIG,
+  PACKET_BUILDER_PRESETS,
+  type PacketBuilderConfig,
+  type PacketBuilderKind,
+} from '../../utils/packetBuilder';
 import { copyText } from '../../utils/format';
 import { Banner, PageHeader, Pill } from '../../components/ui';
 import { FileDropZone } from '../../components/FileDropZone';
@@ -38,7 +56,7 @@ import { Tooltip } from '../../components/Tooltip';
 import { useApp } from '../../context/AppContext';
 import { useTabScope } from '../../context/TabScopeContext';
 
-type CaptureMode = 'local' | 'ssh' | 'offline';
+type CaptureMode = 'local' | 'ssh' | 'offline' | 'builder';
 
 const BPF_PRESETS = [
   { label: '全部流量', bpf: '' },
@@ -145,7 +163,9 @@ export const SharkPage: React.FC = () => {
 
   const [envInfo, setEnvInfo] = useState<SharkEnvInfo | null>(null);
   const [interfaces, setInterfaces] = useState<SharkInterface[]>([]);
-  const [mode, setMode] = useState<CaptureMode>('local');
+  const [mode, setMode] = useState<CaptureMode>(() => (native ? 'local' : 'builder'));
+  const [builderCfg, setBuilderCfg] = useState<PacketBuilderConfig>(DEFAULT_PACKET_CONFIG);
+  const localDetailsRef = useRef<Record<number, SharkPacketDetail>>({});
 
   // Local capture form
   const [selectedIface, setSelectedIface] = useState('');
@@ -176,6 +196,7 @@ export const SharkPage: React.FC = () => {
   const [dropped, setDropped] = useState(0);
   const [autoScroll, setAutoScroll] = useState(true);
   const [showStats, setShowStats] = useState(false);
+  const [statsTab, setStatsTab] = useState<'expert' | 'matrix' | 'proto'>('expert');
 
   // Display filter & selection
   const [displayFilter, setDisplayFilter] = useState('');
@@ -188,7 +209,8 @@ export const SharkPage: React.FC = () => {
 
   // Follow TCP/UDP stream modal
   const [followStream, setFollowStream] = useState<SharkFollowStreamResult | null>(null);
-  const [followView, setFollowView] = useState<'utf8' | 'hex'>('utf8');
+  const [followStreamKey, setFollowStreamKey] = useState<string>('');
+  const [followView, setFollowView] = useState<'utf8' | 'hex' | 'timeline'>('utf8');
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const listBoxRef = useRef<HTMLDivElement | null>(null);
@@ -253,6 +275,11 @@ export const SharkPage: React.FC = () => {
   }, [packets, displayFilter]);
 
   const stats = useMemo(() => summarizeSharkPackets(filteredPackets), [filteredPackets]);
+  const colasoft = useMemo(() => analyzeSharkColasoft(filteredPackets), [filteredPackets]);
+  const followTimeline = useMemo(
+    () => (followStreamKey ? analyzeStreamTimeline(packets, followStreamKey) : null),
+    [packets, followStreamKey],
+  );
 
   const conversations = useMemo<SharkConversationRow[]>(() => {
     const map = new Map<string, SharkConversationRow>();
@@ -575,6 +602,7 @@ export const SharkPage: React.FC = () => {
     if (native) {
       await nativeBridge.sharkClear().catch(() => {});
     }
+    localDetailsRef.current = {};
     setPackets([]);
     setSelectedNo(null);
     setDetail(null);
@@ -583,9 +611,22 @@ export const SharkPage: React.FC = () => {
     toast('已清空抓包缓冲区');
   };
 
+  const builtPacket = useMemo(() => buildPacketFrame(builderCfg, packets.length + 1, 0), [builderCfg, packets.length]);
+
   const selectPacket = async (no: number) => {
     setSelectedNo(no);
     setHighlightRange(null);
+    const localDetail = localDetailsRef.current[no];
+    if (localDetail) {
+      setDetail(localDetail);
+      const nextExp: Record<number, boolean> = {};
+      localDetail.layers.forEach((_, idx) => {
+        nextExp[idx] = true;
+      });
+      setExpandedLayers(nextExp);
+      return;
+    }
+    if (!native) return;
     try {
       const d = await nativeBridge.sharkPacketDetail(no);
       setDetail(d);
@@ -600,13 +641,109 @@ export const SharkPage: React.FC = () => {
   };
 
   const openFollowStream = async (streamKey: string) => {
+    const streamPkts = packets.filter((p) => p.streamKey === streamKey);
+    if (!native || (streamPkts.length > 0 && localDetailsRef.current[streamPkts[0].no])) {
+      if (streamPkts.length === 0) return;
+      const first = streamPkts[0];
+      const clientEp = first.srcPort !== null ? `${first.src}:${first.srcPort}` : first.src;
+      const serverEp = first.dstPort !== null ? `${first.dst}:${first.dstPort}` : first.dst;
+      let c2sBytes = 0;
+      let s2cBytes = 0;
+      const chunks = streamPkts.map((p) => {
+        const srcEp = p.srcPort !== null ? `${p.src}:${p.srcPort}` : p.src;
+        const dir: 'c2s' | 's2c' = srcEp === clientEp ? 'c2s' : 's2c';
+        if (dir === 'c2s') c2sBytes += p.length;
+        else s2cBytes += p.length;
+        const d = localDetailsRef.current[p.no];
+        return {
+          packetNo: p.no,
+          tsMs: p.tsMs,
+          direction: dir,
+          src: srcEp,
+          dst: p.dstPort !== null ? `${p.dst}:${p.dstPort}` : p.dst,
+          bytesLen: p.length,
+          text: p.info,
+          hex: d?.rawHex ?? '',
+        };
+      });
+      setFollowStream({
+        streamKey,
+        protocol: first.protocol,
+        clientEndpoint: clientEp,
+        serverEndpoint: serverEp,
+        totalPackets: streamPkts.length,
+        c2sBytes,
+        s2cBytes,
+        chunks,
+      });
+      setFollowStreamKey(streamKey);
+      setFollowView('timeline');
+      return;
+    }
     try {
       const res = await nativeBridge.sharkFollowStream(streamKey);
       setFollowStream(res);
+      setFollowStreamKey(streamKey);
       setFollowView('utf8');
     } catch (e) {
       toast(e instanceof Error ? e.message : String(e));
     }
+  };
+
+  const injectBuiltPacket = () => {
+    if (builtPacket.error) {
+      toast(builtPacket.error);
+      return;
+    }
+    const nextNo = packets.length > 0 ? Math.max(...packets.map((p) => p.no)) + 1 : 1;
+    const relSec = packets.length > 0 ? Math.round((packets[packets.length - 1].relSec + 0.05) * 1000) / 1000 : 0;
+    const fresh = buildPacketFrame(builderCfg, nextNo, relSec);
+    localDetailsRef.current[nextNo] = fresh.detail;
+    setPackets((prev) => [...prev, fresh.summary]);
+    setSourceLabel((prev) => prev || '科来风格报文构造器');
+    setSelectedNo(nextNo);
+    setDetail(fresh.detail);
+    const nextExp: Record<number, boolean> = {};
+    fresh.detail.layers.forEach((_, idx) => {
+      nextExp[idx] = true;
+    });
+    setExpandedLayers(nextExp);
+    toast(`已构造 #${nextNo} (${fresh.summary.protocol}, ${fresh.bytes.length} B) 并载入三栏视图`);
+  };
+
+  const downloadBuiltPcap = () => {
+    if (builtPacket.error) {
+      toast(builtPacket.error);
+      return;
+    }
+    const pcapBytes = buildPcapFileBytes([{ bytes: builtPacket.bytes }]);
+    const blob = new Blob([pcapBytes.buffer as ArrayBuffer], { type: 'application/vnd.tcpdump.pcap' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `netpulse-packet-${builderCfg.kind}.pcap`;
+    a.click();
+    URL.revokeObjectURL(url);
+    toast(`已导出标准 .pcap 文件（${pcapBytes.length} bytes），可直接用 Wireshark / 科来打开`);
+  };
+
+  const loadDemoCapture = () => {
+    const demo = buildColasoftDemoCapture();
+    localDetailsRef.current = { ...demo.details };
+    setPackets(demo.packets);
+    setSourceLabel('科来故障诊断演示样本 (13 包 · 含重传/零窗口/RST/DNS/ICMP)');
+    setStatusMsg('已加载 13 条多协议异常演示包，并自动展开「科来体检总览」');
+    setDisplayFilter('');
+    setShowStats(true);
+    setStatsTab('expert');
+    setSelectedNo(demo.packets[7].no);
+    setDetail(demo.details[demo.packets[7].no]);
+    const nextExp: Record<number, boolean> = {};
+    demo.details[demo.packets[7].no].layers.forEach((_, idx) => {
+      nextExp[idx] = true;
+    });
+    setExpandedLayers(nextExp);
+    toast('已载入科来多协议故障演示抓包');
   };
 
   const handleImportFile = (file: File) => {
@@ -640,6 +777,10 @@ export const SharkPage: React.FC = () => {
   };
 
   const exportPcapng = async (onlyFiltered: boolean) => {
+    if (!native) {
+      toast('导出 PCAPNG 需要桌面端；当前 Web 预览可使用「导出 CSV」或报文构造器中的「导出 .pcap」');
+      return;
+    }
     try {
       const nos = onlyFiltered && displayFilter.trim() ? filteredPackets.map((p) => p.no) : undefined;
       const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
@@ -690,6 +831,10 @@ export const SharkPage: React.FC = () => {
   };
 
   const openExportDir = async () => {
+    if (!native) {
+      toast('打开本地导出目录仅支持桌面客户端');
+      return;
+    }
     try {
       await nativeBridge.sharkOpenExportDir();
     } catch (e) {
@@ -699,32 +844,17 @@ export const SharkPage: React.FC = () => {
 
   const hexBytes = useMemo(() => (detail ? parseHexBytes(detail.rawHex) : []), [detail]);
 
-  if (!native) {
-    return (
-      <div className="stack">
-        <PageHeader
-          title="网卡底层抓包仪 (NetPulse Shark)"
-          subtitle="Wireshark 经典三栏视图：L2–L7 协议拆解、TCP 专家异常分析、SSH 远端 tcpdump 与 PCAPNG 导入导出"
-          back
-        />
-        <Banner tone="warn">
-          底层抓包与 PCAPNG 原生拆解引擎需要在 NetPulse 桌面端或移动端客户端运行（浏览器沙盒无法访问底层网卡或建立原生 SSH 通道）。
-        </Banner>
-      </div>
-    );
-  }
-
   return (
     <div className="stack" style={{ gap: 12 }}>
       <PageHeader
-        title="网卡底层抓包仪 (NetPulse Shark)"
-        subtitle="本机 Npcap/libpcap 动态抓包 + SSH 远端 tcpdump 免驱流式抓包 + 离线 .pcap/.pcapng 三栏协议拆解"
+        title="网卡底层抓包仪与报文构造 (NetPulse Shark)"
+        subtitle="Wireshark 三栏 + 科来式专家体检/热力矩阵/流时序 + 科来风格报文构造器（自动计算校验和与 .pcap 导出）"
         back
         badge={
           capturing ? (
             <Pill tone="ok">抓包中 · {packets.length}</Pill>
           ) : (
-            <Pill tone="accent">{envInfo?.driverName ?? '检测驱动中...'}</Pill>
+            <Pill tone="accent">{native ? (envInfo?.driverName ?? '检测驱动中...') : 'Web 构造与演示模式'}</Pill>
           )
         }
         actions={
@@ -743,19 +873,31 @@ export const SharkPage: React.FC = () => {
             <button
               type="button"
               className="btn btn-sm"
-              onClick={() => fileInputRef.current?.click()}
+              onClick={loadDemoCapture}
               disabled={capturing}
             >
-              <FolderOpen size={14} /> 导入 PCAP
+              <Sparkles size={14} /> 科来故障演示
             </button>
-            <button
-              type="button"
-              className="btn btn-sm"
-              onClick={() => void exportPcapng(false)}
-              disabled={packets.length === 0}
-            >
-              <Download size={14} /> 导出 PCAPNG
-            </button>
+            {native && (
+              <>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => fileInputRef.current?.click()}
+                  disabled={capturing}
+                >
+                  <FolderOpen size={14} /> 导入 PCAP
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => void exportPcapng(false)}
+                  disabled={packets.length === 0}
+                >
+                  <Download size={14} /> 导出 PCAPNG
+                </button>
+              </>
+            )}
             {displayFilter.trim() && (
               <button
                 type="button"
@@ -768,11 +910,11 @@ export const SharkPage: React.FC = () => {
             )}
             <button
               type="button"
-              className="btn btn-sm"
+              className={`btn btn-sm${showStats ? ' btn-primary' : ''}`}
               onClick={() => setShowStats((v) => !v)}
               disabled={packets.length === 0}
             >
-              <Activity size={14} /> {showStats ? '收起统计' : '协议统计'}
+              <Activity size={14} /> {showStats ? '收起体检总览' : `科来体检总览${packets.length > 0 ? ` (${colasoft.healthScore}分)` : ''}`}
             </button>
             <button
               type="button"
@@ -789,7 +931,7 @@ export const SharkPage: React.FC = () => {
       {/* Capture Source Configuration Card */}
       <div className="card" style={{ padding: 14 }}>
         <div className="row-wrap" style={{ justifyContent: 'space-between', gap: 8, marginBottom: 10 }}>
-          <div className="seg">
+          <div className="seg" style={{ flexWrap: 'wrap' }}>
             <button
               type="button"
               className={`seg-btn${mode === 'local' ? ' active' : ''}`}
@@ -811,6 +953,13 @@ export const SharkPage: React.FC = () => {
             >
               <FolderOpen size={13} /> 离线分析 (.pcap / .pcapng)
             </button>
+            <button
+              type="button"
+              className={`seg-btn${mode === 'builder' ? ' active' : ''}`}
+              onClick={() => setMode('builder')}
+            >
+              <Wrench size={13} /> 报文构造 (科来 Packet Builder)
+            </button>
           </div>
           <div className="row" style={{ gap: 6 }}>
             {sourceLabel && <Pill tone="neutral">{sourceLabel}</Pill>}
@@ -818,7 +967,13 @@ export const SharkPage: React.FC = () => {
           </div>
         </div>
 
-        {mode === 'local' && (
+        {mode === 'local' && !native && (
+          <Banner tone="warn">
+            本机网卡实时抓包需要桌面客户端（Npcap / libpcap）；在当前 Web 预览中，你可以直接使用「报文构造」或点击右上角「科来故障演示」体验全套三栏拆解与科来体检总览。
+          </Banner>
+        )}
+
+        {mode === 'local' && native && (
           <div className="stack" style={{ gap: 10 }}>
             {envInfo && !envInfo.localCaptureAvailable && (
               <Banner tone="warn">
@@ -919,7 +1074,13 @@ export const SharkPage: React.FC = () => {
           </div>
         )}
 
-        {mode === 'ssh' && (
+        {mode === 'ssh' && !native && (
+          <Banner tone="warn">
+            SSH 远端 tcpdump 免驱抓包需要桌面客户端原生 SSH 引擎；当前 Web 预览可完整体验「报文构造」与「科来故障演示」。
+          </Banner>
+        )}
+
+        {mode === 'ssh' && native && (
           <div className="stack" style={{ gap: 10 }}>
             <div className="row-wrap" style={{ gap: 8 }}>
               <input
@@ -1063,16 +1224,289 @@ export const SharkPage: React.FC = () => {
         {mode === 'offline' && (
           <div className="row-wrap" style={{ justifyContent: 'space-between', gap: 10 }}>
             <div style={{ fontSize: 13, color: 'var(--muted)' }}>
-              直接导入 Wireshark / tcpdump / 交换机镜像导出的标准 <code>.pcap</code> 或 <code>.pcapng</code> 文件（支持 Ethernet / VLAN / Linux SLL / Loopback / Raw IP），离线拆解全量字段并追踪 TCP 流。
+              {native
+                ? '直接导入 Wireshark / tcpdump / 交换机镜像导出的标准 .pcap 或 .pcapng 文件，离线拆解全量字段并追踪 TCP 流。'
+                : '桌面端支持直接导入任意 .pcap / .pcapng；当前 Web 预览可一键加载内置科来故障演示抓包，完整体验专家体检、通信矩阵与流时序分析。'}
             </div>
-            <button
-              type="button"
-              className="btn btn-primary btn-sm"
-              onClick={() => fileInputRef.current?.click()}
-              disabled={capturing}
-            >
-              <FolderOpen size={14} /> 选择 .pcap / .pcapng 文件
-            </button>
+            <div className="row" style={{ gap: 6 }}>
+              <button type="button" className="btn btn-sm" onClick={loadDemoCapture} disabled={capturing}>
+                <Sparkles size={14} /> 加载科来故障演示
+              </button>
+              {native && (
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  onClick={() => fileInputRef.current?.click()}
+                  disabled={capturing}
+                >
+                  <FolderOpen size={14} /> 选择 .pcap / .pcapng 文件
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
+        {mode === 'builder' && (
+          <div className="stack" style={{ gap: 10 }}>
+            <div className="row-wrap" style={{ justifyContent: 'space-between', gap: 8 }}>
+              <div className="row-wrap" style={{ gap: 6 }}>
+                <span style={{ fontSize: 12, color: 'var(--muted)' }}>快捷模板：</span>
+                {PACKET_BUILDER_PRESETS.map((p) => (
+                  <button
+                    key={p.id}
+                    type="button"
+                    className="chip"
+                    onClick={() => setBuilderCfg((prev) => ({ ...prev, ...p.patch }))}
+                  >
+                    {p.label}
+                  </button>
+                ))}
+              </div>
+              <div className="row-wrap" style={{ gap: 6 }}>
+                {builtPacket.ipv4ChecksumHex && (
+                  <Pill tone="ok" mono sq>IPv4 校验和 {builtPacket.ipv4ChecksumHex}</Pill>
+                )}
+                {builtPacket.l4ChecksumHex && (
+                  <Pill tone="accent" mono sq>L4 校验和 {builtPacket.l4ChecksumHex}</Pill>
+                )}
+                <Pill sq mono>{builtPacket.bytes.length} B</Pill>
+              </div>
+            </div>
+
+            <div className="row-wrap" style={{ gap: 8 }}>
+              <select
+                className="select select-sm"
+                value={builderCfg.kind}
+                onChange={(e) => setBuilderCfg((prev) => ({ ...prev, kind: e.target.value as PacketBuilderKind }))}
+              >
+                <option value="tcp">TCP 报文</option>
+                <option value="udp">UDP 报文</option>
+                <option value="icmp">ICMP Echo</option>
+                <option value="arp">ARP 帧</option>
+                <option value="dns">DNS 查询</option>
+              </select>
+              <input
+                className="input mono"
+                style={{ width: 174 }}
+                value={builderCfg.srcMac}
+                onChange={(e) => setBuilderCfg((prev) => ({ ...prev, srcMac: e.target.value }))}
+                placeholder="源 MAC"
+                title="源 MAC"
+              />
+              <input
+                className="input mono"
+                style={{ width: 174 }}
+                value={builderCfg.dstMac}
+                onChange={(e) => setBuilderCfg((prev) => ({ ...prev, dstMac: e.target.value }))}
+                placeholder="目的 MAC"
+                title="目的 MAC"
+              />
+              <input
+                className="input mono"
+                style={{ width: 92 }}
+                value={builderCfg.vlanId ?? ''}
+                onChange={(e) => {
+                  const n = Number.parseInt(e.target.value, 10);
+                  setBuilderCfg((prev) => ({ ...prev, vlanId: Number.isInteger(n) && n >= 1 && n <= 4094 ? n : null }));
+                }}
+                placeholder="VLAN(选)"
+                title="可选 802.1Q VLAN ID (1-4094)"
+              />
+              <input
+                className="input mono"
+                style={{ width: 126 }}
+                value={builderCfg.srcIp}
+                onChange={(e) => setBuilderCfg((prev) => ({ ...prev, srcIp: e.target.value }))}
+                placeholder="源 IPv4"
+                title="源 IPv4"
+              />
+              <input
+                className="input mono"
+                style={{ width: 126 }}
+                value={builderCfg.dstIp}
+                onChange={(e) => setBuilderCfg((prev) => ({ ...prev, dstIp: e.target.value }))}
+                placeholder="目的 IPv4"
+                title="目的 IPv4"
+              />
+              {builderCfg.kind !== 'arp' && (
+                <input
+                  className="input mono"
+                  type="number"
+                  style={{ width: 70 }}
+                  value={builderCfg.ttl}
+                  onChange={(e) => setBuilderCfg((prev) => ({ ...prev, ttl: Number(e.target.value) || 64 }))}
+                  title="IPv4 TTL"
+                />
+              )}
+            </div>
+
+            {builderCfg.kind === 'tcp' && (
+              <div className="row-wrap" style={{ gap: 8, alignItems: 'center' }}>
+                <input
+                  className="input mono"
+                  type="number"
+                  style={{ width: 88 }}
+                  value={builderCfg.srcPort}
+                  onChange={(e) => setBuilderCfg((prev) => ({ ...prev, srcPort: Number(e.target.value) || 0 }))}
+                  placeholder="源端口"
+                  title="TCP 源端口"
+                />
+                <input
+                  className="input mono"
+                  type="number"
+                  style={{ width: 88 }}
+                  value={builderCfg.dstPort}
+                  onChange={(e) => setBuilderCfg((prev) => ({ ...prev, dstPort: Number(e.target.value) || 0 }))}
+                  placeholder="目的端口"
+                  title="TCP 目的端口"
+                />
+                <input
+                  className="input mono"
+                  type="number"
+                  style={{ width: 96 }}
+                  value={builderCfg.tcpWindow}
+                  onChange={(e) => setBuilderCfg((prev) => ({ ...prev, tcpWindow: Number(e.target.value) || 0 }))}
+                  placeholder="Window"
+                  title="TCP Window 大小（设 0 可模拟零窗口）"
+                />
+                {(['syn', 'ack', 'psh', 'fin', 'rst', 'urg'] as const).map((fl) => (
+                  <label key={fl} className="row" style={{ gap: 3, fontSize: 12, cursor: 'pointer' }}>
+                    <input
+                      type="checkbox"
+                      checked={builderCfg.tcpFlags[fl]}
+                      onChange={(e) =>
+                        setBuilderCfg((prev) => ({
+                          ...prev,
+                          tcpFlags: { ...prev.tcpFlags, [fl]: e.target.checked },
+                        }))
+                      }
+                    />
+                    {fl.toUpperCase()}
+                  </label>
+                ))}
+              </div>
+            )}
+
+            {builderCfg.kind === 'udp' && (
+              <div className="row-wrap" style={{ gap: 8 }}>
+                <input
+                  className="input mono"
+                  type="number"
+                  style={{ width: 96 }}
+                  value={builderCfg.srcPort}
+                  onChange={(e) => setBuilderCfg((prev) => ({ ...prev, srcPort: Number(e.target.value) || 0 }))}
+                  placeholder="源端口"
+                />
+                <input
+                  className="input mono"
+                  type="number"
+                  style={{ width: 96 }}
+                  value={builderCfg.dstPort}
+                  onChange={(e) => setBuilderCfg((prev) => ({ ...prev, dstPort: Number(e.target.value) || 0 }))}
+                  placeholder="目的端口"
+                />
+              </div>
+            )}
+
+            {builderCfg.kind === 'dns' && (
+              <div className="row-wrap" style={{ gap: 8 }}>
+                <input
+                  className="input mono"
+                  style={{ flex: '1 1 220px' }}
+                  value={builderCfg.dnsDomain}
+                  onChange={(e) => setBuilderCfg((prev) => ({ ...prev, dnsDomain: e.target.value }))}
+                  placeholder="待查询域名，如 api.github.com"
+                />
+                <select
+                  className="select select-sm"
+                  value={builderCfg.dnsQtype}
+                  onChange={(e) => setBuilderCfg((prev) => ({ ...prev, dnsQtype: Number(e.target.value) as 1 | 5 | 15 | 16 | 28 }))}
+                >
+                  <option value={1}>A</option>
+                  <option value={28}>AAAA</option>
+                  <option value={5}>CNAME</option>
+                  <option value={15}>MX</option>
+                  <option value={16}>TXT</option>
+                </select>
+              </div>
+            )}
+
+            {builderCfg.kind === 'arp' && (
+              <div className="row-wrap" style={{ gap: 8 }}>
+                <select
+                  className="select select-sm"
+                  value={builderCfg.arpOp}
+                  onChange={(e) => setBuilderCfg((prev) => ({ ...prev, arpOp: Number(e.target.value) as 1 | 2 }))}
+                >
+                  <option value={1}>Opcode 1 (ARP Request)</option>
+                  <option value={2}>Opcode 2 (ARP Reply)</option>
+                </select>
+                <input
+                  className="input mono"
+                  style={{ width: 165 }}
+                  value={builderCfg.arpTargetMac}
+                  onChange={(e) => setBuilderCfg((prev) => ({ ...prev, arpTargetMac: e.target.value }))}
+                  placeholder="Target MAC"
+                />
+              </div>
+            )}
+
+            {builderCfg.kind !== 'arp' && builderCfg.kind !== 'dns' && (
+              <div className="row-wrap" style={{ gap: 8 }}>
+                <select
+                  className="select select-sm"
+                  value={builderCfg.payloadMode}
+                  onChange={(e) => setBuilderCfg((prev) => ({ ...prev, payloadMode: e.target.value as 'utf8' | 'hex' }))}
+                >
+                  <option value="utf8">载荷 UTF-8</option>
+                  <option value="hex">载荷 Hex</option>
+                </select>
+                <input
+                  className="input mono"
+                  style={{ flex: '1 1 300px' }}
+                  value={builderCfg.payloadText}
+                  onChange={(e) => setBuilderCfg((prev) => ({ ...prev, payloadText: e.target.value }))}
+                  placeholder="可选应用层载荷内容或十六进制字节串"
+                />
+              </div>
+            )}
+
+            {builtPacket.error && <Banner tone="err">{builtPacket.error}</Banner>}
+
+            <div className="row-wrap" style={{ justifyContent: 'space-between', gap: 8 }}>
+              <span className="mono" style={{ fontSize: 11.5, color: 'var(--muted)' }}>
+                摘要预览：{builtPacket.summary.protocol} · {builtPacket.summary.info}
+              </span>
+              <div className="row-wrap" style={{ gap: 6 }}>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={Boolean(builtPacket.error)}
+                  onClick={() => {
+                    void copyText(builtPacket.rawHex);
+                    toast('已复制完整以太网帧 Hex');
+                  }}
+                >
+                  <Copy size={13} /> 复制帧 Hex
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={Boolean(builtPacket.error)}
+                  onClick={downloadBuiltPcap}
+                >
+                  <Download size={13} /> 导出 .pcap
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  disabled={Boolean(builtPacket.error)}
+                  onClick={injectBuiltPacket}
+                >
+                  <Plus size={13} /> 加入抓包列表并拆解
+                </button>
+              </div>
+            </div>
           </div>
         )}
 
@@ -1161,69 +1595,289 @@ export const SharkPage: React.FC = () => {
         </div>
 
         {showStats && packets.length > 0 && (
-          <div className="grid-3" style={{ gap: 10, marginTop: 10, paddingTop: 10, borderTop: '1px solid var(--border)' }}>
-            <div>
-              <div style={{ fontSize: 12, fontWeight: 700, marginBottom: 6 }}>协议分布</div>
-              <div className="row-wrap" style={{ gap: 5 }}>
-                {stats.protocols.map((p) => (
-                  <button
-                    key={p.protocol}
-                    type="button"
-                    className="chip"
-                    onClick={() => setDisplayFilter(p.protocol.toLowerCase())}
-                  >
-                    {p.protocol} {p.count} ({p.pct}%)
-                  </button>
-                ))}
+          <div className="stack" style={{ gap: 10, marginTop: 10, paddingTop: 10, borderTop: '1px solid var(--border)' }}>
+            <div className="row-wrap" style={{ justifyContent: 'space-between', gap: 8 }}>
+              <div className="row-wrap" style={{ gap: 6 }}>
+                <button
+                  type="button"
+                  className={`chip${statsTab === 'expert' ? ' active' : ''}`}
+                  onClick={() => setStatsTab('expert')}
+                >
+                  专家体检 ({colasoft.healthScore}分 · {colasoft.grade})
+                </button>
+                <button
+                  type="button"
+                  className={`chip${statsTab === 'matrix' ? ' active' : ''}`}
+                  onClick={() => setStatsTab('matrix')}
+                >
+                  通信矩阵 & 会话 ({colasoft.conversations.length})
+                </button>
+                <button
+                  type="button"
+                  className={`chip${statsTab === 'proto' ? ' active' : ''}`}
+                  onClick={() => setStatsTab('proto')}
+                >
+                  协议分布 & SNI ({colasoft.protocols.length})
+                </button>
+              </div>
+              <div className="row" style={{ gap: 6 }}>
+                <Pill tone={colasoft.gradeTone} sq mono>
+                  {colasoft.totalPackets} 包 · {fmtBytesShort(colasoft.totalBytes)} · {colasoft.avgPps.toFixed(1)} pps
+                </Pill>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => {
+                    const md = formatSharkDiagnosisMarkdown(colasoft, sourceLabel || 'NetPulse Shark 抓包会话');
+                    void copyText(md);
+                    toast('已复制科来风格中文抓包诊断报告（Markdown）');
+                  }}
+                >
+                  <Copy size={12} /> 复制体检报告
+                </button>
               </div>
             </div>
-            <div>
-              <div style={{ fontSize: 12, fontWeight: 700, marginBottom: 6 }}>Top 通信端点（按流量）</div>
-              <div className="stack" style={{ gap: 3 }}>
-                {stats.topTalkers.map((t) => (
-                  <button
-                    key={t.endpoint}
-                    type="button"
-                    className="row"
-                    style={{
-                      justifyContent: 'space-between',
-                      background: 'transparent',
-                      border: 0,
-                      padding: '2px 4px',
-                      cursor: 'pointer',
-                      fontSize: 12,
-                      color: 'var(--ink)',
-                      textAlign: 'left',
-                    }}
-                    onClick={() => setDisplayFilter(`ip == ${t.endpoint}`)}
-                  >
-                    <span className="mono">{t.endpoint}</span>
-                    <span className="mono" style={{ color: 'var(--muted)' }}>
-                      {t.packets} 包 · {fmtBytesShort(t.bytes)}
-                    </span>
-                  </button>
-                ))}
-              </div>
-            </div>
-            <div>
-              <div style={{ fontSize: 12, fontWeight: 700, marginBottom: 6 }}>捕获到的 TLS SNI 主机</div>
-              {stats.uniqueSnis.length === 0 ? (
-                <div style={{ fontSize: 12, color: 'var(--muted)' }}>尚未捕获 TLS ClientHello SNI</div>
-              ) : (
-                <div className="row-wrap" style={{ gap: 5 }}>
-                  {stats.uniqueSnis.map((sni) => (
-                    <button
-                      key={sni}
-                      type="button"
-                      className="chip mono"
-                      onClick={() => setDisplayFilter(`sni == ${sni}`)}
+            {statsTab === 'expert' && (
+              <div className="stack" style={{ gap: 8 }}>
+                {colasoft.findings.length === 0 ? (
+                  <Banner tone="ok">
+                    <strong>抓包体检健康（{colasoft.healthScore}/100）：</strong>
+                    当前视图未发现 TCP 重传、零窗口、RST 中断、DNS 报错或 ICMP 不可达等显著异常。
+                  </Banner>
+                ) : (
+                  colasoft.findings.map((f) => (
+                    <div
+                      key={f.id}
+                      style={{
+                        border: `1px solid ${f.severity === 'err' ? 'var(--err)' : f.severity === 'warn' ? 'var(--warn)' : 'var(--border)'}`,
+                        borderLeft: `4px solid ${f.severity === 'err' ? 'var(--err)' : f.severity === 'warn' ? 'var(--warn)' : 'var(--accent)'}`,
+                        borderRadius: 8,
+                        padding: '9px 12px',
+                        background: 'var(--bg-elev)',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: 4,
+                      }}
                     >
-                      {sni}
-                    </button>
-                  ))}
+                      <div className="row-wrap" style={{ justifyContent: 'space-between', gap: 8 }}>
+                        <div className="row-wrap" style={{ gap: 6 }}>
+                          <Pill tone={f.severity === 'err' ? 'err' : f.severity === 'warn' ? 'warn' : 'accent'} sq>
+                            {f.count} 包 · {f.ratioPct}%
+                          </Pill>
+                          <strong style={{ fontSize: 13 }}>{f.title}</strong>
+                        </div>
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          onClick={() => setDisplayFilter(f.filterExpr)}
+                        >
+                          <Filter size={12} /> 过滤定位
+                        </button>
+                      </div>
+                      <div style={{ fontSize: 12, color: 'var(--ink-2)' }}>
+                        <strong>根因判断：</strong>
+                        {f.cause}
+                      </div>
+                      <div style={{ fontSize: 12, color: 'var(--muted)' }}>
+                        <strong>排查建议：</strong>
+                        {f.advice}
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+            )}
+
+            {statsTab === 'matrix' && (
+              <div className="stack" style={{ gap: 10 }}>
+                {colasoft.matrix.nodes.length >= 2 && (
+                  <div>
+                    <div style={{ fontSize: 12, fontWeight: 700, marginBottom: 6 }}>
+                      主机通信热力矩阵（Top {colasoft.matrix.nodes.length} 端点 · 点击单元格按源/目的双向过滤）
+                    </div>
+                    <div className="table-wrap">
+                      <table className="np-table mono" style={{ fontSize: 11.2 }}>
+                        <thead>
+                          <tr>
+                            <th>源 \ 目的</th>
+                            {colasoft.matrix.nodes.map((n) => (
+                              <th key={n} style={{ maxWidth: 110, overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                                {n}
+                              </th>
+                            ))}
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {colasoft.matrix.nodes.map((src) => (
+                            <tr key={src}>
+                              <td style={{ fontWeight: 700, whiteSpace: 'nowrap' }}>{src}</td>
+                              {colasoft.matrix.nodes.map((dst) => {
+                                if (src === dst) {
+                                  return (
+                                    <td key={dst} style={{ color: 'var(--muted)', textAlign: 'center' }}>
+                                      —
+                                    </td>
+                                  );
+                                }
+                                const cell = colasoft.matrix.cells[`${src}|${dst}`];
+                                if (!cell) {
+                                  return (
+                                    <td key={dst} style={{ color: 'var(--muted)', textAlign: 'center', opacity: 0.4 }}>
+                                      ·
+                                    </td>
+                                  );
+                                }
+                                const ratio = colasoft.matrix.maxBytes > 0 ? cell.bytes / colasoft.matrix.maxBytes : 0;
+                                const alpha = Math.round(12 + ratio * 38);
+                                return (
+                                  <td
+                                    key={dst}
+                                    onClick={() => setDisplayFilter(`ip.src == ${src} && ip.dst == ${dst}`)}
+                                    title={`${src} → ${dst}：${cell.packets} 包 / ${fmtBytesShort(cell.bytes)}${cell.anomalies ? ` / ${cell.anomalies} 异常` : ''}`}
+                                    style={{
+                                      cursor: 'pointer',
+                                      textAlign: 'center',
+                                      background:
+                                        cell.anomalies > 0
+                                          ? `color-mix(in srgb, var(--err) ${alpha}%, transparent)`
+                                          : `color-mix(in srgb, var(--accent) ${alpha}%, transparent)`,
+                                      fontWeight: ratio > 0.5 ? 700 : 500,
+                                    }}
+                                  >
+                                    {fmtBytesShort(cell.bytes)}
+                                  </td>
+                                );
+                              })}
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                )}
+
+                <div>
+                  <div style={{ fontSize: 12, fontWeight: 700, marginBottom: 6 }}>Top 通信会话（点击行聚焦双方流量）</div>
+                  <div className="table-wrap">
+                    <table className="np-table" style={{ fontSize: 12 }}>
+                      <thead>
+                        <tr>
+                          <th>端点 A</th>
+                          <th>端点 B</th>
+                          <th>主协议</th>
+                          <th className="num">包数</th>
+                          <th className="num">流量</th>
+                          <th className="num">异常</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {colasoft.conversations.map((c) => (
+                          <tr
+                            key={c.pairKey}
+                            style={{ cursor: 'pointer' }}
+                            onClick={() => setDisplayFilter(c.filterExpr)}
+                          >
+                            <td className="mono">{c.endpointA}</td>
+                            <td className="mono">{c.endpointB}</td>
+                            <td>
+                              <Pill tone="accent" sq>{c.topProto}</Pill>
+                            </td>
+                            <td className="num mono">{c.packets}</td>
+                            <td className="num mono" style={{ fontWeight: 700 }}>{fmtBytesShort(c.bytes)}</td>
+                            <td className="num mono" style={{ color: c.anomalies > 0 ? 'var(--err)' : 'var(--muted)' }}>
+                              {c.anomalies}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
                 </div>
-              )}
-            </div>
+              </div>
+            )}
+
+            {statsTab === 'proto' && (
+              <div className="grid-3" style={{ gap: 12 }}>
+                <div>
+                  <div style={{ fontSize: 12, fontWeight: 700, marginBottom: 6 }}>协议分布（按流量与包数）</div>
+                  <div className="stack" style={{ gap: 5 }}>
+                    {colasoft.protocols.map((p) => (
+                      <button
+                        key={p.protocol}
+                        type="button"
+                        onClick={() => setDisplayFilter(p.protocol.toLowerCase())}
+                        style={{
+                          width: '100%',
+                          border: 0,
+                          background: 'transparent',
+                          padding: '3px 0',
+                          cursor: 'pointer',
+                          textAlign: 'left',
+                          color: 'var(--text)',
+                        }}
+                      >
+                        <div className="row" style={{ justifyContent: 'space-between', gap: 10, fontSize: 11.8, marginBottom: 3 }}>
+                          <span className="mono" style={{ fontWeight: 600 }}>{p.protocol}</span>
+                          <span className="mono" style={{ color: 'var(--muted)', whiteSpace: 'nowrap' }}>
+                            {p.count} ({p.pct}%) · {fmtBytesShort(p.bytes)}
+                          </span>
+                        </div>
+                        <div style={{ height: 5, borderRadius: 3, background: 'var(--border)', overflow: 'hidden' }}>
+                          <div style={{ width: `${Math.max(3, p.pct)}%`, height: '100%', background: 'var(--accent)' }} />
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div>
+                  <div style={{ fontSize: 12, fontWeight: 700, marginBottom: 6 }}>Top 通信端点（按流量）</div>
+                  <div className="stack" style={{ gap: 3 }}>
+                    {stats.topTalkers.map((t) => (
+                      <button
+                        key={t.endpoint}
+                        type="button"
+                        className="row"
+                        style={{
+                          justifyContent: 'space-between',
+                          background: 'transparent',
+                          border: 0,
+                          padding: '2px 4px',
+                          cursor: 'pointer',
+                          fontSize: 12,
+                          color: 'var(--text)',
+                          textAlign: 'left',
+                        }}
+                        onClick={() => setDisplayFilter(`ip == ${t.endpoint}`)}
+                      >
+                        <span className="mono">{t.endpoint}</span>
+                        <span className="mono" style={{ color: 'var(--muted)' }}>
+                          {t.packets} 包 · {fmtBytesShort(t.bytes)}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div>
+                  <div style={{ fontSize: 12, fontWeight: 700, marginBottom: 6 }}>捕获到的 TLS SNI 主机</div>
+                  {stats.uniqueSnis.length === 0 ? (
+                    <div style={{ fontSize: 12, color: 'var(--muted)' }}>尚未捕获 TLS ClientHello SNI</div>
+                  ) : (
+                    <div className="row-wrap" style={{ gap: 5 }}>
+                      {stats.uniqueSnis.map((sni) => (
+                        <button
+                          key={sni}
+                          type="button"
+                          className="chip mono"
+                          onClick={() => setDisplayFilter(`sni == ${sni}`)}
+                        >
+                          {sni}
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
           </div>
         )}
       </div>
@@ -1650,6 +2304,13 @@ export const SharkPage: React.FC = () => {
                 </button>
                 <button
                   type="button"
+                  className={`btn btn-sm${followView === 'timeline' ? ' btn-primary' : ''}`}
+                  onClick={() => setFollowView('timeline')}
+                >
+                  时序延迟
+                </button>
+                <button
+                  type="button"
                   className="btn btn-sm"
                   onClick={() => {
                     const txt = followStream.chunks
@@ -1681,7 +2342,65 @@ export const SharkPage: React.FC = () => {
                 wordBreak: 'break-all',
               }}
             >
-              {followStream.chunks.length === 0 ? (
+              {followView === 'timeline' ? (
+                !followTimeline || followTimeline.points.length === 0 ? (
+                  <div style={{ color: 'var(--muted)' }}>当前缓冲区未匹配到该流的逐帧时间序列。</div>
+                ) : (
+                  <div className="stack" style={{ gap: 8, whiteSpace: 'normal' }}>
+                    <div className="row-wrap" style={{ gap: 8 }}>
+                      <Pill tone="accent" sq>总跨度 {followTimeline.durationMs.toFixed(1)} ms</Pill>
+                      <Pill tone={followTimeline.maxGapMs >= 200 ? 'err' : followTimeline.maxGapMs >= 80 ? 'warn' : 'ok'} sq>
+                        最大间隔 {followTimeline.maxGapMs.toFixed(1)} ms
+                        {followTimeline.maxGapPacketNo ? ` (#${followTimeline.maxGapPacketNo})` : ''}
+                      </Pill>
+                      <Pill sq>平均包间隔 {followTimeline.avgGapMs.toFixed(1)} ms</Pill>
+                      {followTimeline.anomalyCount > 0 && <Pill tone="err" sq>{followTimeline.anomalyCount} 异常包</Pill>}
+                    </div>
+                    {followTimeline.points.slice(0, 120).map((pt) => {
+                      const barPct =
+                        followTimeline.maxGapMs > 0
+                          ? Math.min(100, Math.max(2, (pt.deltaMs / followTimeline.maxGapMs) * 100))
+                          : 2;
+                      const isSlow = pt.deltaMs >= 100;
+                      return (
+                        <div
+                          key={pt.no}
+                          style={{
+                            padding: '5px 8px',
+                            borderRadius: 6,
+                            background: pt.expert
+                              ? 'color-mix(in srgb, var(--err) 10%, var(--surface))'
+                              : 'var(--surface)',
+                            border: '1px solid var(--border)',
+                            fontSize: 11.5,
+                          }}
+                        >
+                          <div className="row-wrap" style={{ justifyContent: 'space-between', gap: 8 }}>
+                            <span>
+                              <strong>#{pt.no}</strong> · +{pt.relSec.toFixed(3)}s · {pt.src} → {pt.dst} ({pt.length}B)
+                            </span>
+                            <span style={{ fontWeight: 700, color: isSlow ? 'var(--err)' : 'var(--accent)' }}>
+                              Δ {pt.deltaMs.toFixed(2)} ms
+                            </span>
+                          </div>
+                          <div style={{ height: 4, borderRadius: 2, background: 'var(--border)', margin: '4px 0', overflow: 'hidden' }}>
+                            <div
+                              style={{
+                                width: `${barPct}%`,
+                                height: '100%',
+                                background: pt.expert || isSlow ? 'var(--err)' : 'var(--accent)',
+                              }}
+                            />
+                          </div>
+                          <div style={{ color: 'var(--muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                            {pt.info}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )
+              ) : followStream.chunks.length === 0 ? (
                 <div style={{ color: 'var(--muted)' }}>该会话流仅包含握手/控制包，无应用层载荷数据。</div>
               ) : (
                 followStream.chunks.map((c, idx) => (

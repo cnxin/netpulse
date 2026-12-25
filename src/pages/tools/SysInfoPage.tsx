@@ -1,29 +1,58 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Cpu, Network, Radio, RefreshCw, Route, Search, Shield } from 'lucide-react';
+import { Cpu, Network, Plus, Radio, RefreshCw, Route, Search, Shield, SlidersHorizontal, Trash2, Zap } from 'lucide-react';
 import { OUI_VENDORS } from '../../data/reference';
 import {
   isTauriNative,
   nativeBridge,
+  type ApplyIpProfileResult,
   type NativeSystemNetInfo,
   type RoutesAndPortsResult,
 } from '../../services/nativeBridge';
-import { Banner, Copyable, PageHeader, Pill, StatBox } from '../../components/ui';
+import {
+  buildOsIpSwitchCommands,
+  BUILTIN_IP_PROFILES,
+  validateNicIpProfile,
+  type NicIpProfile,
+} from '../../utils/ipProfiles';
+import { readStorage, writeStorage } from '../../utils/format';
+import { Banner, CopyButton, Copyable, PageHeader, Pill, StatBox } from '../../components/ui';
+import { useApp } from '../../context/AppContext';
 
 function ouiVendor(mac: string): string {
   const oui = mac.replace(/[^0-9A-Fa-f]/g, '').toUpperCase().slice(0, 6);
   return OUI_VENDORS[oui] ?? '未知厂商';
 }
 
-type SysTab = 'net' | 'routes' | 'ports' | 'arp';
+type SysTab = 'net' | 'profiles' | 'routes' | 'ports' | 'arp';
+
+const STORAGE_IP_PROFILES = 'np_v3_custom_ip_profiles_v1';
 
 export const SysInfoPage: React.FC = () => {
+  const { toast } = useApp();
   const native = isTauriNative();
-  const [tab, setTab] = useState<SysTab>('net');
+  const [tab, setTab] = useState<SysTab>(() => (native ? 'net' : 'profiles'));
   const [info, setInfo] = useState<NativeSystemNetInfo | null>(null);
   const [rp, setRp] = useState<RoutesAndPortsResult | null>(null);
   const [filter, setFilter] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  // NIC IP profile switcher state (works in both Desktop native and Web preview)
+  const [customProfiles, setCustomProfiles] = useState<NicIpProfile[]>(() =>
+    readStorage<NicIpProfile[]>(STORAGE_IP_PROFILES, []),
+  );
+  const allProfiles = useMemo(() => [...BUILTIN_IP_PROFILES, ...customProfiles], [customProfiles]);
+  const [selectedProfileId, setSelectedProfileId] = useState<string>(BUILTIN_IP_PROFILES[1].id);
+  const [targetIface, setTargetIface] = useState<string>('Ethernet');
+  const [applying, setApplying] = useState(false);
+  const [applyRes, setApplyRes] = useState<ApplyIpProfileResult | null>(null);
+  const [showAddForm, setShowAddForm] = useState(false);
+  const [newName, setNewName] = useState('');
+  const [newNote, setNewNote] = useState('');
+  const [newIp, setNewIp] = useState('192.168.10.100');
+  const [newMask, setNewMask] = useState('255.255.255.0');
+  const [newGw, setNewGw] = useState('192.168.10.1');
+  const [newDns1, setNewDns1] = useState('223.5.5.5');
 
   const load = useCallback(async () => {
     if (!native) return;
@@ -36,6 +65,10 @@ export const SysInfoPage: React.FC = () => {
       ]);
       setInfo(sysRes);
       setRp(rpRes);
+      const firstNonLo = sysRes.interfaces.find((x) => !x.isLoopback);
+      if (firstNonLo) {
+        setTargetIface((prev) => (prev === 'Ethernet' ? firstNonLo.name : prev));
+      }
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -90,16 +123,100 @@ export const SysInfoPage: React.FC = () => {
     return info.interfaces.find((iface) => iface.ipv4 === info.primaryIpv4) ?? null;
   }, [info]);
 
+  const selectedProfile = useMemo(
+    () => allProfiles.find((p) => p.id === selectedProfileId) ?? allProfiles[0],
+    [allProfiles, selectedProfileId],
+  );
+  const profileValidationErr = useMemo(
+    () => validateNicIpProfile(targetIface, selectedProfile),
+    [targetIface, selectedProfile],
+  );
+  const osCommands = useMemo(
+    () => buildOsIpSwitchCommands(targetIface, selectedProfile),
+    [targetIface, selectedProfile],
+  );
+
+  const saveCustomProfile = () => {
+    const cleanName = newName.trim();
+    if (!cleanName) {
+      toast('请填写方案名称');
+      return;
+    }
+    const candidate: NicIpProfile = {
+      id: `custom_${Date.now()}`,
+      name: cleanName,
+      note: newNote.trim() || '自定义机房调试方案',
+      mode: 'static',
+      ip: newIp.trim(),
+      mask: newMask.trim(),
+      gateway: newGw.trim(),
+      dns1: newDns1.trim(),
+      dns2: '',
+    };
+    const err = validateNicIpProfile(targetIface || 'Ethernet', candidate);
+    if (err) {
+      toast(err);
+      return;
+    }
+    const next = [...customProfiles, candidate];
+    setCustomProfiles(next);
+    writeStorage(STORAGE_IP_PROFILES, next);
+    setSelectedProfileId(candidate.id);
+    setShowAddForm(false);
+    setNewName('');
+    setNewNote('');
+    toast(`已保存自定义 IP 方案「${candidate.name}」`);
+  };
+
+  const deleteCustomProfile = (id: string) => {
+    const next = customProfiles.filter((p) => p.id !== id);
+    setCustomProfiles(next);
+    writeStorage(STORAGE_IP_PROFILES, next);
+    if (selectedProfileId === id) setSelectedProfileId(BUILTIN_IP_PROFILES[0].id);
+    toast('已删除自定义方案');
+  };
+
+  const applyProfileNative = async () => {
+    if (!native || profileValidationErr) return;
+    setApplying(true);
+    setApplyRes(null);
+    try {
+      const res = await nativeBridge.applyIpProfile({
+        interfaceName: targetIface.trim(),
+        mode: selectedProfile.mode,
+        ip: selectedProfile.ip || undefined,
+        mask: selectedProfile.mask || undefined,
+        gateway: selectedProfile.gateway || undefined,
+        dns1: selectedProfile.dns1 || undefined,
+        dns2: selectedProfile.dns2 || undefined,
+      });
+      setApplyRes(res);
+      if (res.ok) {
+        toast(res.message);
+        void load();
+      }
+    } catch (e) {
+      setApplyRes({
+        ok: false,
+        message: e instanceof Error ? e.message : String(e),
+        commandSummary: '',
+        requiresElevation: false,
+      });
+    } finally {
+      setApplying(false);
+    }
+  };
+
   const isOnLinkGateway = (gw: string) =>
     gw.includes('链路上') || gw.includes('直连') || gw.toLowerCase().includes('on-link') || gw.startsWith('link#');
 
   return (
     <div className="stack">
       <PageHeader
-        title="本机网络、路由与监听端口"
-        subtitle="读取本机网卡、默认网关、完整系统路由表、进程监听端口 (PID)、系统代理与 ARP 邻接表"
+        title="本机网络、路由与 IP 方案切换"
+        subtitle="读取本机网卡/默认网关/完整路由表/监听端口/ARP，并支持机房调试静态 IP 与 DHCP 预设方案一键切换"
         back
-        badge={<Pill tone={native ? 'ok' : 'warn'}>{native ? '本地直连' : '仅桌面端可用'}</Pill>}
+        badge={<Pill tone={native ? 'ok' : 'accent'}>{native ? '本地直连' : 'Web 方案命令模式'}</Pill>}
         actions={
           native ? (
             <button type="button" className="btn btn-sm" onClick={() => void load()} disabled={loading}>
@@ -111,8 +228,8 @@ export const SysInfoPage: React.FC = () => {
       />
 
       {!native && (
-        <Banner tone="warn">
-          浏览器沙盒无法读取本机网卡、路由表与进程监听端口，请在 NetPulse v3.0 桌面客户端中查看。
+        <Banner tone="accent">
+          当前为 Web 预览：本机网卡/路由/端口实时枚举需在桌面客户端运行，下方「网卡 IP 方案切换」已可直接管理预设方案并一键生成 Windows / macOS / Linux 切 IP 命令。
         </Banner>
       )}
       {error && <Banner tone="err">{error}</Banner>}
@@ -161,9 +278,12 @@ export const SysInfoPage: React.FC = () => {
           </div>
 
           <div className="row-wrap" style={{ justifyContent: 'space-between' }}>
-            <div className="seg">
+            <div className="seg" style={{ flexWrap: 'wrap' }}>
               <button type="button" className={`seg-btn${tab === 'net' ? ' active' : ''}`} onClick={() => setTab('net')}>
                 <Network size={13} /> 网卡与代理 ({info.interfaces.length})
+              </button>
+              <button type="button" className={`seg-btn${tab === 'profiles' ? ' active' : ''}`} onClick={() => setTab('profiles')}>
+                <SlidersHorizontal size={13} /> IP 方案切换 ({allProfiles.length})
               </button>
               <button type="button" className={`seg-btn${tab === 'routes' ? ' active' : ''}`} onClick={() => setTab('routes')}>
                 <Route size={13} /> 路由表 ({rp?.routes.length ?? 0})
@@ -176,7 +296,7 @@ export const SysInfoPage: React.FC = () => {
               </button>
             </div>
 
-            {tab !== 'net' && (
+            {tab !== 'net' && tab !== 'profiles' && (
               <div style={{ position: 'relative', width: 240, maxWidth: '100%' }}>
                 <Search size={14} style={{ position: 'absolute', left: 10, top: 9, color: 'var(--muted)' }} />
                 <input
@@ -351,6 +471,176 @@ export const SysInfoPage: React.FC = () => {
             </div>
           )}
         </>
+      )}
+
+      {(tab === 'profiles' || !native) && (
+        <div className="stack">
+          <div className="card">
+            <div className="row-wrap" style={{ justifyContent: 'space-between', gap: 8, marginBottom: 10 }}>
+              <div className="row" style={{ gap: 6, fontWeight: 700, fontSize: 14 }}>
+                <SlidersHorizontal size={15} style={{ color: 'var(--accent)' }} />
+                网卡静态 IP / DHCP 预设方案一键切换（机房调试利器）
+              </div>
+              <button type="button" className="btn btn-sm" onClick={() => setShowAddForm((v) => !v)}>
+                <Plus size={13} /> {showAddForm ? '收起新建' : '新增自定义方案'}
+              </button>
+            </div>
+
+            <div className="row-wrap" style={{ gap: 8, marginBottom: 12, alignItems: 'center' }}>
+              <span style={{ fontSize: 12.5, color: 'var(--muted)' }}>目标网卡 / 服务名：</span>
+              {info && info.interfaces.filter((x) => !x.isLoopback).length > 0 ? (
+                <select
+                  className="select select-sm mono"
+                  value={targetIface}
+                  onChange={(e) => setTargetIface(e.target.value)}
+                >
+                  {info.interfaces
+                    .filter((x) => !x.isLoopback)
+                    .map((x) => (
+                      <option key={x.name} value={x.name}>
+                        {x.name} {x.ipv4 ? `(${x.ipv4})` : ''}
+                      </option>
+                    ))}
+                </select>
+              ) : null}
+              <input
+                className="input mono"
+                style={{ width: 190 }}
+                value={targetIface}
+                onChange={(e) => setTargetIface(e.target.value)}
+                placeholder="如 以太网 / Ethernet / Wi-Fi"
+              />
+              {native && (
+                <button
+                  type="button"
+                  className="btn btn-primary btn-sm"
+                  disabled={applying || Boolean(profileValidationErr)}
+                  onClick={() => void applyProfileNative()}
+                >
+                  <Zap size={13} /> {applying ? '正在切换…' : `一键应用「${selectedProfile.name}」`}
+                </button>
+              )}
+            </div>
+
+            {showAddForm && (
+              <div
+                className="stack"
+                style={{
+                  gap: 8,
+                  padding: 12,
+                  marginBottom: 12,
+                  borderRadius: 10,
+                  background: 'var(--bg-elev)',
+                  border: '1px solid var(--border)',
+                }}
+              >
+                <div className="row-wrap" style={{ gap: 8 }}>
+                  <input className="input" style={{ flex: '1 1 180px' }} value={newName} onChange={(e) => setNewName(e.target.value)} placeholder="方案名称，如 客户核心机房 VLAN10" />
+                  <input className="input" style={{ flex: '1 1 180px' }} value={newNote} onChange={(e) => setNewNote(e.target.value)} placeholder="备注说明（可选）" />
+                </div>
+                <div className="row-wrap" style={{ gap: 8 }}>
+                  <input className="input mono" style={{ flex: '1 1 130px' }} value={newIp} onChange={(e) => setNewIp(e.target.value)} placeholder="静态 IP" />
+                  <input className="input mono" style={{ flex: '1 1 130px' }} value={newMask} onChange={(e) => setNewMask(e.target.value)} placeholder="子网掩码" />
+                  <input className="input mono" style={{ flex: '1 1 130px' }} value={newGw} onChange={(e) => setNewGw(e.target.value)} placeholder="网关（可选）" />
+                  <input className="input mono" style={{ flex: '1 1 130px' }} value={newDns1} onChange={(e) => setNewDns1(e.target.value)} placeholder="DNS（可选）" />
+                  <button type="button" className="btn btn-primary btn-sm" onClick={saveCustomProfile}>
+                    保存方案
+                  </button>
+                </div>
+              </div>
+            )}
+
+            <div
+              style={{
+                display: 'grid',
+                gridTemplateColumns: 'repeat(auto-fill, minmax(240px, 1fr))',
+                gap: 10,
+                marginBottom: 12,
+              }}
+            >
+              {allProfiles.map((p) => {
+                const active = p.id === selectedProfile.id;
+                return (
+                  <div
+                    key={p.id}
+                    onClick={() => setSelectedProfileId(p.id)}
+                    style={{
+                      cursor: 'pointer',
+                      border: `1.5px solid ${active ? 'var(--accent)' : 'var(--border)'}`,
+                      borderRadius: 10,
+                      padding: '10px 12px',
+                      background: active ? 'color-mix(in srgb, var(--accent) 8%, var(--surface))' : 'var(--surface)',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 4,
+                    }}
+                  >
+                    <div className="row" style={{ justifyContent: 'space-between', gap: 6 }}>
+                      <strong style={{ fontSize: 13 }}>{p.name}</strong>
+                      <div className="row" style={{ gap: 4 }}>
+                        <Pill tone={p.mode === 'dhcp' ? 'ok' : 'accent'} sq>
+                          {p.mode === 'dhcp' ? 'DHCP' : '静态'}
+                        </Pill>
+                        {!p.builtin && (
+                          <button
+                            type="button"
+                            className="btn btn-sm"
+                            style={{ padding: '2px 5px' }}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              deleteCustomProfile(p.id);
+                            }}
+                            title="删除方案"
+                          >
+                            <Trash2 size={12} />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    <div style={{ fontSize: 11.5, color: 'var(--muted)' }}>{p.note}</div>
+                    {p.mode === 'static' && (
+                      <div className="mono" style={{ fontSize: 11.5, color: 'var(--ink-2)', marginTop: 2 }}>
+                        {p.ip} / {p.mask}
+                        {p.gateway ? ` · GW ${p.gateway}` : ''}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+
+            {profileValidationErr && <Banner tone="err">{profileValidationErr}</Banner>}
+            {applyRes && (
+              <div style={{ marginBottom: 10 }}>
+                <Banner tone={applyRes.ok ? 'ok' : 'warn'}>
+                  <strong>{applyRes.ok ? '切换成功：' : '未能直接写入系统网卡：'}</strong>
+                  {applyRes.message}
+                  {applyRes.requiresElevation && '（修改系统网卡需要管理员/sudo 权限，请以管理员运行或直接复制下方等价命令执行）'}
+                </Banner>
+              </div>
+            )}
+
+            <div className="grid-3" style={{ gap: 10 }}>
+              {(
+                [
+                  ['Windows（管理员 CMD / PowerShell）', osCommands.windows],
+                  ['macOS（终端 networksetup）', osCommands.macos],
+                  ['Linux（NetworkManager nmcli）', osCommands.linux],
+                ] as const
+              ).map(([title, cmd]) => (
+                <div key={title} className="card" style={{ padding: 10 }}>
+                  <div className="row" style={{ justifyContent: 'space-between', marginBottom: 6 }}>
+                    <strong style={{ fontSize: 12 }}>{title}</strong>
+                    <CopyButton text={cmd} label="复制" />
+                  </div>
+                  <pre className="code-block" style={{ fontSize: 11.2, margin: 0, whiteSpace: 'pre-wrap', wordBreak: 'break-all' }}>
+                    {cmd}
+                  </pre>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

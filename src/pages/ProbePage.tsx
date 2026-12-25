@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  BarChart3,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
@@ -9,7 +10,17 @@ import {
   SlidersHorizontal,
   Square,
   Trash2,
+  TrendingUp,
+  Volume2,
+  VolumeX,
 } from 'lucide-react';
+import {
+  parseMultiPingTargets,
+  playPingCue,
+  resolvePingCue,
+  type MultiPingTargetSpec,
+  type PingAudioMode,
+} from '../utils/audioCue';
 import { CLIENT_VERSION, RELEASES_URL } from '../data/tools';
 import { useApp } from '../context/AppContext';
 import { useTabScope } from '../context/TabScopeContext';
@@ -53,8 +64,22 @@ import { AnimatedNumber } from '../components/AnimatedNumber';
 import { Tooltip } from '../components/Tooltip';
 
 type ExecMode = 'native' | 'browser' | 'agent' | 'cli';
-type ProbeKind = 'ping' | 'tcping' | 'traceroute';
+type ProbeKind = 'ping' | 'tcping' | 'multiping' | 'traceroute';
 type BrowserProto = 'https' | 'http' | 'wss' | 'ws';
+
+interface MultiPingRow {
+  spec: MultiPingTargetSpec;
+  sent: number;
+  okCount: number;
+  lastOk: boolean | null;
+  lastRttMs: number | null;
+  minMs: number | null;
+  maxMs: number | null;
+  avgMs: number | null;
+  lastTime: string;
+  lastNote: string;
+  recentRtts: Array<number | null>;
+}
 
 interface SampleRow {
   seq: number;
@@ -139,6 +164,19 @@ export const ProbePage: React.FC = () => {
   const [running, setRunning] = useState(false);
 
   const [samples, setSamples] = useState<SampleRow[]>([]);
+  const [chartVariant, setChartVariant] = useState<'line' | 'bar'>('line');
+  const [audioMode, setAudioMode] = useState<PingAudioMode>('off');
+  const audioModeRef = useRef<PingAudioMode>('off');
+  audioModeRef.current = audioMode;
+  const prevSingleOkRef = useRef<boolean | null>(null);
+
+  // Qianyue-style Multi-Ping traffic-light state
+  const [multiInput, setMultiInput] = useState(
+    '223.5.5.5 # 阿里 DNS\n119.29.29.29 # 腾讯 DNS\n1.1.1.1 # Cloudflare\n114.114.114.114 # 114 DNS\ngithub.com:443 # GitHub HTTPS',
+  );
+  const [multiRows, setMultiRows] = useState<MultiPingRow[]>([]);
+  const [multiRound, setMultiRound] = useState(0);
+  const [multiFilter, setMultiFilter] = useState<'all' | 'down' | 'ok'>('all');
 
   // Live concurrent MTR / Fast Trace state
   const [mtrHops, setMtrHops] = useState<MtrHopSnapshot[]>([]);
@@ -192,11 +230,13 @@ export const ProbePage: React.FC = () => {
     const label =
       kind === 'traceroute'
         ? `MTR #${mtrMeta?.round ?? 1}`
-        : kind === 'tcping'
-          ? 'TCPing'
-          : 'Ping';
+        : kind === 'multiping'
+          ? `多Ping #${multiRound || 1}`
+          : kind === 'tcping'
+            ? 'TCPing'
+            : 'Ping';
     reportTabActivityRef.current({ active: true, label, tone: 'accent' });
-  }, [running, kind, mtrMeta?.round]);
+  }, [running, kind, mtrMeta?.round, multiRound]);
 
   const parsed = useMemo(() => parseHostPort(target), [target]);
   const effectivePort = useMemo(() => {
@@ -272,7 +312,152 @@ export const ProbePage: React.FC = () => {
     return `${browserProto}://${h}${pPart}/`;
   };
 
+  const startMultiPing = async () => {
+    const specs = parseMultiPingTargets(multiInput);
+    if (specs.length === 0) return;
+    if (execMode === 'agent' && !agentCfg.token.trim()) {
+      setAgentStatusMsg('请先启动本机伴侣脚本并粘贴终端输出的 Token');
+      setShowGuide(true);
+      return;
+    }
+
+    stopRef.current = false;
+    setRunning(true);
+    setMultiRound(0);
+
+    const stateMap = new Map<string, MultiPingRow>();
+    const prevOkMap = new Map<string, boolean | null>();
+    for (const spec of specs) {
+      stateMap.set(spec.id, {
+        spec,
+        sent: 0,
+        okCount: 0,
+        lastOk: null,
+        lastRttMs: null,
+        minMs: null,
+        maxMs: null,
+        avgMs: null,
+        lastTime: '—',
+        lastNote: '等待首轮探测…',
+        recentRtts: [],
+      });
+      prevOkMap.set(spec.id, null);
+    }
+    setMultiRows(Array.from(stateMap.values()));
+
+    const probeOne = async (spec: MultiPingTargetSpec): Promise<{ ok: boolean; rttMs: number | null; note: string }> => {
+      try {
+        if (execMode === 'native') {
+          if (spec.port !== null) {
+            const r = await nativeBridge.tcping(spec.host, spec.port, timeoutMs);
+            return { ok: r.ok, rttMs: r.ok ? r.rttMs : null, note: r.ok ? `TCP:${spec.port} 开放` : r.message || r.status };
+          }
+          const r = await nativeBridge.ping(spec.host, timeoutMs);
+          return {
+            ok: r.ok,
+            rttMs: r.ok ? r.rttMs : null,
+            note: r.ok ? (r.ttl ? `TTL=${r.ttl}` : 'ICMP 回复') : r.message || r.status,
+          };
+        }
+        if (execMode === 'agent') {
+          if (spec.port !== null) {
+            const r = await runAgentTcping(agentCfg, spec.host, spec.port, timeoutMs);
+            return { ok: r.ok, rttMs: r.ok ? r.rttMs : null, note: r.ok ? `TCP:${spec.port} 开放` : r.message || r.status };
+          }
+          const r = await runAgentPing(agentCfg, spec.host, timeoutMs);
+          return { ok: r.ok, rttMs: r.ok ? r.rttMs : null, note: r.ok ? 'ICMP 回复' : r.message || r.status };
+        }
+        const url = `https://${formatHostForUrl(spec.host)}${spec.port && spec.port !== 443 ? `:${spec.port}` : ''}/`;
+        const r = await browserHttpPing(url, timeoutMs, true);
+        return { ok: r.ok, rttMs: r.ok ? r.rttMs : null, note: r.message };
+      } catch (e) {
+        return { ok: false, rttMs: null, note: e instanceof Error ? e.message : String(e) };
+      }
+    };
+
+    const maxRounds = count === 0 ? Number.POSITIVE_INFINITY : Math.max(1, count);
+    const concurrency = 8;
+
+    for (let round = 1; round <= maxRounds; round++) {
+      if (stopRef.current) break;
+      const tStart = performance.now();
+      setMultiRound(round);
+
+      let cursor = 0;
+      let transitionCue: 'down' | 'recover' | null = null;
+      let anyFail = false;
+
+      const worker = async () => {
+        while (!stopRef.current) {
+          const idx = cursor++;
+          if (idx >= specs.length) break;
+          const spec = specs[idx];
+          const res = await probeOne(spec);
+          if (stopRef.current) break;
+
+          const row = stateMap.get(spec.id)!;
+          const prevOk = prevOkMap.get(spec.id) ?? null;
+          if (prevOk !== null && prevOk !== res.ok) {
+            transitionCue = res.ok ? (transitionCue === 'down' ? 'down' : 'recover') : 'down';
+          } else if (prevOk === null && !res.ok) {
+            transitionCue = 'down';
+          }
+          if (!res.ok) anyFail = true;
+          prevOkMap.set(spec.id, res.ok);
+
+          const sent = row.sent + 1;
+          const okCount = row.okCount + (res.ok ? 1 : 0);
+          let minMs = row.minMs;
+          let maxMs = row.maxMs;
+          let avgMs = row.avgMs;
+          if (res.ok && res.rttMs !== null) {
+            minMs = minMs === null ? res.rttMs : Math.min(minMs, res.rttMs);
+            maxMs = maxMs === null ? res.rttMs : Math.max(maxMs, res.rttMs);
+            avgMs = avgMs === null ? res.rttMs : ((avgMs * (okCount - 1)) + res.rttMs) / okCount;
+          }
+          stateMap.set(spec.id, {
+            ...row,
+            sent,
+            okCount,
+            lastOk: res.ok,
+            lastRttMs: res.rttMs,
+            minMs,
+            maxMs,
+            avgMs,
+            lastTime: new Date().toLocaleTimeString('zh-CN', { hour12: false }),
+            lastNote: res.note,
+            recentRtts: [...row.recentRtts.slice(-15), res.ok ? res.rttMs : null],
+          });
+          setMultiRows(Array.from(stateMap.values()));
+        }
+      };
+
+      await Promise.all(Array.from({ length: Math.min(concurrency, specs.length) }, () => worker()));
+      if (stopRef.current) break;
+
+      if (audioModeRef.current !== 'off') {
+        if (transitionCue) {
+          playPingCue(transitionCue);
+        } else if (audioModeRef.current === 'all') {
+          playPingCue(anyFail ? 'fail' : 'ok');
+        }
+      }
+
+      if (round < maxRounds) {
+        const spent = performance.now() - tStart;
+        const wait = Math.max(200, intervalMs - spent);
+        await sleep(wait);
+      }
+    }
+
+    setRunning(false);
+  };
+
   const start = async () => {
+    if (kind === 'multiping') {
+      await startMultiPing();
+      return;
+    }
     if (!parsed.host || !isValidHost(parsed.host)) {
       if (kind === 'traceroute') {
         setTraceError('请输入有效的域名或 IP（例如 223.5.5.5 或 github.com）');
@@ -405,6 +590,7 @@ export const ProbePage: React.FC = () => {
     }
 
     setSamples([]);
+    prevSingleOkRef.current = null;
 
     const maxSeq = count === 0 ? Number.POSITIVE_INFINITY : count;
     for (let seq = 1; seq <= maxSeq; seq++) {
@@ -520,6 +706,9 @@ export const ProbePage: React.FC = () => {
       }
 
       if (stopRef.current) break;
+      const cue = resolvePingCue(audioModeRef.current, prevSingleOkRef.current, row.ok);
+      prevSingleOkRef.current = row.ok;
+      if (cue) playPingCue(cue);
       setSamples((prev) => [...prev.slice(-199), row]);
 
       if (seq < maxSeq) {
@@ -530,6 +719,31 @@ export const ProbePage: React.FC = () => {
     }
     setRunning(false);
   };
+
+  const multiTsv = useMemo(() => {
+    const header = '目标\t备注\t状态\t已发\t成功\t丢包%\t最近(ms)\t平均(ms)\t最快(ms)\t最慢(ms)\t最近时间\t说明';
+    const rows = multiRows.map((r) => {
+      const loss = r.sent > 0 ? (((r.sent - r.okCount) / r.sent) * 100).toFixed(1) : '0.0';
+      const st = r.lastOk === null ? '等待' : r.lastOk ? '在线' : '离线';
+      return `${r.spec.id}\t${r.spec.label}\t${st}\t${r.sent}\t${r.okCount}\t${loss}\t${formatMs(r.lastRttMs)}\t${formatMs(r.avgMs)}\t${formatMs(r.minMs)}\t${formatMs(r.maxMs)}\t${r.lastTime}\t${r.lastNote}`;
+    });
+    return [header, ...rows].join('\n');
+  }, [multiRows]);
+
+  const multiStats = useMemo(() => {
+    const total = multiRows.length;
+    const online = multiRows.filter((r) => r.lastOk === true).length;
+    const offline = multiRows.filter((r) => r.lastOk === false).length;
+    const rtts = multiRows.map((r) => r.avgMs).filter((v): v is number => v !== null);
+    const avg = rtts.length > 0 ? rtts.reduce((a, b) => a + b, 0) / rtts.length : null;
+    return { total, online, offline, avg };
+  }, [multiRows]);
+
+  const filteredMultiRows = useMemo(() => {
+    if (multiFilter === 'down') return multiRows.filter((r) => r.lastOk === false);
+    if (multiFilter === 'ok') return multiRows.filter((r) => r.lastOk === true);
+    return multiRows;
+  }, [multiRows, multiFilter]);
 
   const tsv = useMemo(() => {
     const header = '#\t时间\t目标\t解析IP\t状态\t延迟(ms)\tTTL\t说明';
@@ -672,43 +886,112 @@ export const ProbePage: React.FC = () => {
 
       {/* Sleek Single-Fold Command Deck */}
       <div className="card">
-        {/* Equal-width non-wrapping 3-tab (or 2-tab) switcher */}
-        <div className={`seg-3${execMode !== 'native' ? ' seg-2' : ''}`} style={{ marginBottom: 12 }}>
-          <button
-            type="button"
-            className={`seg-btn${kind === 'ping' ? ' active' : ''}`}
-            onClick={() => {
-              if (running) stop();
-              setKind('ping');
-            }}
-          >
-            {execMode === 'browser' ? 'HTTP Ping' : 'ICMP Ping'}
-          </button>
-          <button
-            type="button"
-            className={`seg-btn${kind === 'tcping' ? ' active' : ''}`}
-            onClick={() => {
-              if (running) stop();
-              setKind('tcping');
-            }}
-          >
-            TCPing
-          </button>
-          {execMode === 'native' && (
+        {/* Equal-width non-wrapping 4-tab (or 3-tab) switcher */}
+        <div className="row-wrap" style={{ justifyContent: 'space-between', gap: 8, marginBottom: 12 }}>
+          <div className={`seg-3${execMode === 'native' ? ' seg-4' : ''}`} style={{ marginBottom: 0 }}>
             <button
               type="button"
-              className={`seg-btn${kind === 'traceroute' ? ' active' : ''}`}
+              className={`seg-btn${kind === 'ping' ? ' active' : ''}`}
               onClick={() => {
                 if (running) stop();
-                setKind('traceroute');
+                setKind('ping');
               }}
             >
-              路由追踪 / MTR
+              {execMode === 'browser' ? 'HTTP Ping' : 'ICMP Ping'}
             </button>
+            <button
+              type="button"
+              className={`seg-btn${kind === 'tcping' ? ' active' : ''}`}
+              onClick={() => {
+                if (running) stop();
+                setKind('tcping');
+              }}
+            >
+              TCPing
+            </button>
+            <button
+              type="button"
+              className={`seg-btn${kind === 'multiping' ? ' active' : ''}`}
+              onClick={() => {
+                if (running) stop();
+                setKind('multiping');
+              }}
+            >
+              多 Ping
+            </button>
+            {execMode === 'native' && (
+              <button
+                type="button"
+                className={`seg-btn${kind === 'traceroute' ? ' active' : ''}`}
+                onClick={() => {
+                  if (running) stop();
+                  setKind('traceroute');
+                }}
+              >
+                路由追踪 / MTR
+              </button>
+            )}
+          </div>
+
+          {kind !== 'traceroute' && execMode !== 'cli' && (
+            <Tooltip content="千月风格机房声效提醒：通/断/丢包发声播报，插拔光纤与重启设备无需盯屏">
+              <div className="row" style={{ gap: 6 }}>
+                <button
+                  type="button"
+                  className={`btn btn-sm${audioMode !== 'off' ? ' btn-primary' : ''}`}
+                  onClick={() => {
+                    const next: PingAudioMode =
+                      audioMode === 'off' ? 'transition' : audioMode === 'transition' ? 'all' : 'off';
+                    setAudioMode(next);
+                    if (next !== 'off') playPingCue(next === 'transition' ? 'recover' : 'ok');
+                  }}
+                >
+                  {audioMode === 'off' ? <VolumeX size={13} /> : <Volume2 size={13} />}
+                  {audioMode === 'off' ? '声效：静音' : audioMode === 'transition' ? '声效：通断变更' : '声效：每包滴答'}
+                </button>
+              </div>
+            </Tooltip>
           )}
         </div>
 
         {/* Hero Target Bar + Inline :port + Collapsible Params + Flush-Right Primary CTA */}
+        {kind === 'multiping' ? (
+          <div className="stack" style={{ gap: 10 }}>
+            <div className="row-wrap" style={{ justifyContent: 'space-between', gap: 8 }}>
+              <label className="label" style={{ margin: 0 }}>
+                每行一个目标（支持 <code>IP</code>、<code>域名</code>、<code>IP:端口</code> 自动走 TCPing，以及 <code># 备注</code>）
+              </label>
+              <div className="row" style={{ gap: 6 }}>
+                <button
+                  type="button"
+                  className={`btn btn-sm${showParams ? ' btn-primary' : ''}`}
+                  onClick={() => setShowParams((v) => !v)}
+                >
+                  <SlidersHorizontal size={13} />
+                  {paramSummary}
+                </button>
+                {execMode !== 'cli' && (
+                  <button
+                    type="button"
+                    className={`btn btn-sm${running ? ' btn-danger' : ' btn-cta'}`}
+                    onClick={running ? stop : () => void start()}
+                  >
+                    {running ? <Square size={13} /> : <Play size={13} />}
+                    {running ? '停止多 Ping' : '启动多 Ping'}
+                  </button>
+                )}
+              </div>
+            </div>
+            <textarea
+              className="textarea mono"
+              style={{ minHeight: 96 }}
+              value={multiInput}
+              onChange={(e) => setMultiInput(e.target.value)}
+              disabled={running}
+              placeholder={'223.5.5.5 # 阿里 DNS\n192.168.1.1 # 网关\n10.0.0.10:22 # 核心交换机 SSH'}
+            />
+          </div>
+        ) : (
         <div className="cmd-bar">
           {execMode === 'browser' && kind === 'tcping' && (
             <select
@@ -778,9 +1061,10 @@ export const ProbePage: React.FC = () => {
             </button>
           )}
         </div>
+        )}
 
         {/* Clean Single-Line Preset Strip */}
-        {execMode !== 'cli' && (
+        {execMode !== 'cli' && kind !== 'multiping' && (
           <div className="chip-strip">
             <span className="chip-strip-label">快捷目标：</span>
             {(execMode === 'browser'
@@ -1395,6 +1679,145 @@ export const ProbePage: React.FC = () => {
             )}
           </div>
         </div>
+      ) : kind === 'multiping' ? (
+        <div className="stack">
+          <div className="kpi-4">
+            <StatBox label="监控目标 / 轮次" value={`${multiStats.total} 台 · 第 ${multiRound} 轮`} />
+            <StatBox label="在线（绿灯）" value={multiStats.online} tone="ok" />
+            <StatBox
+              label="离线 / 超时（红灯）"
+              value={multiStats.offline}
+              tone={multiStats.offline > 0 ? 'err' : 'ok'}
+            />
+            <StatBox
+              label="平均延迟"
+              value={multiStats.avg !== null ? `${multiStats.avg.toFixed(1)} ms` : '—'}
+              tone="accent"
+            />
+          </div>
+
+          <div className="card">
+            <div className="row-wrap" style={{ justifyContent: 'space-between', gap: 8, marginBottom: 10 }}>
+              <div className="row-wrap" style={{ gap: 6 }}>
+                <strong style={{ fontSize: 13.5 }}>多目标红绿灯状态墙</strong>
+                {running && (
+                  <Pill tone="accent">
+                    <span className="pulse-dot" /> 并发探测中
+                  </Pill>
+                )}
+                {(['all', 'down', 'ok'] as const).map((f) => (
+                  <button
+                    key={f}
+                    type="button"
+                    className={`chip${multiFilter === f ? ' active' : ''}`}
+                    onClick={() => setMultiFilter(f)}
+                  >
+                    {f === 'all'
+                      ? `全部 (${multiRows.length})`
+                      : f === 'down'
+                        ? `仅离线 (${multiStats.offline})`
+                        : `仅在线 (${multiStats.online})`}
+                  </button>
+                ))}
+              </div>
+              {multiRows.length > 0 && (
+                <div className="row" style={{ gap: 6 }}>
+                  <CopyButton text={multiTsv} label="复制 TSV" toastMsg="已复制多 Ping 统计表" />
+                  {!running && (
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-sq"
+                      onClick={() => {
+                        setMultiRows([]);
+                        setMultiRound(0);
+                      }}
+                    >
+                      <Trash2 size={13} /> 清空
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {filteredMultiRows.length === 0 ? (
+              <div className="empty-state">
+                {multiRows.length === 0
+                  ? '在上方粘贴多行 IP/域名（支持 :端口 自动走 TCPing），点击「启动多 Ping」一键批量红绿灯巡检'
+                  : '当前筛选条件下无匹配目标'}
+              </div>
+            ) : (
+              <div
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: 'repeat(auto-fill, minmax(230px, 1fr))',
+                  gap: 10,
+                }}
+              >
+                {filteredMultiRows.map((r) => {
+                  const lossPct = r.sent > 0 ? ((r.sent - r.okCount) / r.sent) * 100 : 0;
+                  const stateColor =
+                    r.lastOk === null
+                      ? 'var(--muted)'
+                      : !r.lastOk
+                        ? 'var(--err)'
+                        : lossPct > 0 || (r.lastRttMs ?? 0) >= 150
+                          ? 'var(--warn)'
+                          : 'var(--ok)';
+                  return (
+                    <div
+                      key={r.spec.id}
+                      style={{
+                        border: `1px solid ${r.lastOk === false ? 'var(--err)' : 'var(--border)'}`,
+                        borderLeft: `4px solid ${stateColor}`,
+                        borderRadius: 10,
+                        padding: '10px 12px',
+                        background:
+                          r.lastOk === false
+                            ? 'color-mix(in srgb, var(--err) 7%, var(--surface))'
+                            : 'var(--surface)',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: 6,
+                      }}
+                    >
+                      <div className="row" style={{ justifyContent: 'space-between', gap: 6 }}>
+                        <div style={{ minWidth: 0 }}>
+                          <div className="mono" style={{ fontWeight: 700, fontSize: 13, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                            {r.spec.id}
+                          </div>
+                          {r.spec.label && (
+                            <div style={{ fontSize: 11.5, color: 'var(--muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                              {r.spec.label}
+                            </div>
+                          )}
+                        </div>
+                        <Pill tone={r.lastOk === null ? 'neutral' : r.lastOk ? 'ok' : 'err'} sq>
+                          {r.lastOk === null ? '等待' : r.lastOk ? `${formatMs(r.lastRttMs)} ms` : '离线'}
+                        </Pill>
+                      </div>
+
+                      <div className="row" style={{ justifyContent: 'space-between', fontSize: 11.5, color: 'var(--muted)' }}>
+                        <span className="mono">
+                          通 {r.okCount}/{r.sent} · 丢 {lossPct.toFixed(0)}%
+                        </span>
+                        <span className="mono">
+                          均 {formatMs(r.avgMs)} / 最慢 {formatMs(r.maxMs)}
+                        </span>
+                      </div>
+
+                      <div className="row" style={{ justifyContent: 'space-between', alignItems: 'flex-end', gap: 6 }}>
+                        <HopSparkline values={r.recentRtts} maxMs={Math.max(50, r.maxMs ?? 50)} />
+                        <span style={{ fontSize: 11, color: 'var(--muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          {r.lastNote}
+                        </span>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </div>
       ) : (
         <>
           <div className="kpi-4">
@@ -1440,7 +1863,23 @@ export const ProbePage: React.FC = () => {
 
           <div className="card">
             <div className="row-wrap" style={{ justifyContent: 'space-between', marginBottom: 6 }}>
-              <strong style={{ fontSize: 13.5 }}>实时延迟趋势（最近 40 次）</strong>
+              <div className="row" style={{ gap: 8 }}>
+                <strong style={{ fontSize: 13.5 }}>实时延迟趋势（最近 40 次）</strong>
+                <button
+                  type="button"
+                  className={`chip${chartVariant === 'line' ? ' active' : ''}`}
+                  onClick={() => setChartVariant('line')}
+                >
+                  <TrendingUp size={12} /> 折线
+                </button>
+                <button
+                  type="button"
+                  className={`chip${chartVariant === 'bar' ? ' active' : ''}`}
+                  onClick={() => setChartVariant('bar')}
+                >
+                  <BarChart3 size={12} /> 柱状图
+                </button>
+              </div>
               <div className="row">
                 {samples.length > 0 && (
                   <>
@@ -1453,7 +1892,7 @@ export const ProbePage: React.FC = () => {
                 )}
               </div>
             </div>
-            <LatencyChart points={samples} />
+            <LatencyChart points={samples} variant={chartVariant} />
           </div>
 
           <div className="card card-tight">

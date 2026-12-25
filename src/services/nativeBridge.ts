@@ -1232,6 +1232,93 @@ export interface FileServerStatus {
   logs: FileTransferLog[];
 }
 
+export interface LogLineRow {
+  lineNo: number;
+  text: string;
+}
+
+export interface LogFileMeta {
+  path: string;
+  fileName: string;
+  sizeBytes: number;
+  totalLines: number;
+  charset: string;
+  charsetLabel: string;
+  isBinaryHint: boolean;
+  previewLines: LogLineRow[];
+  scanMs: number;
+}
+
+export interface LogLinesPage {
+  path: string;
+  startLine: number;
+  totalLines: number;
+  charset: string;
+  lines: LogLineRow[];
+}
+
+export interface LogFilterRequest {
+  path: string;
+  query: string;
+  forcedCharset?: string;
+  caseSensitive?: boolean;
+  invertMatch?: boolean;
+  maxPreview?: number;
+}
+
+export interface LogFilterResult {
+  path: string;
+  totalScanned: number;
+  totalMatched: number;
+  truncated: boolean;
+  matches: LogLineRow[];
+  elapsedMs: number;
+}
+
+export interface LogExportRequest {
+  path: string;
+  outputPath?: string;
+  query: string;
+  forcedCharset?: string;
+  caseSensitive?: boolean;
+  invertMatch?: boolean;
+  includeLineNumbers?: boolean;
+}
+
+export interface LogExportResult {
+  outputPath: string;
+  matchedLines: number;
+  bytesWritten: number;
+  elapsedMs: number;
+}
+
+export interface LogHexSlice {
+  path: string;
+  fileSize: number;
+  offset: number;
+  length: number;
+  rawHex: string;
+  utf8Preview: string;
+  gbkPreview: string;
+}
+
+export interface ApplyIpProfileRequest {
+  interfaceName: string;
+  mode: 'static' | 'dhcp';
+  ip?: string;
+  mask?: string;
+  gateway?: string;
+  dns1?: string;
+  dns2?: string;
+}
+
+export interface ApplyIpProfileResult {
+  ok: boolean;
+  message: string;
+  commandSummary: string;
+  requiresElevation: boolean;
+}
+
 export const nativeBridge = {
   getRuntimeInfo: () => invoke<RuntimeInfo>('get_runtime_info'),
   ping: (host: string, timeoutMs = 2500) =>
@@ -1269,6 +1356,8 @@ export const nativeBridge = {
   lanScan: (cidr: string, timeoutMs = 350, concurrency = 96) =>
     invoke<NativeLanScanResult>('native_lan_scan', { cidr, timeoutMs, concurrency }),
   systemInfo: () => invoke<NativeSystemNetInfo>('native_system_info'),
+  applyIpProfile: (req: ApplyIpProfileRequest) =>
+    invoke<ApplyIpProfileResult>('native_apply_ip_profile', { req }),
   routesAndPorts: () => invoke<RoutesAndPortsResult>('native_routes_and_ports'),
   httpRequest: (req: NativeHttpRequest) =>
     invoke<NativeHttpResponse>('native_http_request', { req }),
@@ -1516,4 +1605,14 @@ export const nativeBridge = {
     return invoke<BatchExecSummary>('native_batch_exec_stream', { req, onEvent: channel });
   },
   batchCancel: () => invoke<void>('native_batch_cancel'),
+  logOpen: (path: string, forcedCharset?: string) =>
+    invoke<LogFileMeta>('native_log_open', { path, forcedCharset }),
+  logReadLines: (path: string, startLine: number, lineCount = 200, forcedCharset?: string) =>
+    invoke<LogLinesPage>('native_log_read_lines', { path, startLine, lineCount, forcedCharset }),
+  logFilter: (req: LogFilterRequest) =>
+    invoke<LogFilterResult>('native_log_filter', { req }),
+  logExportFiltered: (req: LogExportRequest) =>
+    invoke<LogExportResult>('native_log_export_filtered', { req }),
+  logReadHex: (path: string, offset = 0, length = 1024) =>
+    invoke<LogHexSlice>('native_log_read_hex', { path, offset, length }),
 };

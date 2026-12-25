@@ -549,24 +549,24 @@ export const SharkPage: React.FC = () => {
       {/* Capture Source Configuration Card */}
       <div className="card" style={{ padding: 14 }}>
         <div className="row-wrap" style={{ justifyContent: 'space-between', gap: 8, marginBottom: 10 }}>
-          <div className="seg-tabs">
+          <div className="seg">
             <button
               type="button"
-              className={`seg-tab${mode === 'local' ? ' active' : ''}`}
+              className={`seg-btn${mode === 'local' ? ' active' : ''}`}
               onClick={() => setMode('local')}
             >
               <Waves size={13} /> 本机网卡 (Npcap / BPF)
             </button>
             <button
               type="button"
-              className={`seg-tab${mode === 'ssh' ? ' active' : ''}`}
+              className={`seg-btn${mode === 'ssh' ? ' active' : ''}`}
               onClick={() => setMode('ssh')}
             >
               <Server size={13} /> SSH 远端 tcpdump（全端免驱）
             </button>
             <button
               type="button"
-              className={`seg-tab${mode === 'offline' ? ' active' : ''}`}
+              className={`seg-btn${mode === 'offline' ? ' active' : ''}`}
               onClick={() => setMode('offline')}
             >
               <FolderOpen size={13} /> 离线分析 (.pcap / .pcapng)
@@ -952,7 +952,7 @@ export const SharkPage: React.FC = () => {
                       padding: '2px 4px',
                       cursor: 'pointer',
                       fontSize: 12,
-                      color: 'var(--text)',
+                      color: 'var(--ink)',
                       textAlign: 'left',
                     }}
                     onClick={() => setDisplayFilter(`ip == ${t.endpoint}`)}
@@ -1093,8 +1093,8 @@ export const SharkPage: React.FC = () => {
                         border: 0,
                         background: isSelectedLayer
                           ? 'color-mix(in srgb, var(--accent) 12%, transparent)'
-                          : 'var(--bg-elev)',
-                        color: 'var(--text)',
+                          : 'var(--surface-2)',
+                        color: 'var(--ink)',
                         cursor: 'pointer',
                         fontSize: 12.2,
                         fontWeight: 600,
@@ -1133,7 +1133,7 @@ export const SharkPage: React.FC = () => {
                                 background: fSel
                                   ? 'color-mix(in srgb, var(--accent) 18%, transparent)'
                                   : 'transparent',
-                                color: 'var(--text)',
+                                color: 'var(--ink)',
                                 cursor: 'pointer',
                                 fontSize: 12,
                                 textAlign: 'left',
@@ -1193,7 +1193,7 @@ export const SharkPage: React.FC = () => {
                 overflowX: 'auto',
                 fontSize: 11.8,
                 lineHeight: 1.65,
-                background: 'var(--bg-elev)',
+                background: 'var(--surface-2)',
                 borderRadius: 8,
                 padding: '8px 10px',
               }}
@@ -1220,7 +1220,7 @@ export const SharkPage: React.FC = () => {
                               padding: '0 2px',
                               borderRadius: 3,
                               background: hl ? 'var(--accent)' : 'transparent',
-                              color: hl ? '#fff' : 'var(--text)',
+                              color: hl ? '#fff' : 'var(--ink)',
                               marginRight: i === 7 ? 6 : 1,
                             }}
                           >
@@ -1243,7 +1243,7 @@ export const SharkPage: React.FC = () => {
                             key={off}
                             style={{
                               background: hl ? 'color-mix(in srgb, var(--accent) 28%, transparent)' : 'transparent',
-                              color: hl ? 'var(--text)' : undefined,
+                              color: hl ? 'var(--ink)' : undefined,
                             }}
                           >
                             {ch}
@@ -1328,7 +1328,7 @@ export const SharkPage: React.FC = () => {
               style={{
                 flex: 1,
                 overflowY: 'auto',
-                background: 'var(--bg-elev)',
+                background: 'var(--surface-2)',
                 borderRadius: 8,
                 padding: 12,
                 fontSize: 12,

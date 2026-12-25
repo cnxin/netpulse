@@ -760,7 +760,7 @@ export const CheckupPage: React.FC = () => {
                     fontSize: 11.8,
                     padding: '6px 8px',
                     borderRadius: 6,
-                    background: 'var(--bg-elev)',
+                    background: 'var(--surface-2)',
                     display: 'flex',
                     flexDirection: 'column',
                     gap: 3,

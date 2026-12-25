@@ -2978,6 +2978,8 @@ mod dyn_pcap {
 
     struct LoadedPcap {
         _lib: libloading::Library,
+        #[cfg(target_os = "windows")]
+        _dep_lib: Option<libloading::Library>,
         driver_name: String,
         version: Option<String>,
         findalldevs: FnFindAllDevs,
@@ -3001,27 +3003,100 @@ mod dyn_pcap {
         PCAP_LIB
             .get_or_init(|| {
                 #[cfg(target_os = "windows")]
-                let candidates: &[(&str, &str)] = &[
-                    (r"C:\Windows\System32\Npcap\wpcap.dll", "Npcap (wpcap.dll)"),
-                    ("wpcap.dll", "WinPcap / Npcap (wpcap.dll)"),
-                ];
-                #[cfg(target_os = "macos")]
-                let candidates: &[(&str, &str)] = &[
-                    ("/usr/lib/libpcap.dylib", "macOS libpcap (BPF)"),
-                    ("libpcap.A.dylib", "macOS libpcap (BPF)"),
-                ];
-                #[cfg(target_os = "linux")]
-                let candidates: &[(&str, &str)] = &[
-                    ("libpcap.so.0.8", "Linux libpcap"),
-                    ("libpcap.so.1", "Linux libpcap"),
-                    ("libpcap.so", "Linux libpcap"),
-                ];
+                let loaded_candidates: Vec<(libloading::Library, Option<libloading::Library>, String)> = {
+                    // LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR (0x100) | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS (0x1000)
+                    // Ensures Npcap\wpcap.dll resolves Npcap\Packet.dll FIRST instead of an older
+                    // WinPcap C:\Windows\System32\Packet.dll (which lacks PacketGetMonitorMode).
+                    const WIN_DLL_LOAD_FLAGS: u32 =
+                        libloading::os::windows::LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR
+                            | libloading::os::windows::LOAD_LIBRARY_SEARCH_DEFAULT_DIRS;
+                    const WIN_DEFAULT_DIRS_FLAGS: u32 =
+                        libloading::os::windows::LOAD_LIBRARY_SEARCH_DEFAULT_DIRS;
 
-                for (path, label) in candidates {
-                    // SAFETY: Dynamic probe of standard system pcap library with strict symbol resolution.
-                    let Ok(lib) = (unsafe { libloading::Library::new(path) }) else {
-                        continue;
-                    };
+                    let sys_root = std::env::var_os("SystemRoot")
+                        .map(PathBuf::from)
+                        .unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+                    let npcap_dir = sys_root.join("System32").join("Npcap");
+                    let npcap_wpcap = npcap_dir.join("wpcap.dll");
+                    let npcap_packet = npcap_dir.join("Packet.dll");
+
+                    let mut out = Vec::new();
+                    if npcap_wpcap.is_file() && npcap_packet.is_file() {
+                        // SAFETY: Pre-loading Npcap's own Packet.dll with DLL_LOAD_DIR prevents
+                        // Windows from pairing Npcap's wpcap.dll with a stale System32\Packet.dll.
+                        let packet_lib = unsafe {
+                            libloading::os::windows::Library::load_with_flags(
+                                &npcap_packet,
+                                WIN_DLL_LOAD_FLAGS,
+                            )
+                        }
+                        .ok()
+                        .map(libloading::Library::from);
+
+                        if packet_lib.is_some() {
+                            if let Ok(wlib) = unsafe {
+                                libloading::os::windows::Library::load_with_flags(
+                                    &npcap_wpcap,
+                                    WIN_DLL_LOAD_FLAGS,
+                                )
+                            } {
+                                out.push((
+                                    libloading::Library::from(wlib),
+                                    packet_lib,
+                                    "Npcap (wpcap.dll)".to_string(),
+                                ));
+                            }
+                        }
+                    }
+
+                    // Fallback only if Npcap directory load did not succeed (e.g. WinPcap-only host)
+                    if out.is_empty() {
+                        if let Ok(wlib) = unsafe {
+                            libloading::os::windows::Library::load_with_flags(
+                                "wpcap.dll",
+                                WIN_DEFAULT_DIRS_FLAGS,
+                            )
+                        } {
+                            out.push((
+                                libloading::Library::from(wlib),
+                                None,
+                                "WinPcap / Npcap (wpcap.dll)".to_string(),
+                            ));
+                        }
+                    }
+                    out
+                };
+
+                #[cfg(not(target_os = "windows"))]
+                let loaded_candidates: Vec<(libloading::Library, String)> = {
+                    #[cfg(target_os = "macos")]
+                    let candidates: &[(&str, &str)] = &[
+                        ("/usr/lib/libpcap.dylib", "macOS libpcap (BPF)"),
+                        ("libpcap.A.dylib", "macOS libpcap (BPF)"),
+                    ];
+                    #[cfg(target_os = "linux")]
+                    let candidates: &[(&str, &str)] = &[
+                        ("libpcap.so.0.8", "Linux libpcap"),
+                        ("libpcap.so.1", "Linux libpcap"),
+                        ("libpcap.so", "Linux libpcap"),
+                    ];
+                    let mut out = Vec::new();
+                    for (path, label) in candidates {
+                        // SAFETY: Dynamic probe of standard system libpcap library.
+                        if let Ok(lib) = unsafe { libloading::Library::new(path) } {
+                            out.push((lib, (*label).to_string()));
+                            break;
+                        }
+                    }
+                    out
+                };
+
+                for cand in loaded_candidates {
+                    #[cfg(target_os = "windows")]
+                    let (lib, dep_lib, label) = cand;
+                    #[cfg(not(target_os = "windows"))]
+                    let (lib, label) = cand;
+
                     unsafe {
                         let Ok(findalldevs) = lib.get::<FnFindAllDevs>(b"pcap_findalldevs\0") else {
                             continue;
@@ -3077,7 +3152,9 @@ mod dyn_pcap {
 
                         return Some(LoadedPcap {
                             _lib: lib,
-                            driver_name: (*label).to_string(),
+                            #[cfg(target_os = "windows")]
+                            _dep_lib: dep_lib,
+                            driver_name: label,
                             version,
                             findalldevs: f_findalldevs,
                             freealldevs: f_freealldevs,

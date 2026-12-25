@@ -573,17 +573,17 @@ export const CutoverOpsPage: React.FC = () => {
           )
         }
         actions={
-          <div className="seg-tabs">
+          <div className="seg">
             <button
               type="button"
-              className={`seg-tab${workMode === 'cutover' ? ' active' : ''}`}
+              className={`seg-btn${workMode === 'cutover' ? ' active' : ''}`}
               onClick={() => setWorkMode('cutover')}
             >
               <ClipboardCheck size={13} /> 割接巡检单 (前/后 Diff)
             </button>
             <button
               type="button"
-              className={`seg-tab${workMode === 'batch' ? ' active' : ''}`}
+              className={`seg-btn${workMode === 'batch' ? ' active' : ''}`}
               onClick={() => setWorkMode('batch')}
             >
               <Layers size={13} /> 多设备批量巡检 / 命令下发
@@ -626,7 +626,7 @@ export const CutoverOpsPage: React.FC = () => {
           </div>
 
           {showPasteBox && (
-            <div className="stack" style={{ gap: 6, marginBottom: 10, padding: 10, background: 'var(--bg-elev)', borderRadius: 8 }}>
+            <div className="stack" style={{ gap: 6, marginBottom: 10, padding: 10, background: 'var(--surface-2)', borderRadius: 8 }}>
               <textarea
                 className="textarea mono"
                 rows={4}
@@ -651,7 +651,7 @@ export const CutoverOpsPage: React.FC = () => {
             </div>
           ) : (
             <div style={{ maxHeight: 220, overflowY: 'auto' }}>
-              <table className="table" style={{ margin: 0, fontSize: 12 }}>
+              <table className="np-table" style={{ margin: 0, fontSize: 12 }}>
                 <thead>
                   <tr>
                     <th style={{ width: 30 }}></th>
@@ -966,7 +966,7 @@ export const CutoverOpsPage: React.FC = () => {
                 </label>
               </div>
               <div style={{ maxHeight: 380, overflowY: 'auto' }}>
-                <table className="table" style={{ margin: 0, fontSize: 12 }}>
+                <table className="np-table" style={{ margin: 0, fontSize: 12 }}>
                   <thead>
                     <tr>
                       <th>设备</th>
@@ -1066,7 +1066,7 @@ export const CutoverOpsPage: React.FC = () => {
                   style={{
                     maxHeight: 380,
                     overflowY: 'auto',
-                    background: 'var(--bg-elev)',
+                    background: 'var(--surface-2)',
                     borderRadius: 8,
                     padding: 8,
                     fontSize: 11.8,
@@ -1207,7 +1207,7 @@ export const CutoverOpsPage: React.FC = () => {
                             margin: 0,
                             padding: 8,
                             borderRadius: 6,
-                            background: 'var(--bg-elev)',
+                            background: 'var(--surface-2)',
                             maxHeight: 220,
                             overflowY: 'auto',
                             fontSize: 11.8,

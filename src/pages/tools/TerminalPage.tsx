@@ -3151,7 +3151,7 @@ export const TerminalPage: React.FC = () => {
                   </div>
                 ) : (
                   <div className="stack" style={{ gap: 10, fontSize: 12.2 }}>
-                    <div style={{ padding: 8, borderRadius: 8, background: 'var(--bg-elev)' }}>
+                    <div style={{ padding: 8, borderRadius: 8, background: 'var(--surface-2)' }}>
                       <div className="mono" style={{ fontWeight: 600 }}>{linuxStats.kernel}</div>
                       <div style={{ color: 'var(--muted)', fontSize: 11.5, marginTop: 2 }}>
                         运行 {Math.floor(linuxStats.uptimeSec / 86400)} 天 {Math.floor((linuxStats.uptimeSec % 86400) / 3600)} 小时 {Math.floor((linuxStats.uptimeSec % 3600) / 60)} 分
@@ -3229,7 +3229,7 @@ export const TerminalPage: React.FC = () => {
                               style={{
                                 padding: '6px 8px',
                                 borderRadius: 6,
-                                background: 'var(--bg-elev)',
+                                background: 'var(--surface-2)',
                                 display: 'flex',
                                 justifyContent: 'space-between',
                                 alignItems: 'center',
@@ -4246,10 +4246,10 @@ export const TerminalPage: React.FC = () => {
             {tunErr && <Banner tone="err">{tunErr}</Banner>}
 
             <div className="stack" style={{ gap: 10, marginTop: 8 }}>
-              <div className="seg-tabs">
+              <div className="seg">
                 <button
                   type="button"
-                  className={`seg-tab${tunKind === 'local' ? ' active' : ''}`}
+                  className={`seg-btn${tunKind === 'local' ? ' active' : ''}`}
                   onClick={() => {
                     setTunKind('local');
                     setTunLocalPort('13306');
@@ -4259,7 +4259,7 @@ export const TerminalPage: React.FC = () => {
                 </button>
                 <button
                   type="button"
-                  className={`seg-tab${tunKind === 'socks5' ? ' active' : ''}`}
+                  className={`seg-btn${tunKind === 'socks5' ? ' active' : ''}`}
                   onClick={() => {
                     setTunKind('socks5');
                     setTunLocalPort('10808');
@@ -4330,7 +4330,7 @@ export const TerminalPage: React.FC = () => {
                         style={{
                           padding: '8px 10px',
                           borderRadius: 8,
-                          background: 'var(--bg-elev)',
+                          background: 'var(--surface-2)',
                           display: 'flex',
                           justifyContent: 'space-between',
                           alignItems: 'center',

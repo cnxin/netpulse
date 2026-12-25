@@ -562,7 +562,7 @@ export const SettingsPage: React.FC = () => {
                   padding: '8px 10px',
                   borderRadius: 8,
                   border: `1px solid ${checked ? 'color-mix(in srgb, var(--accent) 45%, var(--border))' : 'var(--border)'}`,
-                  background: checked ? 'color-mix(in srgb, var(--accent) 5%, transparent)' : 'var(--bg-elev)',
+                  background: checked ? 'color-mix(in srgb, var(--accent) 5%, transparent)' : 'var(--surface-2)',
                   cursor: 'pointer',
                 }}
               >

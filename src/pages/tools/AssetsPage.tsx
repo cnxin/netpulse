@@ -1,4 +1,6 @@
 import React, { useMemo, useState } from 'react';
+import type { ColumnDef } from '@tanstack/react-table';
+import { toast as sonnerToast } from 'sonner';
 import {
   Activity,
   Camera,
@@ -15,7 +17,10 @@ import { isTauriNative, nativeBridge } from '../../services/nativeBridge';
 import { copyText, readStorage, writeStorage } from '../../utils/format';
 import { computeConfigDiff, generatePatchAndRollback } from '../../utils/configDiff';
 import { analyzeConfig } from '../../utils/configLint';
+import { readFileTextSmart } from '../../utils/textEncoding';
 import { Banner, PageHeader, Pill } from '../../components/ui';
+import { FileDropZone } from '../../components/FileDropZone';
+import { NpDataTable } from '../../components/NpDataTable';
 import { useApp } from '../../context/AppContext';
 
 const STORAGE_ASSETS = 'np_v3_device_assets_v1';
@@ -166,11 +171,120 @@ export const AssetsPage: React.FC = () => {
   };
 
   const handleDeleteAsset = (id: string) => {
+    const removedAsset = assets.find((a) => a.id === id);
+    const removedSnaps = snapshots.filter((s) => s.assetId === id);
     persistAssets(assets.filter((a) => a.id !== id));
     persistSnapshots(snapshots.filter((s) => s.assetId !== id));
     if (selectedAssetId === id) setSelectedAssetId('');
-    toast('已删除设备资产及其关联快照');
+    if (removedAsset) {
+      sonnerToast(`已删除设备资产「${removedAsset.name}」`, {
+        duration: 5000,
+        action: {
+          label: '撤销',
+          onClick: () => {
+            setAssets((prev) => {
+              if (prev.some((x) => x.id === removedAsset.id)) return prev;
+              const next = [removedAsset, ...prev];
+              writeStorage(STORAGE_ASSETS, next);
+              return next;
+            });
+            if (removedSnaps.length > 0) {
+              setSnapshots((prev) => {
+                const ids = new Set(prev.map((x) => x.id));
+                const next = [...removedSnaps.filter((x) => !ids.has(x.id)), ...prev];
+                writeStorage(STORAGE_SNAPSHOTS, next);
+                return next;
+              });
+            }
+          },
+        },
+      });
+    }
   };
+
+  const snapshotCountByAsset = useMemo(() => {
+    const m = new Map<string, number>();
+    for (const s of snapshots) m.set(s.assetId, (m.get(s.assetId) ?? 0) + 1);
+    return m;
+  }, [snapshots]);
+
+  const assetColumns = useMemo<ColumnDef<DeviceAsset>[]>(
+    () => [
+      {
+        accessorKey: 'name',
+        header: '设备名称',
+        cell: ({ row }) => (
+          <div>
+            <div style={{ fontWeight: 700 }}>{row.original.name}</div>
+            {row.original.notes && <div style={{ fontSize: 11.5, color: 'var(--muted)' }}>{row.original.notes}</div>}
+          </div>
+        ),
+      },
+      {
+        id: 'addr',
+        accessorFn: (a) => `${a.ip}:${a.mgmtPort}`,
+        header: '管理地址',
+        cell: ({ getValue }) => <span className="mono">{getValue<string>()}</span>,
+      },
+      {
+        id: 'vendorRole',
+        accessorFn: (a) => `${a.vendor} · ${a.role}`,
+        header: '厂商 / 角色',
+        cell: ({ getValue }) => <span style={{ fontSize: 12.5 }}>{getValue<string>()}</span>,
+      },
+      {
+        accessorKey: 'group',
+        header: '分组',
+        cell: ({ getValue }) => <Pill tone="neutral">{getValue<string>()}</Pill>,
+      },
+      {
+        id: 'status',
+        accessorFn: (a) => {
+          const st = reachMap[a.id];
+          if (!st) return 999999;
+          return st.ok ? (st.rttMs ?? 0) : 999998;
+        },
+        header: '状态',
+        cell: ({ row }) => {
+          const st = reachMap[row.original.id];
+          return st ? (
+            <Pill tone={st.ok ? 'ok' : 'err'}>
+              {st.ok ? `${st.rttMs?.toFixed(1) ?? ''}ms` : st.label}
+            </Pill>
+          ) : (
+            <span style={{ fontSize: 12, color: 'var(--muted)' }}>未测</span>
+          );
+        },
+      },
+      {
+        id: 'snaps',
+        accessorFn: (a) => snapshotCountByAsset.get(a.id) ?? 0,
+        header: '快照数',
+        cell: ({ getValue }) => <span className="mono">{getValue<number>()}</span>,
+      },
+      {
+        id: 'actions',
+        header: '操作',
+        enableSorting: false,
+        cell: ({ row }) => (
+          <button
+            type="button"
+            className="icon-btn"
+            title="删除设备"
+            aria-label={`删除设备 ${row.original.name}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              handleDeleteAsset(row.original.id);
+            }}
+          >
+            <Trash2 size={13} />
+          </button>
+        ),
+      },
+    ],
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [reachMap, snapshotCountByAsset, assets, snapshots, selectedAssetId],
+  );
 
   const handleBatchProbe = async () => {
     if (!native) {
@@ -329,76 +443,44 @@ export const AssetsPage: React.FC = () => {
           />
         </div>
 
-        <div style={{ overflowX: 'auto' }}>
-          <table className="table">
-            <thead>
-              <tr>
-                <th>设备名称</th>
-                <th>管理地址</th>
-                <th>厂商 / 角色</th>
-                <th>分组</th>
-                <th>状态</th>
-                <th>快照数</th>
-                <th>操作</th>
-              </tr>
-            </thead>
-            <tbody>
-              {visibleAssets.map((a) => {
-                const st = reachMap[a.id];
-                const cnt = snapshots.filter((s) => s.assetId === a.id).length;
-                const active = activeAsset?.id === a.id;
-                return (
-                  <tr
-                    key={a.id}
-                    onClick={() => {
-                      setSelectedAssetId(a.id);
-                      setDiffBaseId('');
-                      setDiffHeadId('');
-                      setLintSnapId('');
-                    }}
-                    style={{ cursor: 'pointer', background: active ? 'var(--surface-2)' : undefined }}
-                  >
-                    <td>
-                      <div style={{ fontWeight: 700 }}>{a.name}</div>
-                      {a.notes && <div style={{ fontSize: 11.5, color: 'var(--muted)' }}>{a.notes}</div>}
-                    </td>
-                    <td className="mono">{a.ip}:{a.mgmtPort}</td>
-                    <td style={{ fontSize: 12.5 }}>{a.vendor} · {a.role}</td>
-                    <td><Pill tone="neutral">{a.group}</Pill></td>
-                    <td>
-                      {st ? (
-                        <Pill tone={st.ok ? 'ok' : 'err'}>
-                          {st.ok ? `${st.rttMs?.toFixed(1) ?? ''}ms` : st.label}
-                        </Pill>
-                      ) : (
-                        <span style={{ fontSize: 12, color: 'var(--muted)' }}>未测</span>
-                      )}
-                    </td>
-                    <td className="mono">{cnt}</td>
-                    <td>
-                      <button
-                        type="button"
-                        className="icon-btn"
-                        title="删除设备"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          handleDeleteAsset(a.id);
-                        }}
-                      >
-                        <Trash2 size={13} />
-                      </button>
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-        </div>
+        <NpDataTable
+          data={visibleAssets}
+          columns={assetColumns}
+          tableClassName="table"
+          pageSize={15}
+          pageSizeOptions={[10, 15, 25, 50]}
+          hidePaginationWhenSinglePage
+          onRowClick={(a) => {
+            setSelectedAssetId(a.id);
+            setDiffBaseId('');
+            setDiffHeadId('');
+            setLintSnapId('');
+          }}
+          getRowStyle={(a) => (activeAsset?.id === a.id ? { background: 'var(--surface-2)' } : undefined)}
+          emptyText="未找到匹配的设备资产。"
+        />
       </div>
 
       {/* Config Snapshots Panel for Selected Asset */}
       {activeAsset && (
-        <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+        <FileDropZone
+          className="card"
+          style={{ display: 'flex', flexDirection: 'column', gap: 12 }}
+          maxSize={5 * 1024 * 1024}
+          onFiles={async (files) => {
+            const f = files[0];
+            if (!f) return;
+            try {
+              const decoded = await readFileTextSmart(f);
+              setSnapContent(decoded.text);
+              setSnapLabel(f.name.replace(/\.[^.]+$/, ''));
+              toast(`已载入配置文件「${f.name}」，点击「保存新快照」归档`);
+            } catch {
+              toast('读取配置文件失败');
+            }
+          }}
+          hint="松手载入设备配置文件到快照输入框（自动识别 UTF-8 / GBK）"
+        >
           <div className="row-wrap" style={{ justifyContent: 'space-between' }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
               <Camera size={16} style={{ color: 'var(--accent)' }} />
@@ -538,7 +620,7 @@ export const AssetsPage: React.FC = () => {
               {lintResult.report.findings.slice(0, 5).map((f) => `${f.ruleId} ${f.title}`).join('；') || '未发现明显基线风险'}）
             </Banner>
           )}
-        </div>
+        </FileDropZone>
       )}
     </div>
   );

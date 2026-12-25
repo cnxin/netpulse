@@ -49,6 +49,8 @@ import {
   parseHostPort,
 } from '../utils/format';
 import { Banner, CopyButton, LatencyChart, PageHeader, Pill, StatBox } from '../components/ui';
+import { AnimatedNumber } from '../components/AnimatedNumber';
+import { Tooltip } from '../components/Tooltip';
 
 type ExecMode = 'native' | 'browser' | 'agent' | 'cli';
 type ProbeKind = 'ping' | 'tcping' | 'traceroute';
@@ -752,16 +754,17 @@ export const ProbePage: React.FC = () => {
             )}
           </div>
 
-          <button
-            type="button"
-            className={`cmd-gear${showParams ? ' open' : ''}`}
-            onClick={() => setShowParams((v) => !v)}
-            title="探测参数配置"
-          >
-            <SlidersHorizontal size={14} />
-            <span className="cmd-gear-text mono">{paramSummary}</span>
-            {showParams ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
-          </button>
+          <Tooltip content="展开/收起探测次数、间隔与超时参数">
+            <button
+              type="button"
+              className={`cmd-gear${showParams ? ' open' : ''}`}
+              onClick={() => setShowParams((v) => !v)}
+            >
+              <SlidersHorizontal size={14} />
+              <span className="cmd-gear-text mono">{paramSummary}</span>
+              {showParams ? <ChevronUp size={13} /> : <ChevronDown size={13} />}
+            </button>
+          </Tooltip>
 
           {execMode !== 'cli' && (
             <button
@@ -802,16 +805,19 @@ export const ProbePage: React.FC = () => {
             {PRESET_PORTS.map((p) => {
               const blocked = execMode === 'browser' && BROWSER_BAD_PORTS.has(p);
               return (
-                <button
+                <Tooltip
                   key={p}
-                  type="button"
-                  className={`chip mono${effectivePort === p ? ' active' : ''}`}
-                  onClick={() => setPort(String(p))}
-                  title={blocked ? '该端口受浏览器安全策略禁用，请使用原生客户端或伴侣' : `端口 ${p}`}
+                  content={blocked ? '该端口受浏览器安全策略禁用，请使用原生客户端或本机伴侣' : `一键填入端口 ${p}`}
                 >
-                  {p}
-                  {blocked ? ' · 需伴侣' : ''}
-                </button>
+                  <button
+                    type="button"
+                    className={`chip mono${effectivePort === p ? ' active' : ''}`}
+                    onClick={() => setPort(String(p))}
+                  >
+                    {p}
+                    {blocked ? ' · 需伴侣' : ''}
+                  </button>
+                </Tooltip>
               );
             })}
           </div>
@@ -1392,23 +1398,41 @@ export const ProbePage: React.FC = () => {
       ) : (
         <>
           <div className="kpi-4">
-            <StatBox label="已发 / 成功" value={`${stats.sent} / ${stats.ok}`} />
+            <StatBox
+              label="已发 / 成功"
+              value={
+                <>
+                  <AnimatedNumber value={stats.sent} /> / <AnimatedNumber value={stats.ok} />
+                </>
+              }
+            />
             <StatBox
               label="丢包率"
-              value={`${stats.lossPct.toFixed(0)}%`}
+              value={<AnimatedNumber value={stats.lossPct} suffix="%" format={{ maximumFractionDigits: 0 }} />}
               tone={stats.sent === 0 ? undefined : stats.lossPct >= 50 ? 'err' : stats.lossPct > 0 ? 'warn' : 'ok'}
             />
             <StatBox
               label="平均延迟"
-              value={stats.avg !== null ? `${formatMs(stats.avg)} ms` : '—'}
+              value={
+                stats.avg !== null ? (
+                  <AnimatedNumber value={stats.avg} suffix=" ms" format={{ maximumFractionDigits: 1 }} />
+                ) : (
+                  '—'
+                )
+              }
               tone={stats.avg !== null ? 'accent' : undefined}
             />
             <StatBox
               label="最快 / 抖动"
               value={
-                stats.best !== null
-                  ? `${formatMs(stats.best)} / ±${formatMs(stats.stdev)}`
-                  : '—'
+                stats.best !== null ? (
+                  <>
+                    <AnimatedNumber value={stats.best} format={{ maximumFractionDigits: 1 }} /> / ±
+                    <AnimatedNumber value={stats.stdev} format={{ maximumFractionDigits: 1 }} />
+                  </>
+                ) : (
+                  '—'
+                )
               }
               tone={stats.best !== null ? 'ok' : undefined}
             />

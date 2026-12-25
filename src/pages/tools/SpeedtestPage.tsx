@@ -1,7 +1,9 @@
 import React, { useRef, useState } from 'react';
 import { Play, Square } from 'lucide-react';
-import { formatBytes, formatMs } from '../../utils/format';
+import { NumberFlowGroup } from '@number-flow/react';
+import { formatBytes } from '../../utils/format';
 import { Banner, PageHeader, Pill, StatBox } from '../../components/ui';
+import { AnimatedNumber } from '../../components/AnimatedNumber';
 
 const PRESET_NODES = [
   { label: 'Cloudflare 边缘测速 (10 MB)', url: 'https://speed.cloudflare.com/__down?bytes=10000000', pingUrl: 'https://speed.cloudflare.com/__down?bytes=0' },
@@ -60,21 +62,26 @@ export const SpeedtestPage: React.FC = () => {
       const res = await fetch(`${dlUrl}${sep}_t=${Date.now()}`, { cache: 'no-store', signal: ctrl.signal });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       let bytes = 0;
+      let lastUi = 0;
       if (res.body) {
         const reader = res.body.getReader();
         while (true) {
           const { done, value } = await reader.read();
           if (done) break;
           bytes += value.byteLength;
-          setLoaded(bytes);
-          const sec = (performance.now() - t0) / 1000;
-          if (sec > 0.08) setMbps((bytes * 8) / sec / 1_000_000);
+          const now = performance.now();
+          if (now - lastUi >= 120) {
+            lastUi = now;
+            setLoaded(bytes);
+            const sec = (now - t0) / 1000;
+            if (sec > 0.08) setMbps((bytes * 8) / sec / 1_000_000);
+          }
         }
       } else {
         const buf = await res.arrayBuffer();
         bytes = buf.byteLength;
-        setLoaded(bytes);
       }
+      setLoaded(bytes);
       const totalSec = Math.max(0.05, (performance.now() - t0) / 1000);
       setMbps((bytes * 8) / totalSec / 1_000_000);
       setStage('测速完成');
@@ -122,13 +129,29 @@ export const SpeedtestPage: React.FC = () => {
 
       {error && <Banner tone="err">{error}</Banner>}
 
-      <div className="stat-grid">
-        <StatBox label="下载速率 (Mbps)" value={formatMs(mbps, 1)} tone={mbps !== null ? 'ok' : undefined} />
-        <StatBox label="换算 (MB/s)" value={mbps !== null ? (mbps / 8).toFixed(2) : '—'} />
-        <StatBox label="平均延迟 (ms)" value={formatMs(rtt, 1)} tone={rtt !== null ? 'accent' : undefined} />
-        <StatBox label="抖动 (ms)" value={formatMs(jitter, 1)} />
-        <StatBox label="已下载" value={formatBytes(loaded)} />
-      </div>
+      <NumberFlowGroup>
+        <div className="stat-grid">
+          <StatBox
+            label="下载速率 (Mbps)"
+            value={<AnimatedNumber value={mbps} format={{ minimumFractionDigits: 1, maximumFractionDigits: 1 }} />}
+            tone={mbps !== null ? 'ok' : undefined}
+          />
+          <StatBox
+            label="换算 (MB/s)"
+            value={<AnimatedNumber value={mbps !== null ? mbps / 8 : null} format={{ minimumFractionDigits: 2, maximumFractionDigits: 2 }} />}
+          />
+          <StatBox
+            label="平均延迟 (ms)"
+            value={<AnimatedNumber value={rtt} format={{ minimumFractionDigits: 1, maximumFractionDigits: 1 }} />}
+            tone={rtt !== null ? 'accent' : undefined}
+          />
+          <StatBox
+            label="抖动 (ms)"
+            value={<AnimatedNumber value={jitter} format={{ minimumFractionDigits: 1, maximumFractionDigits: 1 }} />}
+          />
+          <StatBox label="已下载" value={formatBytes(loaded)} />
+        </div>
+      </NumberFlowGroup>
 
       <Banner tone="accent">
         提示：Cloudflare 边缘节点反映的是国际/边缘线路单流吞吐，国内宽带建议搭配自定义国内 CORS 节点或使用 NetPulse 客户端（支持自定义多线程与局域网 TCP 双端互测）。

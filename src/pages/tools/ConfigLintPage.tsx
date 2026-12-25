@@ -11,6 +11,8 @@ import {
   type LintSeverity,
 } from '../../utils/configLint';
 import { Banner, CopyButton, PageHeader, Pill } from '../../components/ui';
+import { FileDropZone } from '../../components/FileDropZone';
+import { AnimatedNumber } from '../../components/AnimatedNumber';
 import { useApp } from '../../context/AppContext';
 import { readFileTextSmart } from '../../utils/textEncoding';
 
@@ -32,9 +34,7 @@ export const ConfigLintPage: React.FC = () => {
     return sevFilter === 'all' ? result.findings : result.findings.filter((f) => f.severity === sevFilter);
   }, [result, sevFilter]);
 
-  const onFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = '';
+  const loadConfigFile = async (file: File | undefined) => {
     if (!file) return;
     if (file.size > 2 * 1024 * 1024) {
       toast('文件超过 2 MB 上限，未载入');
@@ -43,6 +43,12 @@ export const ConfigLintPage: React.FC = () => {
     const decoded = await readFileTextSmart(file);
     setConfig(decoded.text);
     toast(decoded.isNonUtf8 ? `已自动按 ${decoded.label} 编码载入 ${file.name}` : `已载入 ${file.name}`);
+  };
+
+  const onFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    await loadConfigFile(file);
   };
 
   const downloadHtml = () => {
@@ -80,7 +86,12 @@ export const ConfigLintPage: React.FC = () => {
         }
       />
 
-      <div className="card stack">
+      <FileDropZone
+        className="card stack"
+        maxSize={2 * 1024 * 1024}
+        onFiles={(files) => { if (files[0]) void loadConfigFile(files[0]); }}
+        hint="松手载入配置文件进行安全体检（自动识别 UTF-8 / GBK，≤ 2 MB）"
+      >
         <div className="row-wrap">
           <select className="select" style={{ width: 170 }} value={vendor} onChange={(e) => setVendor(e.target.value)}>
             {LINT_VENDORS.map((v) => <option key={v.id} value={v.id}>{v.label}</option>)}
@@ -109,10 +120,10 @@ export const ConfigLintPage: React.FC = () => {
             style={{ minHeight: 160 }}
             value={config}
             onChange={(e) => setConfig(e.target.value)}
-            placeholder="粘贴 display current-configuration / show running-config..."
+            placeholder="粘贴或拖拽 display current-configuration / show running-config..."
           />
         )}
-      </div>
+      </FileDropZone>
 
       {!result ? (
         <div className="card"><div className="empty-state">粘贴配置文本或点击「华为示例 / 思科示例」即可离线体检。</div></div>
@@ -129,7 +140,7 @@ export const ConfigLintPage: React.FC = () => {
                     color: result.score >= 85 ? 'var(--ok)' : (result.score >= 60 ? 'var(--warn)' : 'var(--err)'),
                   }}
                 >
-                  {result.score}
+                  <AnimatedNumber value={result.score} />
                 </span>
                 <div>
                   <div className="row-wrap" style={{ gap: 6, alignItems: 'center' }}>
@@ -180,7 +191,7 @@ export const ConfigLintPage: React.FC = () => {
                     {f.section && <Pill mono sq>{f.section}</Pill>}
                   </div>
                   {ev && <pre className="code-block" style={{ margin: 0 }}>{ev}</pre>}
-                  <div style={{ fontSize: 13, color: 'var(--ink2)' }}>{f.description}</div>
+                  <div style={{ fontSize: 13, color: 'var(--ink-2)' }}>{f.description}</div>
                   <div className="row-wrap" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
                     <code className="mono" style={{ fontSize: 12, color: 'var(--ok)', wordBreak: 'break-all' }}>
                       建议：{f.remediation}

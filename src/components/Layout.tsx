@@ -1,4 +1,24 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
+import {
+  DndContext,
+  DragOverlay,
+  KeyboardSensor,
+  PointerSensor,
+  closestCenter,
+  useSensor,
+  useSensors,
+  type DragEndEvent,
+  type DragStartEvent,
+} from '@dnd-kit/core';
+import {
+  SortableContext,
+  horizontalListSortingStrategy,
+  sortableKeyboardCoordinates,
+  useSortable,
+} from '@dnd-kit/sortable';
+import { restrictToHorizontalAxis } from '@dnd-kit/modifiers';
+import { CSS } from '@dnd-kit/utilities';
+import { Toaster } from 'sonner';
 import {
   Activity,
   ArrowLeft,
@@ -29,12 +49,97 @@ import {
   findModule,
   findTool,
 } from '../data/tools';
-import { useApp } from '../context/AppContext';
+import { useApp, type TabActivity, type WorkbenchTab } from '../context/AppContext';
 import { formatClockInZone, useClock } from '../context/ClockContext';
 import { CommandPalette } from './CommandPalette';
+import { Tooltip } from './Tooltip';
 import { ToolGlyph } from './ui';
 
 const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent);
+
+function renderTabIcon(iconId?: string) {
+  if (iconId === 'home') return <Home size={13} />;
+  if (iconId === 'new-tab') return <Sparkles size={13} />;
+  if (iconId === 'probe') return <Activity size={13} />;
+  if (iconId === 'toolbox') return <LayoutGrid size={13} />;
+  if (iconId === 'settings') return <Settings size={13} />;
+  if (iconId === 'desktop') return <Download size={13} />;
+  if (iconId) return <ToolGlyph id={iconId} size={13} />;
+  return <LayoutGrid size={13} />;
+}
+
+const SortableWorkbenchTab: React.FC<{
+  tab: WorkbenchTab;
+  idx: number;
+  isActive: boolean;
+  act?: TabActivity;
+  canClose: boolean;
+  onActivate: () => void;
+  onClose: () => void;
+}> = ({ tab, idx, isActive, act, canClose, onActivate, onClose }) => {
+  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id: tab.id });
+  const style: React.CSSProperties = {
+    transform: CSS.Translate.toString(transform),
+    transition,
+  };
+
+  return (
+    <Tooltip
+      placement="bottom"
+      disabled={isDragging}
+      content={
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+          <div style={{ fontWeight: 700 }}>
+            {tab.title}
+            {idx < 9 ? <span className="mono" style={{ opacity: 0.75, marginLeft: 5 }}>(Alt+{idx + 1})</span> : null}
+          </div>
+          {act?.active && <div style={{ fontSize: 11.5, opacity: 0.9 }}>运行中 · {act.label || '后台保持会话'}</div>}
+          <div style={{ fontSize: 11, opacity: 0.72 }}>横向拖动调序 · 中键关闭</div>
+        </div>
+      }
+    >
+      <div
+        ref={setNodeRef}
+        style={style}
+        {...attributes}
+        {...listeners}
+        role="tab"
+        aria-selected={isActive}
+        className={`wb-tab${isActive ? ' active' : ''}${isDragging ? ' dragging' : ''}`}
+        onClick={onActivate}
+        onMouseDown={(e) => {
+          if (e.button === 1 && canClose) {
+            e.preventDefault();
+            onClose();
+          }
+        }}
+      >
+        <span className="wb-tab-icon">{renderTabIcon(tab.iconId)}</span>
+        <span className="wb-tab-title">{tab.title}</span>
+        {act?.active && (
+          <span className={`wb-tab-badge ${act.tone || 'ok'}`}>
+            <span className="wb-tab-dot" />
+            {act.label && <span>{act.label}</span>}
+          </span>
+        )}
+        {canClose && (
+          <button
+            type="button"
+            className="wb-tab-close"
+            aria-label={`关闭 ${tab.title}`}
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={(e) => {
+              e.stopPropagation();
+              onClose();
+            }}
+          >
+            <X size={11} />
+          </button>
+        )}
+      </div>
+    </Tooltip>
+  );
+};
 
 export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const {
@@ -47,7 +152,6 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
     navigate,
     goBack,
     setPaletteOpen,
-    toastMsg,
     monitorRunning,
     monitorTargets,
     monitorStates,
@@ -57,9 +161,37 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
     openNewTab,
     activateTab,
     closeTab,
+    reorderTabs,
   } = useApp();
   const clock = useClock();
   const topClock = formatClockInZone(clock.nowUtcMs, clock.primaryTz, clock.use12h);
+
+  const [draggingTabId, setDraggingTabId] = useState<string | null>(null);
+  const [isMobile, setIsMobile] = useState(() => (typeof window !== 'undefined' ? window.innerWidth < 900 : false));
+
+  useEffect(() => {
+    const mq = window.matchMedia('(max-width: 899px)');
+    const onChange = () => setIsMobile(mq.matches);
+    onChange();
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
+
+  const tabSensors = useSensors(
+    useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
+    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
+  );
+
+  const onTabDragStart = (e: DragStartEvent) => setDraggingTabId(String(e.active.id));
+  const onTabDragEnd = (e: DragEndEvent) => {
+    setDraggingTabId(null);
+    const { active, over } = e;
+    if (over && active.id !== over.id) {
+      reorderTabs(String(active.id), String(over.id));
+    }
+  };
+
+  const draggingTab = draggingTabId ? openTabs.find((t) => t.id === draggingTabId) : null;
 
   const isTool = route.path.startsWith('/tools/');
   const toolId = isTool ? route.path.split('/')[2] : '';
@@ -81,7 +213,6 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
   const monDown = monitorTargets.filter((t) => monitorStates[t.id]?.lastOk === false).length;
   const monOk = monitorTargets.filter((t) => monitorStates[t.id]?.lastOk === true).length;
 
-  // Find any active Terminal tab across the workspace for sidebar/topbar quick jump
   const liveTermTab = openTabs.find((t) => t.path === '/tools/terminal' && tabActivities[t.id]?.active);
   const liveTermAct = liveTermTab ? tabActivities[liveTermTab.id] : undefined;
 
@@ -115,17 +246,6 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
               : activeModule
                 ? activeModule.title
                 : '工具箱';
-
-  const renderTabIcon = (iconId?: string) => {
-    if (iconId === 'home') return <Home size={13} />;
-    if (iconId === 'new-tab') return <Sparkles size={13} />;
-    if (iconId === 'probe') return <Activity size={13} />;
-    if (iconId === 'toolbox') return <LayoutGrid size={13} />;
-    if (iconId === 'settings') return <Settings size={13} />;
-    if (iconId === 'desktop') return <Download size={13} />;
-    if (iconId) return <ToolGlyph id={iconId} size={13} />;
-    return <LayoutGrid size={13} />;
-  };
 
   return (
     <div className="app-shell">
@@ -277,7 +397,6 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
       </aside>
 
       <div className="main-col">
-        {/* SINGLE ULTRA-CLEAN TOP CHROME: Desktop Free Workspace Tabs + "+" | Mobile Title | Right Compact Tools */}
         <header className="topbar">
           {canGoBack ? (
             <button type="button" className="topbar-back" onClick={goBack} aria-label="返回上一页">
@@ -292,154 +411,148 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
             />
           )}
 
-          {/* Mobile compact title (hidden on desktop where tabs take the top bar) */}
           <div className="topbar-mobile-title">{mobilePageTitle}</div>
 
-          {/* Desktop Browser/Terminal-Style Free Workspace Tab Strip + "+" Button */}
-          <div className="topbar-tabs" role="tablist" aria-label="自由多标签工作台">
-            {openTabs.map((tab, idx) => {
-              const isActive = tab.id === activeTabId;
-              const act = tabActivities[tab.id];
-              return (
-                <div
-                  key={tab.id}
-                  role="tab"
-                  aria-selected={isActive}
-                  className={`wb-tab${isActive ? ' active' : ''}`}
-                  title={`${tab.title}${idx < 9 ? ` (Alt+${idx + 1})` : ''} · 中键关闭`}
-                  onClick={() => activateTab(tab.id)}
-                  onMouseDown={(e) => {
-                    if (e.button === 1) {
-                      e.preventDefault();
-                      closeTab(tab.id);
-                    }
-                  }}
-                >
-                  <span className="wb-tab-icon">{renderTabIcon(tab.iconId)}</span>
-                  <span className="wb-tab-title">{tab.title}</span>
-                  {act?.active && (
-                    <span className={`wb-tab-badge ${act.tone || 'ok'}`} title={act.label || '运行中'}>
-                      <span className="wb-tab-dot" />
-                      {act.label && <span>{act.label}</span>}
-                    </span>
-                  )}
-                  {(openTabs.length > 1 || tab.path !== '/') && (
-                    <button
-                      type="button"
-                      className="wb-tab-close"
-                      aria-label={`关闭 ${tab.title}`}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        closeTab(tab.id);
-                      }}
-                    >
-                      <X size={11} />
-                    </button>
-                  )}
+          {/* Desktop Browser/Terminal-Style Free Workspace Tab Strip (dnd-kit horizontal sortable) */}
+          <DndContext
+            sensors={tabSensors}
+            collisionDetection={closestCenter}
+            modifiers={[restrictToHorizontalAxis]}
+            onDragStart={onTabDragStart}
+            onDragEnd={onTabDragEnd}
+            onDragCancel={() => setDraggingTabId(null)}
+          >
+            <SortableContext items={openTabs.map((t) => t.id)} strategy={horizontalListSortingStrategy}>
+              <div className="topbar-tabs" role="tablist" aria-label="自由多标签工作台">
+                {openTabs.map((tab, idx) => (
+                  <SortableWorkbenchTab
+                    key={tab.id}
+                    tab={tab}
+                    idx={idx}
+                    isActive={tab.id === activeTabId}
+                    act={tabActivities[tab.id]}
+                    canClose={openTabs.length > 1 || tab.path !== '/'}
+                    onActivate={() => activateTab(tab.id)}
+                    onClose={() => closeTab(tab.id)}
+                  />
+                ))}
+                <Tooltip content={`新建自由标签页 (${isMac ? '⌘T' : 'Ctrl+T'})`} placement="bottom">
+                  <button
+                    type="button"
+                    className="wb-tab-plus"
+                    onClick={() => openNewTab('/new-tab')}
+                    aria-label="新建自由标签页"
+                  >
+                    <Plus size={14} />
+                  </button>
+                </Tooltip>
+              </div>
+            </SortableContext>
+            <DragOverlay>
+              {draggingTab ? (
+                <div className="wb-tab-overlay">
+                  <span className="wb-tab-icon">{renderTabIcon(draggingTab.iconId)}</span>
+                  <span>{draggingTab.title}</span>
                 </div>
-              );
-            })}
-            <button
-              type="button"
-              className="wb-tab-plus"
-              onClick={() => openNewTab('/new-tab')}
-              title={`新建自由标签页 (${isMac ? '⌘T' : 'Ctrl+T'}) — 自由选择要显示的工具`}
-              aria-label="新建自由标签页"
-            >
-              <Plus size={14} />
-            </button>
-          </div>
+              ) : null}
+            </DragOverlay>
+          </DndContext>
 
           <div className="topbar-right">
             {native && liveTermTab && liveTermTab.id !== activeTabId && (
-              <button
-                type="button"
-                className="topbar-pill"
-                onClick={() => activateTab(liveTermTab.id)}
-                style={{
-                  borderColor: liveTermAct?.tone === 'accent' ? 'var(--accent)' : 'var(--ok)',
-                  color: liveTermAct?.tone === 'accent' ? 'var(--accent)' : 'var(--ok)',
-                  fontWeight: 600,
-                }}
-                title="点击切回活跃终端标签"
-              >
-                <Terminal size={12} />
-                <span>终端 · {liveTermAct?.label || '在线'}</span>
-              </button>
+              <Tooltip content="点击切回活跃终端标签" placement="bottom">
+                <button
+                  type="button"
+                  className="topbar-pill"
+                  onClick={() => activateTab(liveTermTab.id)}
+                  style={{
+                    borderColor: liveTermAct?.tone === 'accent' ? 'var(--accent)' : 'var(--ok)',
+                    color: liveTermAct?.tone === 'accent' ? 'var(--accent)' : 'var(--ok)',
+                    fontWeight: 600,
+                  }}
+                >
+                  <Terminal size={12} />
+                  <span>终端 · {liveTermAct?.label || '在线'}</span>
+                </button>
+              </Tooltip>
             )}
             {native && monitorRunning && (
+              <Tooltip content="点击查看全局后台监控详情" placement="bottom">
+                <button
+                  type="button"
+                  className="topbar-pill"
+                  onClick={() => navigate('/tools/monitor')}
+                  style={{
+                    borderColor: monDown > 0 ? 'var(--err)' : 'var(--ok)',
+                    color: monDown > 0 ? 'var(--err)' : 'var(--ok)',
+                    fontWeight: 600,
+                  }}
+                >
+                  <BellRing size={12} />
+                  {monDown > 0 ? `告警 ${monDown}` : `监控 ${monOk}/${monitorTargets.length}`}
+                </button>
+              </Tooltip>
+            )}
+            <Tooltip content={`${clock.primaryTz} (${topClock.offsetLabel}) · 点击打开割接时钟与世界时间`} placement="bottom">
               <button
                 type="button"
-                className="topbar-pill"
-                onClick={() => navigate('/tools/monitor')}
+                className="topbar-pill mono"
+                onClick={() => navigate('/tools/cutover-clock')}
                 style={{
-                  borderColor: monDown > 0 ? 'var(--err)' : 'var(--ok)',
-                  color: monDown > 0 ? 'var(--err)' : 'var(--ok)',
-                  fontWeight: 600,
+                  fontVariantNumeric: 'tabular-nums',
+                  fontWeight: 700,
+                  borderColor:
+                    clock.countdownPhase === 'imminent' || clock.countdownPhase === 'overtime'
+                      ? 'var(--err)'
+                      : clock.countdownPhase === 'soon' || clock.countdownPhase === 'rollback_warn'
+                        ? 'var(--warn)'
+                        : clock.countdown.active
+                          ? 'var(--accent)'
+                          : undefined,
+                  color:
+                    clock.countdownPhase === 'imminent' || clock.countdownPhase === 'overtime'
+                      ? 'var(--err)'
+                      : clock.countdownPhase === 'soon' || clock.countdownPhase === 'rollback_warn'
+                        ? 'var(--warn)'
+                        : clock.countdown.active
+                          ? 'var(--accent)'
+                          : undefined,
                 }}
-                title="点击查看全局后台监控详情"
               >
-                <BellRing size={12} />
-                {monDown > 0 ? `告警 ${monDown}` : `监控 ${monOk}/${monitorTargets.length}`}
+                <Clock size={12} />
+                <span>{topClock.time}</span>
+                {clock.countdown.active && (
+                  <span style={{ opacity: 0.9, borderLeft: '1px solid currentColor', paddingLeft: 6, marginLeft: 2 }}>
+                    {clock.countdownDisplay}
+                  </span>
+                )}
               </button>
-            )}
-            <button
-              type="button"
-              className="topbar-pill mono"
-              onClick={() => navigate('/tools/cutover-clock')}
-              style={{
-                fontVariantNumeric: 'tabular-nums',
-                fontWeight: 700,
-                borderColor:
-                  clock.countdownPhase === 'imminent' || clock.countdownPhase === 'overtime'
-                    ? 'var(--err)'
-                    : clock.countdownPhase === 'soon' || clock.countdownPhase === 'rollback_warn'
-                      ? 'var(--warn)'
-                      : clock.countdown.active
-                        ? 'var(--accent)'
-                        : undefined,
-                color:
-                  clock.countdownPhase === 'imminent' || clock.countdownPhase === 'overtime'
-                    ? 'var(--err)'
-                    : clock.countdownPhase === 'soon' || clock.countdownPhase === 'rollback_warn'
-                      ? 'var(--warn)'
-                      : clock.countdown.active
-                        ? 'var(--accent)'
-                        : undefined,
-              }}
-              title={`${clock.primaryTz} (${topClock.offsetLabel}) · 点击打开割接时钟与世界时间`}
-            >
-              <Clock size={12} />
-              <span>{topClock.time}</span>
-              {clock.countdown.active && (
-                <span style={{ opacity: 0.9, borderLeft: '1px solid currentColor', paddingLeft: 6, marginLeft: 2 }}>
-                  {clock.countdownDisplay}
-                </span>
-              )}
-            </button>
+            </Tooltip>
             <button type="button" className="search-trigger search-trigger-compact" onClick={() => setPaletteOpen(true)} aria-label="搜索工具">
               <Search size={14} />
               <span className="search-text">搜索工具...</span>
               <kbd>{isMac ? '⌘K' : 'Ctrl K'}</kbd>
             </button>
-            <button
-              type="button"
-              className={`icon-btn${privacy ? ' active' : ''}`}
-              onClick={togglePrivacy}
-              title={privacy ? '已开启隐私脱敏（点击显示真实 IP）' : '一键隐私脱敏（隐藏公网 IP）'}
-              aria-label="隐私脱敏"
-            >
-              {privacy ? <EyeOff size={15} /> : <Eye size={15} />}
-            </button>
-            <button
-              type="button"
-              className="icon-btn"
-              onClick={toggleTheme}
-              title={theme === 'light' ? '切换深色主题' : '切换浅色主题'}
-              aria-label="切换主题"
-            >
-              {theme === 'light' ? <Moon size={15} /> : <Sun size={15} />}
-            </button>
+            <Tooltip content={privacy ? '已开启隐私脱敏（点击恢复真实 IP）' : '一键隐私脱敏（隐藏公网 IP）'} placement="bottom">
+              <button
+                type="button"
+                className={`icon-btn${privacy ? ' active' : ''}`}
+                onClick={togglePrivacy}
+                aria-label="隐私脱敏"
+              >
+                {privacy ? <EyeOff size={15} /> : <Eye size={15} />}
+              </button>
+            </Tooltip>
+            <Tooltip content={theme === 'light' ? '切换深色监控主题' : '切换浅色极简主题'} placement="bottom">
+              <button
+                type="button"
+                className="icon-btn"
+                onClick={toggleTheme}
+                aria-label="切换主题"
+              >
+                {theme === 'light' ? <Moon size={15} /> : <Sun size={15} />}
+              </button>
+            </Tooltip>
           </div>
         </header>
 
@@ -476,7 +589,15 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
       </nav>
 
       <CommandPalette />
-      {toastMsg && <div className="toast" role="status">{toastMsg}</div>}
+      <Toaster
+        theme={theme}
+        position={isMobile ? 'bottom-center' : 'bottom-right'}
+        offset={isMobile ? { bottom: 76 } : 18}
+        mobileOffset={{ bottom: 76, left: 12, right: 12 }}
+        richColors
+        closeButton
+        visibleToasts={4}
+      />
     </div>
   );
 };

@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import type { ColumnDef } from '@tanstack/react-table';
 import {
   Activity,
   AlertTriangle,
@@ -31,6 +32,9 @@ import {
 import { matchesSharkFilter, summarizeSharkPackets } from '../../utils/sharkFilter';
 import { copyText } from '../../utils/format';
 import { Banner, PageHeader, Pill } from '../../components/ui';
+import { FileDropZone } from '../../components/FileDropZone';
+import { NpDataTable } from '../../components/NpDataTable';
+import { Tooltip } from '../../components/Tooltip';
 import { useApp } from '../../context/AppContext';
 import { useTabScope } from '../../context/TabScopeContext';
 
@@ -207,12 +211,79 @@ export const SharkPage: React.FC = () => {
 
   const stats = useMemo(() => summarizeSharkPackets(filteredPackets), [filteredPackets]);
 
-  // Keep DOM table snappy by windowing the visible slice when > 1500 rows
-  const MAX_RENDER_ROWS = 1200;
-  const visibleRows = useMemo(() => {
-    if (filteredPackets.length <= MAX_RENDER_ROWS) return filteredPackets;
-    return filteredPackets.slice(filteredPackets.length - MAX_RENDER_ROWS);
-  }, [filteredPackets]);
+  const packetColumns = useMemo<ColumnDef<SharkPacketSummary>[]>(
+    () => [
+      {
+        accessorKey: 'no',
+        header: '#',
+        cell: ({ getValue }) => <span className="mono">{getValue<number>()}</span>,
+      },
+      {
+        accessorKey: 'relSec',
+        header: '时间(s)',
+        cell: ({ getValue }) => <span className="mono" style={{ color: 'var(--muted)' }}>{getValue<number>().toFixed(3)}</span>,
+      },
+      {
+        id: 'src',
+        accessorFn: (p) => (p.srcPort !== null ? `${p.src}:${p.srcPort}` : p.src),
+        header: '源地址',
+        cell: ({ getValue }) => <span className="mono">{getValue<string>()}</span>,
+      },
+      {
+        id: 'dst',
+        accessorFn: (p) => (p.dstPort !== null ? `${p.dst}:${p.dstPort}` : p.dst),
+        header: '目的地址',
+        cell: ({ getValue }) => <span className="mono">{getValue<string>()}</span>,
+      },
+      {
+        accessorKey: 'protocol',
+        header: '协议',
+        cell: ({ row }) => (
+          <Pill tone={protoTone(row.original.protocol, row.original.expert)} sq>
+            {row.original.protocol}
+          </Pill>
+        ),
+      },
+      {
+        accessorKey: 'length',
+        header: '长度',
+        cell: ({ getValue }) => <span className="mono">{getValue<number>()}</span>,
+      },
+      {
+        accessorKey: 'info',
+        header: '摘要 / 专家诊断',
+        enableSorting: false,
+        cell: ({ row }) => {
+          const p = row.original;
+          const exp = expertLabel(p.expert);
+          return (
+            <Tooltip content={p.info}>
+              <div className="mono" style={{ maxWidth: 460, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                {exp && (
+                  <span
+                    style={{
+                      display: 'inline-block',
+                      marginRight: 6,
+                      padding: '1px 5px',
+                      borderRadius: 4,
+                      fontSize: 11,
+                      fontWeight: 700,
+                      background: p.expert === 'rst' ? 'var(--err)' : 'var(--warn)',
+                      color: '#fff',
+                    }}
+                  >
+                    {exp}
+                  </span>
+                )}
+                {p.info}
+              </div>
+            </Tooltip>
+          );
+        },
+      },
+    ],
+    [],
+  );
 
   const handleStreamEvent = (ev: SharkStreamEvent) => {
     if (ev.event === 'started') {
@@ -918,101 +989,43 @@ export const SharkPage: React.FC = () => {
       </div>
 
       {/* Pane 1: Packet List */}
-      <div className="card" style={{ padding: 0, overflow: 'hidden' }}>
-        <div
-          ref={listBoxRef}
-          style={{
-            maxHeight: 280,
-            overflowY: 'auto',
-            overflowX: 'auto',
+      <FileDropZone
+        className="card"
+        style={{ padding: 0, overflow: 'hidden' }}
+        maxSize={64 * 1024 * 1024}
+        onFiles={(files) => {
+          if (files[0] && !capturing) handleImportFile(files[0]);
+        }}
+        hint="松手导入 .pcap / .pcapng 抓包文件进行离线协议拆解（≤ 64 MB）"
+      >
+        <NpDataTable
+          data={filteredPackets}
+          columns={packetColumns}
+          tableClassName="table"
+          scrollRef={listBoxRef}
+          maxHeight={300}
+          pageSize={50}
+          pageSizeOptions={[25, 50, 100, 250]}
+          autoResetPageIndex={!capturing}
+          onRowClick={(p) => void selectPacket(p.no)}
+          getRowStyle={(p) => {
+            const isSel = selectedNo === p.no;
+            const bg = isSel
+              ? 'color-mix(in srgb, var(--accent) 18%, transparent)'
+              : p.expert === 'rst' || p.expert === 'dns_error'
+                ? 'color-mix(in srgb, var(--err) 9%, transparent)'
+                : p.expert
+                  ? 'color-mix(in srgb, var(--warn) 10%, transparent)'
+                  : undefined;
+            return bg ? { background: bg, fontSize: 12.2 } : { fontSize: 12.2 };
           }}
-        >
-          <table className="table" style={{ margin: 0, fontSize: 12.2 }}>
-            <thead>
-              <tr>
-                <th style={{ width: 54 }}>#</th>
-                <th style={{ width: 78 }}>时间(s)</th>
-                <th style={{ width: 165 }}>源地址</th>
-                <th style={{ width: 165 }}>目的地址</th>
-                <th style={{ width: 84 }}>协议</th>
-                <th style={{ width: 64 }}>长度</th>
-                <th>摘要 / 专家诊断</th>
-              </tr>
-            </thead>
-            <tbody>
-              {visibleRows.length === 0 ? (
-                <tr>
-                  <td colSpan={7} style={{ textAlign: 'center', padding: 28, color: 'var(--muted)' }}>
-                    {packets.length === 0
-                      ? '暂无抓包数据。请选择本机网卡、连接 SSH 远端 tcpdump 或导入 .pcap / .pcapng 文件开始分析。'
-                      : '当前显示过滤条件下无匹配数据包。'}
-                  </td>
-                </tr>
-              ) : (
-                visibleRows.map((p) => {
-                  const isSel = selectedNo === p.no;
-                  const exp = expertLabel(p.expert);
-                  const rowBg = isSel
-                    ? 'color-mix(in srgb, var(--accent) 18%, transparent)'
-                    : p.expert === 'rst' || p.expert === 'dns_error'
-                      ? 'color-mix(in srgb, var(--err) 9%, transparent)'
-                      : p.expert
-                        ? 'color-mix(in srgb, var(--warn) 10%, transparent)'
-                        : undefined;
-                  return (
-                    <tr
-                      key={p.no}
-                      onClick={() => void selectPacket(p.no)}
-                      style={{ cursor: 'pointer', background: rowBg }}
-                    >
-                      <td className="mono">{p.no}</td>
-                      <td className="mono" style={{ color: 'var(--muted)' }}>{p.relSec.toFixed(3)}</td>
-                      <td className="mono">
-                        {p.src}
-                        {p.srcPort !== null ? `:${p.srcPort}` : ''}
-                      </td>
-                      <td className="mono">
-                        {p.dst}
-                        {p.dstPort !== null ? `:${p.dstPort}` : ''}
-                      </td>
-                      <td>
-                        <Pill tone={protoTone(p.protocol, p.expert)} sq>
-                          {p.protocol}
-                        </Pill>
-                      </td>
-                      <td className="mono">{p.length}</td>
-                      <td className="mono" style={{ maxWidth: 480, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                        {exp && (
-                          <span
-                            style={{
-                              display: 'inline-block',
-                              marginRight: 6,
-                              padding: '1px 5px',
-                              borderRadius: 4,
-                              fontSize: 11,
-                              fontWeight: 700,
-                              background: p.expert === 'rst' ? 'var(--err)' : 'var(--warn)',
-                              color: '#fff',
-                            }}
-                          >
-                            {exp}
-                          </span>
-                        )}
-                        {p.info}
-                      </td>
-                    </tr>
-                  );
-                })
-              )}
-            </tbody>
-          </table>
-        </div>
-        {filteredPackets.length > MAX_RENDER_ROWS && (
-          <div style={{ padding: '6px 12px', fontSize: 11.5, color: 'var(--muted)', borderTop: '1px solid var(--border)' }}>
-            为保证界面流畅，列表仅渲染最新 {MAX_RENDER_ROWS} 条（共 {filteredPackets.length} 条匹配）；可使用显示过滤精准定位或导出全部 PCAPNG。
-          </div>
-        )}
-      </div>
+          emptyText={
+            packets.length === 0
+              ? '暂无抓包数据。请选择本机网卡、连接 SSH 远端 tcpdump，或直接将 .pcap / .pcapng 文件拖放到此处。'
+              : '当前显示过滤条件下无匹配数据包。'
+          }
+        />
+      </FileDropZone>
 
       {/* Pane 2 & Pane 3: Protocol Tree + Hex / ASCII Inspector */}
       <div className="grid-2" style={{ gap: 12, alignItems: 'start' }}>

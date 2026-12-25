@@ -1,9 +1,30 @@
 import React, { useState } from 'react';
-import { Play, Plus, RefreshCw, RotateCcw, Trash2 } from 'lucide-react';
+import {
+  DndContext,
+  DragOverlay,
+  KeyboardSensor,
+  PointerSensor,
+  closestCenter,
+  useSensor,
+  useSensors,
+  type DragEndEvent,
+  type DragStartEvent,
+} from '@dnd-kit/core';
+import {
+  SortableContext,
+  arrayMove,
+  rectSortingStrategy,
+  sortableKeyboardCoordinates,
+  useSortable,
+} from '@dnd-kit/sortable';
+import { CSS } from '@dnd-kit/utilities';
+import { GripVertical, Play, Plus, RefreshCw, RotateCcw, Trash2 } from 'lucide-react';
+import { toast as sonnerToast } from 'sonner';
 import { browserHttpPing } from '../../utils/network';
 import { formatMs, readStorage, writeStorage } from '../../utils/format';
 import { isTauriNative, nativeBridge } from '../../services/nativeBridge';
 import { Banner, PageHeader, Pill } from '../../components/ui';
+import { Tooltip } from '../../components/Tooltip';
 
 interface SiteItem {
   id: string;
@@ -36,6 +57,77 @@ interface SiteStatus {
   msg?: string;
 }
 
+const SortableSiteCard: React.FC<{
+  site: SiteItem;
+  status?: SiteStatus;
+  onTest: () => void;
+  onRemove: () => void;
+}> = ({ site: s, status: st, onTest, onRemove }) => {
+  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id: s.id });
+
+  return (
+    <div
+      ref={setNodeRef}
+      className={`card np-sortable-card${isDragging ? ' dragging' : ''}`}
+      style={{
+        padding: '13px 14px',
+        display: 'flex',
+        flexDirection: 'column',
+        gap: 8,
+        transform: CSS.Transform.toString(transform),
+        transition,
+      }}
+    >
+      <div className="row" style={{ justifyContent: 'space-between', gap: 6 }}>
+        <div className="row" style={{ minWidth: 0, gap: 4 }}>
+          <Tooltip content="按住拖拽排序">
+            <button
+              type="button"
+              className="np-drag-handle"
+              style={{ width: 20, height: 22, marginLeft: -4 }}
+              aria-label={`拖拽排序 ${s.name}`}
+              {...attributes}
+              {...listeners}
+            >
+              <GripVertical size={13} />
+            </button>
+          </Tooltip>
+          <strong style={{ fontSize: 13.5, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{s.name}</strong>
+          <Pill sq>{s.group}</Pill>
+        </div>
+        {st?.state === 'testing' ? (
+          <Pill tone="accent" sq><RefreshCw size={11} className="spin" /> 测速</Pill>
+        ) : st?.state === 'ok' ? (
+          <Pill tone={(st.rttMs ?? 0) > 600 ? 'warn' : 'ok'} sq mono>{formatMs(st.rttMs, 0)} ms</Pill>
+        ) : st?.state === 'fail' ? (
+          <Pill tone="err" sq>{st.msg}</Pill>
+        ) : (
+          <Pill sq>待测</Pill>
+        )}
+      </div>
+      <div className="mono" style={{ fontSize: 11, color: 'var(--muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+        {s.url}
+      </div>
+      <div className="row" style={{ justifyContent: 'space-between', marginTop: 2 }}>
+        <button type="button" className="btn btn-sm btn-sq" onClick={onTest}>
+          单测
+        </button>
+        <Tooltip content="移除站点">
+          <button
+            type="button"
+            className="icon-btn"
+            style={{ width: 28, height: 28 }}
+            onClick={onRemove}
+            aria-label={`移除 ${s.name}`}
+          >
+            <Trash2 size={13} />
+          </button>
+        </Tooltip>
+      </div>
+    </div>
+  );
+};
+
 export const SiteCheckPage: React.FC = () => {
   const native = isTauriNative();
   const [proxyMode, setProxyMode] = useState<'system' | 'direct'>('system');
@@ -44,10 +136,50 @@ export const SiteCheckPage: React.FC = () => {
   const [newName, setNewName] = useState('');
   const [newUrl, setNewUrl] = useState('');
   const [running, setRunning] = useState(false);
+  const [activeDragId, setActiveDragId] = useState<string | null>(null);
+
+  const sensors = useSensors(
+    useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
+    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
+  );
 
   const save = (next: SiteItem[]) => {
     setSites(next);
     writeStorage(STORAGE_KEY, next);
+  };
+
+  const removeSite = (site: SiteItem) => {
+    const idx = sites.findIndex((x) => x.id === site.id);
+    save(sites.filter((x) => x.id !== site.id));
+    sonnerToast(`已移除站点「${site.name}」`, {
+      duration: 5000,
+      action: {
+        label: '撤销',
+        onClick: () => {
+          setSites((prev) => {
+            if (prev.some((x) => x.id === site.id)) return prev;
+            const copy = [...prev];
+            copy.splice(Math.min(idx < 0 ? copy.length : idx, copy.length), 0, site);
+            writeStorage(STORAGE_KEY, copy);
+            return copy;
+          });
+        },
+      },
+    });
+  };
+
+  const handleDragStart = (ev: DragStartEvent) => {
+    setActiveDragId(String(ev.active.id));
+  };
+
+  const handleDragEnd = (ev: DragEndEvent) => {
+    const { active, over } = ev;
+    setActiveDragId(null);
+    if (!over || active.id === over.id) return;
+    const oldIndex = sites.findIndex((x) => x.id === String(active.id));
+    const newIndex = sites.findIndex((x) => x.id === String(over.id));
+    if (oldIndex < 0 || newIndex < 0) return;
+    save(arrayMove(sites, oldIndex, newIndex));
   };
 
   const testOne = async (site: SiteItem) => {
@@ -113,6 +245,7 @@ export const SiteCheckPage: React.FC = () => {
 
   const okCount = sites.filter((s) => statuses[s.id]?.state === 'ok').length;
   const doneCount = sites.filter((s) => statuses[s.id]?.state === 'ok' || statuses[s.id]?.state === 'fail').length;
+  const activeDragSite = activeDragId ? sites.find((x) => x.id === activeDragId) : null;
 
   return (
     <div className="stack">
@@ -120,8 +253,8 @@ export const SiteCheckPage: React.FC = () => {
         title="站点 / AI 连通性测试"
         subtitle={
           native
-            ? '并发探测常用站点与 AI 服务，默认自动走系统代理并读取真实 HTTP 状态码'
-            : '由访客浏览器直接并发探测常用站点与 AI 服务，支持自由增删自定义站点'
+            ? '并发探测常用站点与 AI 服务，默认自动走系统代理并读取真实 HTTP 状态码，支持拖拽调整卡片顺序'
+            : '由访客浏览器直接并发探测常用站点与 AI 服务，支持自由增删与拖拽排序'
         }
         back
         badge={<Pill tone="ok">{native ? '联网 · 真实状态码' : '访客本机网络'}</Pill>}
@@ -137,9 +270,11 @@ export const SiteCheckPage: React.FC = () => {
                 </button>
               </div>
             )}
-            <button type="button" className="btn btn-sm btn-sq" onClick={() => save(DEFAULT_SITES)} title="恢复默认预设">
-              <RotateCcw size={13} /> 重置
-            </button>
+            <Tooltip content="恢复默认预设列表">
+              <button type="button" className="btn btn-sm btn-sq" onClick={() => save(DEFAULT_SITES)}>
+                <RotateCcw size={13} /> 重置
+              </button>
+            </Tooltip>
             <button type="button" className="btn btn-cta btn-sm" onClick={() => void testAll()} disabled={running}>
               {running ? <RefreshCw size={13} className="spin" /> : <Play size={13} />}
               全部检测{doneCount > 0 ? ` (${okCount}/${doneCount})` : ''}
@@ -170,48 +305,36 @@ export const SiteCheckPage: React.FC = () => {
         </div>
       </div>
 
-      <div className="grid-3">
-        {sites.map((s) => {
-          const st = statuses[s.id];
-          return (
-            <div key={s.id} className="card" style={{ padding: '13px 14px', display: 'flex', flexDirection: 'column', gap: 8 }}>
-              <div className="row" style={{ justifyContent: 'space-between', gap: 6 }}>
-                <div className="row" style={{ minWidth: 0 }}>
-                  <strong style={{ fontSize: 13.5, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{s.name}</strong>
-                  <Pill sq>{s.group}</Pill>
-                </div>
-                {st?.state === 'testing' ? (
-                  <Pill tone="accent" sq><RefreshCw size={11} className="spin" /> 测速</Pill>
-                ) : st?.state === 'ok' ? (
-                  <Pill tone={(st.rttMs ?? 0) > 600 ? 'warn' : 'ok'} sq mono>{formatMs(st.rttMs, 0)} ms</Pill>
-                ) : st?.state === 'fail' ? (
-                  <Pill tone="err" sq>{st.msg}</Pill>
-                ) : (
-                  <Pill sq>待测</Pill>
-                )}
-              </div>
-              <div className="mono" style={{ fontSize: 11, color: 'var(--muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                {s.url}
-              </div>
-              <div className="row" style={{ justifyContent: 'space-between', marginTop: 2 }}>
-                <button type="button" className="btn btn-sm btn-sq" onClick={() => void testOne(s)}>
-                  单测
-                </button>
-                <button
-                  type="button"
-                  className="icon-btn"
-                  style={{ width: 28, height: 28 }}
-                  onClick={() => save(sites.filter((x) => x.id !== s.id))}
-                  title="移除"
-                  aria-label={`移除 ${s.name}`}
-                >
-                  <Trash2 size={13} />
-                </button>
-              </div>
+      <DndContext
+        sensors={sensors}
+        collisionDetection={closestCenter}
+        onDragStart={handleDragStart}
+        onDragEnd={handleDragEnd}
+        onDragCancel={() => setActiveDragId(null)}
+      >
+        <SortableContext items={sites.map((s) => s.id)} strategy={rectSortingStrategy}>
+          <div className="grid-3">
+            {sites.map((s) => (
+              <SortableSiteCard
+                key={s.id}
+                site={s}
+                status={statuses[s.id]}
+                onTest={() => void testOne(s)}
+                onRemove={() => removeSite(s)}
+              />
+            ))}
+          </div>
+        </SortableContext>
+        <DragOverlay>
+          {activeDragSite ? (
+            <div className="np-sortable-overlay row" style={{ gap: 8 }}>
+              <GripVertical size={13} style={{ color: 'var(--accent)' }} />
+              <strong style={{ fontSize: 13.5 }}>{activeDragSite.name}</strong>
+              <Pill sq>{activeDragSite.group}</Pill>
             </div>
-          );
-        })}
-      </div>
+          ) : null}
+        </DragOverlay>
+      </DndContext>
     </div>
   );
 };

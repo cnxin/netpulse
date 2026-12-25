@@ -9,6 +9,7 @@ import {
 } from '../../utils/configDiff';
 import { consumeDiffHandoff } from '../../utils/terminalHelpers';
 import { CopyButton, PageHeader, Pill, Banner } from '../../components/ui';
+import { FileDropZone } from '../../components/FileDropZone';
 import { useApp } from '../../context/AppContext';
 import { readFileTextSmart } from '../../utils/textEncoding';
 
@@ -201,7 +202,12 @@ export const ConfigDiffPage: React.FC = () => {
 
       {showInputs && (
         <div className="grid-2">
-          <div className="card">
+          <FileDropZone
+            className="card"
+            maxSize={10 * 1024 * 1024}
+            onFiles={(files) => { if (files[0]) void loadFile(files[0], true); }}
+            hint="松手载入到变更前 A（自动识别 UTF-8 / GBK 编码）"
+          >
             <div className="row" style={{ justifyContent: 'space-between', marginBottom: 6 }}>
               <label className="label" style={{ margin: 0 }}>变更前 A · <span className="mono" style={{ color: 'var(--muted)' }}>{beforeName}</span></label>
               <div className="row" style={{ gap: 6 }}>
@@ -209,9 +215,14 @@ export const ConfigDiffPage: React.FC = () => {
                 <button type="button" className="btn btn-sm btn-sq" onClick={() => { setBefore(''); setBeforeName('before.cfg'); }}>清空</button>
               </div>
             </div>
-            <textarea className="textarea mono" rows={9} value={before} onChange={(e) => { setBefore(e.target.value); setExpandedFolds(new Set()); }} placeholder="粘贴或打开变更前配置..." />
-          </div>
-          <div className="card">
+            <textarea className="textarea mono" rows={9} value={before} onChange={(e) => { setBefore(e.target.value); setExpandedFolds(new Set()); }} placeholder="粘贴、打开或拖拽变更前配置文件到此..." />
+          </FileDropZone>
+          <FileDropZone
+            className="card"
+            maxSize={10 * 1024 * 1024}
+            onFiles={(files) => { if (files[0]) void loadFile(files[0], false); }}
+            hint="松手载入到变更后 B（自动识别 UTF-8 / GBK 编码）"
+          >
             <div className="row" style={{ justifyContent: 'space-between', marginBottom: 6 }}>
               <label className="label" style={{ margin: 0 }}>变更后 B · <span className="mono" style={{ color: 'var(--muted)' }}>{afterName}</span></label>
               <div className="row" style={{ gap: 6 }}>
@@ -220,8 +231,8 @@ export const ConfigDiffPage: React.FC = () => {
                 <button type="button" className="btn btn-sm btn-sq" onClick={() => { setAfter(''); setAfterName('after.cfg'); }}>清空</button>
               </div>
             </div>
-            <textarea className="textarea mono" rows={9} value={after} onChange={(e) => { setAfter(e.target.value); setExpandedFolds(new Set()); }} placeholder="粘贴或打开变更后配置..." />
-          </div>
+            <textarea className="textarea mono" rows={9} value={after} onChange={(e) => { setAfter(e.target.value); setExpandedFolds(new Set()); }} placeholder="粘贴、打开或拖拽变更后配置文件到此..." />
+          </FileDropZone>
         </div>
       )}
 

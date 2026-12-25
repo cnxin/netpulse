@@ -1,6 +1,8 @@
 import React, { useMemo, useState } from 'react';
+import { NumberFlowGroup } from '@number-flow/react';
 import { calcOpticalBudget, dbmToMw, mwToDbm, OPTICAL_MODULES } from '../../utils/neteng';
 import { Banner, PageHeader, Pill, StatBox } from '../../components/ui';
+import { AnimatedNumber } from '../../components/AnimatedNumber';
 
 export const OpticalPage: React.FC = () => {
   const [dbm, setDbm] = useState('-3.0');
@@ -110,12 +112,52 @@ export const OpticalPage: React.FC = () => {
           </select>
         </div>
 
-        <div className="stat-grid" style={{ marginTop: 12 }}>
-          <StatBox label="预计收光" value={`${budget.expectedRxDbm.toFixed(2)} dBm`} tone={bannerTone} />
-          <StatBox label="总衰耗" value={`${budget.totalLossDb.toFixed(2)} dB`} />
-          <StatBox label="光纤衰耗" value={`${budget.fiberLossDb.toFixed(2)} dB`} />
-          <StatBox label="富余量 (扣 3 dB)" value={`${budget.marginDb >= 0 ? '+' : ''}${budget.marginDb.toFixed(2)} dB`} tone={bannerTone} />
-        </div>
+        <NumberFlowGroup>
+          <div className="stat-grid" style={{ marginTop: 12 }}>
+            <StatBox
+              label="预计收光"
+              value={
+                <AnimatedNumber
+                  value={budget.expectedRxDbm}
+                  suffix=" dBm"
+                  format={{ minimumFractionDigits: 2, maximumFractionDigits: 2 }}
+                />
+              }
+              tone={bannerTone}
+            />
+            <StatBox
+              label="总衰耗"
+              value={
+                <AnimatedNumber
+                  value={budget.totalLossDb}
+                  suffix=" dB"
+                  format={{ minimumFractionDigits: 2, maximumFractionDigits: 2 }}
+                />
+              }
+            />
+            <StatBox
+              label="光纤衰耗"
+              value={
+                <AnimatedNumber
+                  value={budget.fiberLossDb}
+                  suffix=" dB"
+                  format={{ minimumFractionDigits: 2, maximumFractionDigits: 2 }}
+                />
+              }
+            />
+            <StatBox
+              label="富余量 (扣 3 dB)"
+              value={
+                <AnimatedNumber
+                  value={budget.marginDb}
+                  suffix=" dB"
+                  format={{ minimumFractionDigits: 2, maximumFractionDigits: 2, signDisplay: 'exceptZero' }}
+                />
+              }
+              tone={bannerTone}
+            />
+          </div>
+        </NumberFlowGroup>
 
         <div style={{ marginTop: 10 }}>
           <Banner tone={bannerTone}>

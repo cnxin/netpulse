@@ -29,6 +29,9 @@ import {
 } from '../../context/ClockContext';
 import { useApp } from '../../context/AppContext';
 import { PageHeader, Pill } from '../../components/ui';
+import { DateTimePickerButton } from '../../components/DateTimePicker';
+import { AnimatedNumber } from '../../components/AnimatedNumber';
+import { Tooltip } from '../../components/Tooltip';
 import { copyText } from '../../utils/format';
 
 const DURATION_PRESETS = [
@@ -273,26 +276,28 @@ export const CutoverClockPage: React.FC = () => {
                 毫秒
               </button>
             </div>
-            <button
-              type="button"
-              className={`btn btn-sm btn-sq${clock.soundEnabled ? '' : ' btn-ghost'}`}
-              onClick={() => clock.setSoundEnabled(!clock.soundEnabled)}
-              title={clock.soundEnabled ? '点击静音（T-10s 与准点响铃已开启）' : '点击开启准点提示音'}
-            >
-              {clock.soundEnabled ? <Volume2 size={14} /> : <VolumeX size={14} />}
-              {clock.soundEnabled ? '提示音' : '静音'}
-            </button>
-            {clock.soundEnabled && (
+            <Tooltip content={clock.soundEnabled ? '点击静音（T-10s 与准点响铃已开启）' : '点击开启准点提示音'}>
               <button
                 type="button"
-                className="icon-btn"
-                style={{ width: 32, height: 32 }}
-                onClick={clock.testChime}
-                title="试听割接准点提示音"
-                aria-label="试听提示音"
+                className={`btn btn-sm btn-sq${clock.soundEnabled ? '' : ' btn-ghost'}`}
+                onClick={() => clock.setSoundEnabled(!clock.soundEnabled)}
               >
-                <Bell size={15} />
+                {clock.soundEnabled ? <Volume2 size={14} /> : <VolumeX size={14} />}
+                {clock.soundEnabled ? '提示音' : '静音'}
               </button>
+            </Tooltip>
+            {clock.soundEnabled && (
+              <Tooltip content="试听割接准点提示音">
+                <button
+                  type="button"
+                  className="icon-btn"
+                  style={{ width: 32, height: 32 }}
+                  onClick={clock.testChime}
+                  aria-label="试听提示音"
+                >
+                  <Bell size={15} />
+                </button>
+              </Tooltip>
             )}
           </div>
         }
@@ -661,7 +666,9 @@ export const CutoverClockPage: React.FC = () => {
                   )}
                 </div>
                 <div className="mono" style={{ display: 'flex', justifyContent: 'space-between', fontSize: 11, color: 'var(--muted)', marginTop: 4 }}>
-                  <span>窗口 {windowProgress.pct.toFixed(0)}%</span>
+                  <span>
+                    窗口 <AnimatedNumber value={windowProgress.pct} suffix="%" format={{ maximumFractionDigits: 0 }} />
+                  </span>
                   {clock.countdown.rollbackUtcMs && (
                     <span>回退线 {formatClockInZone(clock.countdown.rollbackUtcMs, clock.countdown.targetTz).time}</span>
                   )}
@@ -712,33 +719,54 @@ export const CutoverClockPage: React.FC = () => {
               <div className="grid-3" style={{ gap: 8 }}>
                 <div>
                   <label className="label">开始时刻</label>
-                  <input
-                    className="input input-sm mono"
-                    style={{ width: '100%' }}
-                    value={cdTargetTime}
-                    onChange={(e) => setCdTargetTime(e.target.value)}
-                    placeholder="00:00:00"
-                  />
+                  <div className="row" style={{ gap: 6 }}>
+                    <input
+                      className="input input-sm mono"
+                      style={{ flex: 1, minWidth: 0 }}
+                      value={cdTargetTime}
+                      onChange={(e) => setCdTargetTime(e.target.value)}
+                      placeholder="00:00:00"
+                    />
+                    <DateTimePickerButton
+                      value={cdTargetTime}
+                      onChange={setCdTargetTime}
+                      ariaLabel="选择割接开始日期与时刻"
+                    />
+                  </div>
                 </div>
                 <div>
                   <label className="label">回退红线（可选）</label>
-                  <input
-                    className="input input-sm mono"
-                    style={{ width: '100%' }}
-                    value={cdRollbackTime}
-                    onChange={(e) => setCdRollbackTime(e.target.value)}
-                    placeholder="03:00:00"
-                  />
+                  <div className="row" style={{ gap: 6 }}>
+                    <input
+                      className="input input-sm mono"
+                      style={{ flex: 1, minWidth: 0 }}
+                      value={cdRollbackTime}
+                      onChange={(e) => setCdRollbackTime(e.target.value)}
+                      placeholder="03:00:00"
+                    />
+                    <DateTimePickerButton
+                      value={cdRollbackTime}
+                      onChange={setCdRollbackTime}
+                      ariaLabel="选择回退红线日期与时刻"
+                    />
+                  </div>
                 </div>
                 <div>
                   <label className="label">窗口结束（可选）</label>
-                  <input
-                    className="input input-sm mono"
-                    style={{ width: '100%' }}
-                    value={cdWindowEndTime}
-                    onChange={(e) => setCdWindowEndTime(e.target.value)}
-                    placeholder="04:00:00"
-                  />
+                  <div className="row" style={{ gap: 6 }}>
+                    <input
+                      className="input input-sm mono"
+                      style={{ flex: 1, minWidth: 0 }}
+                      value={cdWindowEndTime}
+                      onChange={(e) => setCdWindowEndTime(e.target.value)}
+                      placeholder="04:00:00"
+                    />
+                    <DateTimePickerButton
+                      value={cdWindowEndTime}
+                      onChange={setCdWindowEndTime}
+                      ariaLabel="选择窗口结束日期与时刻"
+                    />
+                  </div>
                 </div>
               </div>
               {cdErr && <div style={{ fontSize: 12, color: 'var(--err)' }}>{cdErr}</div>}

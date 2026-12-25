@@ -27,6 +27,7 @@ import {
 } from '../services/nativeBridge';
 import { readStorage, writeStorage } from '../utils/format';
 import { Banner, PageHeader, Pill } from '../components/ui';
+import { FileDropZone } from '../components/FileDropZone';
 
 type UpdateChannel = 'auto' | 'prerelease' | 'stable';
 
@@ -504,7 +505,15 @@ export const SettingsPage: React.FC = () => {
       </div>
 
       {/* Workspace Config Backup & Restore (Strictly Credential-Free) */}
-      <div className="card">
+      <FileDropZone
+        className="card"
+        accept={{ 'application/json': ['.json'] }}
+        maxSize={5 * 1024 * 1024}
+        onFiles={(files) => {
+          if (files[0]) handleImportWorkspace(files[0]);
+        }}
+        hint="松手导入 NetPulse 工作台配置备份 (.json)"
+      >
         <div className="row-wrap" style={{ justifyContent: 'space-between', alignItems: 'center', gap: 10, marginBottom: 10 }}>
           <div>
             <div className="row" style={{ gap: 8 }}>
@@ -512,7 +521,7 @@ export const SettingsPage: React.FC = () => {
               <Pill tone="ok">零凭证脱敏</Pill>
             </div>
             <div style={{ fontSize: 12, color: 'var(--muted)', marginTop: 3 }}>
-              跨设备换机一键迁移首页固定工具、设备台账、终端无密码档案/快捷按钮/高亮规则与监控目标；严格递归过滤任何密码、私钥、口令与 Webhook 密钥。
+              跨设备换机一键迁移首页固定工具、设备台账、终端无密码档案/快捷按钮/高亮规则与监控目标；支持直接拖入备份 JSON，严格递归过滤任何密码、私钥、口令与 Webhook 密钥。
             </div>
           </div>
           <div className="row-wrap" style={{ gap: 6 }}>
@@ -571,7 +580,7 @@ export const SettingsPage: React.FC = () => {
             );
           })}
         </div>
-      </div>
+      </FileDropZone>
 
       <div className="card">
         <div className="row-wrap" style={{ justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>

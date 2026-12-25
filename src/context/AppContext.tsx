@@ -1,4 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { arrayMove } from '@dnd-kit/sortable';
+import { toast as sonnerToast } from 'sonner';
 import { WEB_TOOLS, findModule, findTool, type ModuleId, type WebToolMeta } from '../data/tools';
 import { readStorage, writeStorage } from '../utils/format';
 import { detectPublicIp, lookupIpGeo, type PublicIpInfo } from '../utils/network';
@@ -111,11 +113,12 @@ function describeRouteTab(path: string, moduleFilter?: string): { title: string;
 }
 
 function createWorkspaceTab(id: string, path: string, query = '', moduleFilter?: string): WorkbenchTab {
-  const meta = describeRouteTab(path, moduleFilter);
+  const norm = path && path.startsWith('/') ? path : `/${path || ''}`;
+  const meta = describeRouteTab(norm, moduleFilter);
   return {
     id,
     key: meta.key,
-    path: meta.key,
+    path: norm,
     query,
     moduleFilter,
     title: meta.title,
@@ -224,6 +227,7 @@ interface AppContextValue {
   activateTab: (tabId: string) => void;
   closeTab: (tabId: string) => void;
   closeOtherTabs: (keepTabId: string) => void;
+  reorderTabs: (fromId: string, toId: string) => void;
   // Home Overview custom pinned tools
   pinnedToolIds: string[];
   isToolPinned: (id: string) => boolean;
@@ -392,12 +396,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   // Keep active tab's displayed route in sync when route state changes via popstate/goBack
   const syncActiveTabRoute = useCallback((nextPath: string, nextQuery: string, nextMod?: string) => {
+    const norm = nextPath && nextPath.startsWith('/') ? nextPath : `/${nextPath || ''}`;
     const curId = activeTabIdRef.current;
-    const meta = describeRouteTab(nextPath, nextMod);
+    const meta = describeRouteTab(norm, nextMod);
     setOpenTabs((prev) =>
       prev.map((t) =>
         t.id === curId
-          ? { ...t, key: meta.key, path: meta.key, query: nextQuery, moduleFilter: nextMod, title: meta.title, iconId: meta.iconId }
+          ? { ...t, key: meta.key, path: norm, query: nextQuery, moduleFilter: nextMod, title: meta.title, iconId: meta.iconId }
           : t,
       ),
     );
@@ -528,6 +533,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setMonitorStates(nextMap);
       if (newLogs.length > 0) {
         setMonitorAlerts((prev) => [...newLogs, ...prev].slice(0, 100));
+        for (const item of newLogs) {
+          if (item.level === 'down') {
+            sonnerToast.error(`掉线告警：${item.targetName}`, { description: item.message, duration: 6000 });
+          } else {
+            sonnerToast.success(`恢复在线：${item.targetName}`, { description: item.message });
+          }
+        }
       }
     } catch {
       // keep loop alive on transient errors
@@ -678,11 +690,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return () => window.removeEventListener('keydown', onKey);
   }, []);
 
-  const toastTimerRef = React.useRef<number | null>(null);
   const toast = useCallback((msg: string) => {
-    setToastMsg(msg);
-    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
-    toastTimerRef.current = window.setTimeout(() => setToastMsg(null), 2000);
+    setToastMsg(null);
+    if (/(失败|超限|超过|错误|无效|异常|禁止|未找到)/.test(msg)) {
+      sonnerToast.error(msg);
+    } else if (/(警告|告警|请先|请输入|请填写|无法|再按一次)/.test(msg)) {
+      sonnerToast.warning(msg);
+    } else if (/(已复制|已保存|已导出|已恢复|已连接|已完成|已更新|已添加|已新增|已载入|已清空|已切换|已应用)/.test(msg)) {
+      sonnerToast.success(msg);
+    } else {
+      sonnerToast(msg);
+    }
   }, []);
 
   const setViewMode = useCallback((m: ViewMode) => {
@@ -761,7 +779,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const normBase = tabKeyForPath(norm);
     if (curAct?.active && tabKeyForPath(cur.path) !== normBase) {
       const existing = openTabsRef.current.find(
-        (t) => t.id !== curTabId && t.path === normBase && t.moduleFilter === opts?.moduleFilter,
+        (t) => t.id !== curTabId && t.key === normBase && t.moduleFilter === opts?.moduleFilter,
       );
       if (existing) {
         activateTab(existing.id);
@@ -787,7 +805,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     // switch straight back to that live tab instead of opening a blank duplicate!
     if (normBase === '/tools/terminal') {
       const liveTermTab = openTabsRef.current.find(
-        (t) => t.path === '/tools/terminal' && tabActivitiesRef.current[t.id]?.active,
+        (t) => t.key === '/tools/terminal' && tabActivitiesRef.current[t.id]?.active,
       );
       if (liveTermTab && liveTermTab.id !== curTabId) {
         activateTab(liveTermTab.id);
@@ -910,6 +928,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       window.history.replaceState({ npRoot: true, path: '/' }, '', '#/');
       return;
     }
+    const closedTab = prev[idx];
     const nextTabs = prev.filter((t) => t.id !== tabId);
     openTabsRef.current = nextTabs;
     setOpenTabs(nextTabs);
@@ -923,7 +942,40 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const fallback = nextTabs[Math.max(0, idx - 1)] || nextTabs[0];
       activateTab(fallback.id);
     }
+    if (closedTab && closedTab.path !== '/new-tab') {
+      sonnerToast(`已关闭标签「${closedTab.title}」`, {
+        duration: 5000,
+        action: {
+          label: '恢复标签',
+          onClick: () => {
+            const cur = openTabsRef.current;
+            if (cur.some((t) => t.id === closedTab.id)) {
+              activateTab(closedTab.id);
+              return;
+            }
+            const restored: WorkbenchTab = { ...closedTab, id: `tab-${tabSeqRef.current++}` };
+            const copy = [...cur];
+            copy.splice(Math.min(idx, copy.length), 0, restored);
+            openTabsRef.current = copy;
+            setOpenTabs(copy);
+            activateTab(restored.id);
+          },
+        },
+      });
+    }
   }, [activateTab]);
+
+  const reorderTabs = useCallback((fromId: string, toId: string) => {
+    if (fromId === toId) return;
+    setOpenTabs((prev) => {
+      const oldIdx = prev.findIndex((t) => t.id === fromId);
+      const newIdx = prev.findIndex((t) => t.id === toId);
+      if (oldIdx < 0 || newIdx < 0) return prev;
+      const moved = arrayMove(prev, oldIdx, newIdx);
+      openTabsRef.current = moved;
+      return moved;
+    });
+  }, []);
 
   const closeOtherTabs = useCallback((keepTabId: string) => {
     const prev = openTabsRef.current;
@@ -1025,6 +1077,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         activateTab,
         closeTab,
         closeOtherTabs,
+        reorderTabs,
         pinnedToolIds,
         isToolPinned,
         togglePinTool,

@@ -1,4 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import type { ColumnDef, VisibilityState } from '@tanstack/react-table';
+import { toast as sonnerToast } from 'sonner';
 import {
   applyCliPlaceholders,
   CLI_CATEGORIES,
@@ -10,6 +12,7 @@ import {
   type VendorId,
 } from '../../data/vendorCli';
 import { Copyable, PageHeader, Pill } from '../../components/ui';
+import { NpDataTable } from '../../components/NpDataTable';
 import { useApp } from '../../context/AppContext';
 
 const K_VENDORS = 'np_web_cli_vendors_v2';
@@ -85,6 +88,20 @@ export const VendorCliPage: React.FC = () => {
     setFavs((prev) => (prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key]));
   };
 
+  const deleteCustomEntry = (entry: CliEntry) => {
+    const key = entryKey(entry);
+    setCustoms((prev) => prev.filter((c) => entryKey(c) !== key));
+    sonnerToast(`已删除自定义命令「${entry.task}」`, {
+      duration: 5000,
+      action: {
+        label: '撤销',
+        onClick: () => {
+          setCustoms((prev) => (prev.some((c) => entryKey(c) === key) ? prev : [entry, ...prev]));
+        },
+      },
+    });
+  };
+
   const allEntries = useMemo(() => [...customs, ...VENDOR_CLI_ENTRIES], [customs]);
   const favSet = useMemo(() => new Set(favs), [favs]);
   const filledSlotCount = useMemo(() => Object.values(slots).filter((v) => v.trim()).length, [slots]);
@@ -103,7 +120,87 @@ export const VendorCliPage: React.FC = () => {
     return [...list].sort((a, b) => (favSet.has(entryKey(a)) ? 0 : 1) - (favSet.has(entryKey(b)) ? 0 : 1));
   }, [allEntries, query, category, riskFilter, onlyFavs, favSet]);
 
-  const activeVendors = CLI_VENDORS.filter((v) => vendors.includes(v.id));
+  const activeVendors = useMemo(() => CLI_VENDORS.filter((v) => vendors.includes(v.id)), [vendors]);
+  const columnVisibility = useMemo<VisibilityState>(() => {
+    const vis: VisibilityState = {};
+    for (const v of CLI_VENDORS) vis[v.id] = vendors.includes(v.id);
+    return vis;
+  }, [vendors]);
+
+  const columns = useMemo<ColumnDef<CliEntry>[]>(
+    () => [
+      {
+        id: 'task',
+        accessorKey: 'task',
+        header: () => <div style={{ minWidth: 210 }}>场景 / 任务</div>,
+        cell: ({ row }) => {
+          const entry = row.original;
+          const key = entryKey(entry);
+          const isFav = favSet.has(key);
+          const riskTone = entry.risk === 'danger' ? 'err' : entry.risk === 'config' ? 'warn' : 'ok';
+          const riskText = entry.risk === 'danger' ? '高危' : entry.risk === 'config' ? '变更' : '只读';
+          return (
+            <div style={{ minWidth: 210 }}>
+              <div className="row" style={{ gap: 6, alignItems: 'flex-start' }}>
+                <button
+                  type="button"
+                  onClick={() => toggleFav(key)}
+                  title={isFav ? '取消收藏' : '收藏置顶'}
+                  style={{
+                    background: 'none',
+                    border: 'none',
+                    cursor: 'pointer',
+                    padding: 0,
+                    color: isFav ? 'var(--warn)' : 'var(--muted)',
+                    fontSize: 15,
+                    lineHeight: 1.2,
+                  }}
+                >
+                  {isFav ? '★' : '☆'}
+                </button>
+                <div style={{ fontWeight: 600, fontSize: 13 }}>{entry.task}</div>
+              </div>
+              <div className="row-wrap" style={{ gap: 4, marginTop: 4 }}>
+                <Pill tone={riskTone} sq>{riskText}</Pill>
+                <Pill sq>{entry.category}</Pill>
+                {entry.isCustom && (
+                  <button
+                    type="button"
+                    className="btn btn-sm btn-sq"
+                    style={{ padding: '0 6px', fontSize: 11 }}
+                    onClick={() => deleteCustomEntry(entry)}
+                  >
+                    删除
+                  </button>
+                )}
+              </div>
+              {entry.note && (
+                <div style={{ fontSize: 11.5, color: entry.risk === 'danger' ? 'var(--err)' : 'var(--muted)', marginTop: 4 }}>
+                  {entry.note}
+                </div>
+              )}
+            </div>
+          );
+        },
+      },
+      ...CLI_VENDORS.map<ColumnDef<CliEntry>>((v) => ({
+        id: v.id,
+        header: () => <div style={{ minWidth: 195 }}>{v.label}</div>,
+        enableSorting: false,
+        cell: ({ row }) => {
+          const raw = row.original.commands[v.id] ?? '—';
+          const cmd = applyCliPlaceholders(raw, slots);
+          return (
+            <div style={{ minWidth: 195 }}>
+              <Copyable value={cmd} />
+            </div>
+          );
+        },
+      })),
+    ],
+    [favSet, slots],
+  );
+
   const visibleSlots = showAllSlots ? CLI_PLACEHOLDERS : CLI_PLACEHOLDERS.slice(0, 7);
 
   const saveCustomEntry = () => {
@@ -140,7 +237,7 @@ export const VendorCliPage: React.FC = () => {
     <div className="stack">
       <PageHeader
         title="多厂商 CLI 速查"
-        subtitle={`${CLI_VENDORS.length} 大厂商（含华为 USG / 华三 SecPath / 山石 / 深信服）高频命令对照，支持实时参数填槽、分级筛选与收藏`}
+        subtitle={`${CLI_VENDORS.length} 大厂商（含华为 USG / 华三 SecPath / 山石 / 深信服）高频命令对照，支持冻结首列横向比对、实时参数填槽与收藏`}
         back
         badge={<Pill tone="ok">纯离线 · {VENDOR_CLI_ENTRIES.length} 条</Pill>}
         actions={
@@ -273,77 +370,17 @@ export const VendorCliPage: React.FC = () => {
 
       <div className="card card-tight">
         <div style={{ padding: '10px 14px', fontSize: 12.5, color: 'var(--muted)', borderBottom: '1px solid var(--border)' }}>
-          共匹配 <strong className="mono" style={{ color: 'var(--ink)' }}>{filtered.length}</strong> / {allEntries.length} 条命令（显示 {activeVendors.length} 家厂商）
+          共匹配 <strong className="mono" style={{ color: 'var(--ink)' }}>{filtered.length}</strong> / {allEntries.length} 条命令（显示 {activeVendors.length} 家厂商 · 首列已冻结便于横向对照）
         </div>
-        {filtered.length === 0 ? (
-          <div className="empty-state">没有匹配的命令条目，请尝试更换关键词或分类。</div>
-        ) : (
-          <div className="table-wrap">
-            <table className="np-table">
-              <thead>
-                <tr>
-                  <th style={{ minWidth: 210 }}>场景 / 任务</th>
-                  {activeVendors.map((v) => (
-                    <th key={v.id} style={{ minWidth: 195 }}>{v.label}</th>
-                  ))}
-                </tr>
-              </thead>
-              <tbody>
-                {filtered.map((entry) => {
-                  const key = entryKey(entry);
-                  const isFav = favSet.has(key);
-                  const riskTone = entry.risk === 'danger' ? 'err' : entry.risk === 'config' ? 'warn' : 'ok';
-                  const riskText = entry.risk === 'danger' ? '高危' : entry.risk === 'config' ? '变更' : '只读';
-                  return (
-                    <tr key={key}>
-                      <td>
-                        <div className="row" style={{ gap: 6, alignItems: 'flex-start' }}>
-                          <button
-                            type="button"
-                            onClick={() => toggleFav(key)}
-                            title={isFav ? '取消收藏' : '收藏置顶'}
-                            style={{ background: 'none', border: 'none', cursor: 'pointer', padding: 0, color: isFav ? 'var(--warn)' : 'var(--muted)', fontSize: 15, lineHeight: 1.2 }}
-                          >
-                            {isFav ? '★' : '☆'}
-                          </button>
-                          <div style={{ fontWeight: 600, fontSize: 13 }}>{entry.task}</div>
-                        </div>
-                        <div className="row-wrap" style={{ gap: 4, marginTop: 4 }}>
-                          <Pill tone={riskTone} sq>{riskText}</Pill>
-                          <Pill sq>{entry.category}</Pill>
-                          {entry.isCustom && (
-                            <button
-                              type="button"
-                              className="btn btn-sm btn-sq"
-                              style={{ padding: '0 6px', fontSize: 11 }}
-                              onClick={() => setCustoms((prev) => prev.filter((c) => entryKey(c) !== key))}
-                            >
-                              删除
-                            </button>
-                          )}
-                        </div>
-                        {entry.note && (
-                          <div style={{ fontSize: 11.5, color: entry.risk === 'danger' ? 'var(--err)' : 'var(--muted)', marginTop: 4 }}>
-                            {entry.note}
-                          </div>
-                        )}
-                      </td>
-                      {activeVendors.map((v) => {
-                        const raw = entry.commands[v.id] ?? '—';
-                        const cmd = applyCliPlaceholders(raw, slots);
-                        return (
-                          <td key={v.id} style={{ verticalAlign: 'top' }}>
-                            <Copyable value={cmd} />
-                          </td>
-                        );
-                      })}
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        )}
+        <NpDataTable
+          data={filtered}
+          columns={columns}
+          columnVisibility={columnVisibility}
+          stickyFirstCol
+          pageSize={25}
+          pageSizeOptions={[15, 25, 50, 100]}
+          emptyText="没有匹配的命令条目，请尝试更换关键词或分类。"
+        />
       </div>
     </div>
   );

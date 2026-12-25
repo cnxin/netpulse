@@ -1,10 +1,17 @@
 import React, { useMemo, useState } from 'react';
+import type { ColumnDef } from '@tanstack/react-table';
 import { Upload } from 'lucide-react';
 import { formatBytes } from '../../utils/format';
 import { readFileTextSmart } from '../../utils/textEncoding';
 import { Banner, PageHeader, Pill, StatBox } from '../../components/ui';
+import { FileDropZone } from '../../components/FileDropZone';
+import { NpDataTable } from '../../components/NpDataTable';
+import { Tooltip } from '../../components/Tooltip';
+import { AnimatedNumber } from '../../components/AnimatedNumber';
+import { useApp } from '../../context/AppContext';
 
 interface HarEntry {
+  index: number;
   method: string;
   url: string;
   host: string;
@@ -13,6 +20,8 @@ interface HarEntry {
   time: number;
   mime: string;
 }
+
+type StatusGroup = 'all' | '2xx' | '3xx' | '4xx' | '5xx' | 'err';
 
 const SAMPLE_HAR = JSON.stringify({
   log: {
@@ -29,18 +38,19 @@ const SAMPLE_HAR = JSON.stringify({
 });
 
 export const HarPage: React.FC = () => {
+  const { toast } = useApp();
   const [entries, setEntries] = useState<HarEntry[]>([]);
   const [filter, setFilter] = useState('');
-  const [sortBy, setSortBy] = useState<'order' | 'time' | 'size'>('order');
+  const [statusGroup, setStatusGroup] = useState<StatusGroup>('all');
   const [error, setError] = useState<string | null>(null);
 
-  const parseHar = (text: string) => {
+  const parseHar = (text: string, sourceName?: string) => {
     setError(null);
     try {
       const json = JSON.parse(text) as { log?: { entries?: Array<Record<string, unknown>> } };
       const raw = json?.log?.entries;
       if (!Array.isArray(raw)) throw new Error('未找到 log.entries 字段，请确认是有效的 HAR 文件');
-      const list: HarEntry[] = raw.map((e) => {
+      const list: HarEntry[] = raw.map((e, idx) => {
         const req = (e.request ?? {}) as Record<string, unknown>;
         const res = (e.response ?? {}) as Record<string, unknown>;
         const content = (res.content ?? {}) as Record<string, unknown>;
@@ -49,6 +59,7 @@ export const HarPage: React.FC = () => {
         try { host = new URL(url).hostname; } catch { /* ignore */ }
         const size = Math.max(0, Number(res._transferSize ?? res.bodySize ?? content.size ?? 0) || 0);
         return {
+          index: idx + 1,
           method: String(req.method ?? 'GET'),
           url,
           host,
@@ -59,6 +70,7 @@ export const HarPage: React.FC = () => {
         };
       });
       setEntries(list);
+      if (sourceName) toast(`已解析 ${sourceName}（共 ${list.length} 条请求）`);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'HAR 解析失败');
     }
@@ -68,7 +80,7 @@ export const HarPage: React.FC = () => {
     if (!file) return;
     try {
       const decoded = await readFileTextSmart(file);
-      parseHar(decoded.text);
+      parseHar(decoded.text, file.name);
     } catch {
       setError('读取 HAR 文件失败');
     }
@@ -93,39 +105,117 @@ export const HarPage: React.FC = () => {
 
   const visible = useMemo(() => {
     const low = filter.trim().toLowerCase();
-    const list = low
-      ? entries.filter((e) => e.url.toLowerCase().includes(low) || String(e.status).includes(low) || e.method.toLowerCase().includes(low))
-      : entries;
-    if (sortBy === 'time') return [...list].sort((a, b) => b.time - a.time);
-    if (sortBy === 'size') return [...list].sort((a, b) => b.size - a.size);
-    return list;
-  }, [entries, filter, sortBy]);
+    return entries.filter((e) => {
+      if (statusGroup === '2xx' && !(e.status >= 200 && e.status < 300)) return false;
+      if (statusGroup === '3xx' && !(e.status >= 300 && e.status < 400)) return false;
+      if (statusGroup === '4xx' && !(e.status >= 400 && e.status < 500)) return false;
+      if (statusGroup === '5xx' && !(e.status >= 500)) return false;
+      if (statusGroup === 'err' && !(e.status >= 400 || e.status === 0)) return false;
+      if (!low) return true;
+      return (
+        e.url.toLowerCase().includes(low) ||
+        String(e.status).includes(low) ||
+        e.method.toLowerCase().includes(low) ||
+        e.mime.toLowerCase().includes(low)
+      );
+    });
+  }, [entries, filter, statusGroup]);
+
+  const columns = useMemo<ColumnDef<HarEntry>[]>(
+    () => [
+      {
+        accessorKey: 'index',
+        header: '#',
+        cell: ({ getValue }) => <span className="mono" style={{ color: 'var(--muted)' }}>{getValue<number>()}</span>,
+      },
+      {
+        accessorKey: 'method',
+        header: '方法',
+        cell: ({ getValue }) => <Pill sq mono>{getValue<string>()}</Pill>,
+      },
+      {
+        accessorKey: 'status',
+        header: '状态',
+        cell: ({ getValue }) => {
+          const st = getValue<number>();
+          return (
+            <Pill tone={st >= 200 && st < 300 ? 'ok' : st >= 400 || st === 0 ? 'err' : 'warn'} sq mono>
+              {st}
+            </Pill>
+          );
+        },
+      },
+      {
+        accessorKey: 'url',
+        header: 'URL',
+        cell: ({ row }) => (
+          <Tooltip content={row.original.url}>
+            <div className="mono" style={{ maxWidth: 420, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+              {row.original.url}
+            </div>
+          </Tooltip>
+        ),
+      },
+      {
+        accessorKey: 'size',
+        header: '体积',
+        cell: ({ getValue }) => <span className="mono">{formatBytes(getValue<number>())}</span>,
+      },
+      {
+        accessorKey: 'time',
+        header: '耗时',
+        cell: ({ getValue }) => {
+          const t = getValue<number>();
+          return (
+            <div style={{ minWidth: 110 }}>
+              <div className="mono" style={{ textAlign: 'right' }}>{t.toFixed(0)} ms</div>
+              <div className="bar-track">
+                <div
+                  className="bar-fill"
+                  style={{
+                    width: `${Math.max(2, (t / summary.maxTime) * 100)}%`,
+                    background: t > 300 ? 'var(--warn)' : 'var(--chart-1)',
+                  }}
+                />
+              </div>
+            </div>
+          );
+        },
+      },
+    ],
+    [summary.maxTime],
+  );
 
   return (
     <div className="stack">
       <PageHeader
         title="HAR 流量分析"
-        subtitle="纯本地解析 Chrome DevTools / Charles / Reqable 导出的 .har 文件，数据绝不离开浏览器"
+        subtitle="纯本地解析 Chrome DevTools / Charles / Reqable 导出的 .har 文件，支持拖放导入、多列排序与分页浏览"
         back
         badge={<Pill tone="ok">纯离线</Pill>}
       />
 
-      <div className="card">
+      <FileDropZone
+        className="card"
+        maxSize={50 * 1024 * 1024}
+        onFiles={(files) => { if (files[0]) void onFile(files[0]); }}
+        hint="松手载入 .har 流量归档文件（纯本地解析，不上传网络）"
+      >
         <div className="row-wrap" style={{ justifyContent: 'space-between' }}>
           <label className="btn btn-cta btn-sm" style={{ cursor: 'pointer' }}>
             <Upload size={14} />
             选择 .har 文件
-            <input type="file" accept=".har,.json,application/json" style={{ display: 'none' }} onChange={(e) => onFile(e.target.files?.[0])} />
+            <input type="file" accept=".har,.json,application/json" style={{ display: 'none' }} onChange={(e) => void onFile(e.target.files?.[0])} />
           </label>
           <div className="row">
-            <button type="button" className="btn btn-sm btn-sq" onClick={() => parseHar(SAMPLE_HAR)}>载入示例 HAR</button>
+            <button type="button" className="btn btn-sm btn-sq" onClick={() => parseHar(SAMPLE_HAR, '示例 HAR')}>载入示例 HAR</button>
             {entries.length > 0 && <button type="button" className="btn btn-sm btn-sq" onClick={() => setEntries([])}>清空</button>}
           </div>
         </div>
         <textarea
           className="textarea mono"
           style={{ marginTop: 10, minHeight: 72 }}
-          placeholder="也可直接粘贴 .har JSON 内容，失去焦点或点击上方「载入示例 HAR」解析..."
+          placeholder="也可将 .har 文件直接拖放到此卡片，或粘贴 .har JSON 内容..."
           onPaste={(e) => {
             const text = e.clipboardData.getData('text');
             if (text.trim().startsWith('{')) {
@@ -134,17 +224,24 @@ export const HarPage: React.FC = () => {
             }
           }}
         />
-      </div>
+      </FileDropZone>
 
       {error && <Banner tone="err">{error}</Banner>}
 
       {entries.length > 0 && (
         <>
           <div className="stat-grid">
-            <StatBox label="总请求数" value={summary.total} />
+            <StatBox label="总请求数" value={<AnimatedNumber value={summary.total} />} />
             <StatBox label="总流量" value={formatBytes(summary.bytes)} tone="accent" />
-            <StatBox label="平均耗时 (ms)" value={summary.avgMs.toFixed(1)} />
-            <StatBox label="4xx/5xx/失败" value={summary.errs} tone={summary.errs > 0 ? 'err' : 'ok'} />
+            <StatBox
+              label="平均耗时 (ms)"
+              value={<AnimatedNumber value={summary.avgMs} format={{ maximumFractionDigits: 1, minimumFractionDigits: 1 }} />}
+            />
+            <StatBox
+              label="4xx/5xx/失败"
+              value={<AnimatedNumber value={summary.errs} />}
+              tone={summary.errs > 0 ? 'err' : 'ok'}
+            />
           </div>
 
           <div className="card">
@@ -166,41 +263,43 @@ export const HarPage: React.FC = () => {
           </div>
 
           <div className="card card-tight">
-            <div className="row-wrap" style={{ padding: 12, borderBottom: '1px solid var(--border)', justifyContent: 'space-between' }}>
-              <input className="input input-sm" style={{ width: 240 }} value={filter} onChange={(e) => setFilter(e.target.value)} placeholder="筛选 URL / 状态码 / 方法..." />
-              <div className="seg">
-                <button type="button" className={`seg-btn${sortBy === 'order' ? ' active' : ''}`} onClick={() => setSortBy('order')}>原始顺序</button>
-                <button type="button" className={`seg-btn${sortBy === 'time' ? ' active' : ''}`} onClick={() => setSortBy('time')}>耗时降序</button>
-                <button type="button" className={`seg-btn${sortBy === 'size' ? ' active' : ''}`} onClick={() => setSortBy('size')}>体积降序</button>
+            <div className="row-wrap" style={{ padding: 12, borderBottom: '1px solid var(--border)', justifyContent: 'space-between', gap: 8 }}>
+              <input
+                className="input input-sm"
+                style={{ width: 240 }}
+                value={filter}
+                onChange={(e) => setFilter(e.target.value)}
+                placeholder="筛选 URL / 状态码 / 方法 / MIME..."
+              />
+              <div className="row-wrap" style={{ gap: 6 }}>
+                {(
+                  [
+                    ['all', '全部'],
+                    ['2xx', '2xx'],
+                    ['3xx', '3xx'],
+                    ['4xx', '4xx'],
+                    ['5xx', '5xx'],
+                    ['err', '仅异常'],
+                  ] as const
+                ).map(([id, label]) => (
+                  <button
+                    key={id}
+                    type="button"
+                    className={`chip${statusGroup === id ? ' active' : ''}`}
+                    onClick={() => setStatusGroup(id)}
+                  >
+                    {label}
+                  </button>
+                ))}
               </div>
             </div>
-            <div className="table-wrap">
-              <table className="np-table">
-                <thead>
-                  <tr>
-                    <th>方法</th>
-                    <th>状态</th>
-                    <th>URL</th>
-                    <th className="num">体积</th>
-                    <th className="num" style={{ minWidth: 110 }}>耗时</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {visible.slice(0, 200).map((e, i) => (
-                    <tr key={i}>
-                      <td><Pill sq mono>{e.method}</Pill></td>
-                      <td><Pill tone={e.status >= 200 && e.status < 300 ? 'ok' : e.status >= 400 || e.status === 0 ? 'err' : 'warn'} sq mono>{e.status}</Pill></td>
-                      <td className="mono" style={{ maxWidth: 420, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={e.url}>{e.url}</td>
-                      <td className="num">{formatBytes(e.size)}</td>
-                      <td className="num">
-                        {e.time.toFixed(0)} ms
-                        <div className="bar-track"><div className="bar-fill" style={{ width: `${Math.max(2, (e.time / summary.maxTime) * 100)}%`, background: e.time > 300 ? 'var(--warn)' : 'var(--chart-1)' }} /></div>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+            <NpDataTable
+              data={visible}
+              columns={columns}
+              pageSize={25}
+              pageSizeOptions={[15, 25, 50, 100]}
+              emptyText="当前筛选条件下无匹配请求。"
+            />
           </div>
         </>
       )}

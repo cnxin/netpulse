@@ -1,4 +1,14 @@
-import React from 'react';
+import React, { useRef, useState } from 'react';
+import {
+  FloatingArrow,
+  FloatingPortal,
+  arrow,
+  autoUpdate,
+  flip,
+  offset,
+  shift,
+  useFloating,
+} from '@floating-ui/react';
 import {
   Activity,
   ArrowLeft,
@@ -225,7 +235,16 @@ export const LatencyChart: React.FC<{
   points: Array<{ seq: number; ok: boolean; rttMs: number | null }>;
   height?: number;
 }> = ({ points, height = 136 }) => {
-  const [hover, setHover] = React.useState<number | null>(null);
+  const [hover, setHover] = useState<number | null>(null);
+  const arrowRef = useRef<SVGSVGElement | null>(null);
+
+  const { refs, floatingStyles, context } = useFloating({
+    open: hover !== null,
+    placement: 'top',
+    whileElementsMounted: autoUpdate,
+    middleware: [offset(10), flip(), shift({ padding: 8 }), arrow({ element: arrowRef })],
+  });
+
   const w = 720;
   const h = height;
   const padL = 42;
@@ -252,6 +271,11 @@ export const LatencyChart: React.FC<{
 
   const hovered = hover !== null ? recent[hover] : null;
 
+  const enterPoint = (idx: number, el: SVGGraphicsElement) => {
+    refs.setPositionReference({ getBoundingClientRect: () => el.getBoundingClientRect() });
+    setHover(idx);
+  };
+
   return (
     <div style={{ position: 'relative', width: '100%' }}>
       <svg viewBox={`0 0 ${w} ${h}`} style={{ width: '100%', height: 'auto', display: 'block' }}>
@@ -273,26 +297,40 @@ export const LatencyChart: React.FC<{
           const cx = xOf(i);
           if (!p.ok || p.rttMs === null) {
             return (
-              <g key={p.seq} onMouseEnter={() => setHover(i)} onMouseLeave={() => setHover(null)}>
+              <g
+                key={p.seq}
+                style={{ cursor: 'pointer' }}
+                onMouseEnter={(e) => enterPoint(i, e.currentTarget)}
+                onMouseLeave={() => setHover(null)}
+              >
                 <line x1={cx} y1={padT} x2={cx} y2={padT + innerH} stroke="var(--err)" strokeDasharray="3 3" strokeOpacity="0.45" />
-                <circle cx={cx} cy={padT + innerH} r="3.5" fill="var(--err)" />
+                <circle cx={cx} cy={padT + innerH} r={hover === i ? 5 : 3.5} fill="var(--err)" />
+                <rect x={cx - 8} y={padT} width={16} height={innerH} fill="transparent" />
               </g>
             );
           }
           const cy = yOf(p.rttMs);
           const color = p.rttMs > 200 ? 'var(--err)' : p.rttMs > 100 ? 'var(--warn)' : 'var(--chart-1)';
           return (
-            <circle
+            <g
               key={p.seq}
-              cx={cx}
-              cy={cy}
-              r={hover === i ? 5 : 3.2}
-              fill={color}
-              stroke="var(--surface)"
-              strokeWidth="1.5"
-              onMouseEnter={() => setHover(i)}
+              style={{ cursor: 'pointer' }}
+              onMouseEnter={(e) => enterPoint(i, e.currentTarget)}
               onMouseLeave={() => setHover(null)}
-            />
+            >
+              {hover === i && (
+                <line x1={cx} y1={padT} x2={cx} y2={padT + innerH} stroke="var(--border-strong)" strokeDasharray="2 2" />
+              )}
+              <circle
+                cx={cx}
+                cy={cy}
+                r={hover === i ? 5.2 : 3.3}
+                fill={color}
+                stroke="var(--surface)"
+                strokeWidth="1.5"
+              />
+              <circle cx={cx} cy={cy} r={10} fill="transparent" />
+            </g>
           );
         })}
         {recent.length > 0 && (
@@ -307,22 +345,12 @@ export const LatencyChart: React.FC<{
         )}
       </svg>
       {hovered && (
-        <div
-          className="mono"
-          style={{
-            position: 'absolute',
-            top: 6,
-            right: 12,
-            background: 'var(--ink)',
-            color: 'var(--surface)',
-            fontSize: 11,
-            padding: '3px 8px',
-            borderRadius: 7,
-            pointerEvents: 'none',
-          }}
-        >
-          #{hovered.seq} · {hovered.ok && hovered.rttMs !== null ? `${hovered.rttMs.toFixed(1)} ms` : '失败 / 超时'}
-        </div>
+        <FloatingPortal>
+          <div ref={refs.setFloating} style={floatingStyles} className="np-tooltip-chart">
+            #{hovered.seq} · {hovered.ok && hovered.rttMs !== null ? `${hovered.rttMs.toFixed(1)} ms` : '失败 / 超时'}
+            <FloatingArrow ref={arrowRef} context={context} width={9} height={5} fill="var(--ink)" />
+          </div>
+        </FloatingPortal>
       )}
     </div>
   );

@@ -18,6 +18,8 @@ export default defineConfig({
         manualChunks: {
           react: ['react', 'react-dom'],
           icons: ['lucide-react'],
+          table: ['@tanstack/react-table'],
+          datepicker: ['react-day-picker'],
         },
       },
     },

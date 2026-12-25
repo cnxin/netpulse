@@ -1,4 +1,14 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  FloatingArrow,
+  FloatingPortal,
+  arrow,
+  autoUpdate,
+  flip,
+  offset,
+  shift,
+  useFloating,
+} from '@floating-ui/react';
 import {
   CheckCircle2,
   Copy,
@@ -29,6 +39,7 @@ import {
 } from '../../services/nativeBridge';
 import { RELEASES_URL } from '../../data/tools';
 import { Banner, PageHeader, Pill } from '../../components/ui';
+import { AnimatedNumber } from '../../components/AnimatedNumber';
 import { copyText, readStorage, writeStorage } from '../../utils/format';
 import { NETPULSE_BENCH_PY_SCRIPT, PUBLIC_IPERF3_NODES } from '../../utils/benchCompanion';
 import { useApp } from '../../context/AppContext';
@@ -53,6 +64,16 @@ const BenchSvgChart: React.FC<{ intervals: BenchIntervalSample[]; showBidir: boo
   intervals,
   showBidir,
 }) => {
+  const [hoverIdx, setHoverIdx] = useState<number | null>(null);
+  const arrowRef = useRef<SVGSVGElement | null>(null);
+
+  const { refs, floatingStyles, context } = useFloating({
+    open: hoverIdx !== null,
+    placement: 'top',
+    whileElementsMounted: autoUpdate,
+    middleware: [offset(10), flip(), shift({ padding: 8 }), arrow({ element: arrowRef })],
+  });
+
   if (intervals.length === 0) return null;
   const width = 680;
   const height = 156;
@@ -81,10 +102,20 @@ const BenchSvgChart: React.FC<{ intervals: BenchIntervalSample[]; showBidir: boo
   const upLine = showBidir ? makeLine((iv) => iv.uploadMbps) : '';
   const dnLine = showBidir ? makeLine((iv) => iv.downloadMbps) : '';
   const gridTicks = [0, 0.33, 0.66, 1];
+  const hovered = hoverIdx !== null ? intervals[hoverIdx] : null;
+
+  const enterPoint = (idx: number, el: SVGCircleElement) => {
+    setHoverIdx(idx);
+    refs.setPositionReference({ getBoundingClientRect: () => el.getBoundingClientRect() });
+  };
 
   return (
     <div style={{ background: 'var(--surface-2)', border: '1px solid var(--border)', borderRadius: 12, padding: '8px 10px' }}>
-      <svg viewBox={`0 0 ${width} ${height}`} style={{ width: '100%', height: 'auto', display: 'block' }}>
+      <svg
+        viewBox={`0 0 ${width} ${height}`}
+        style={{ width: '100%', height: 'auto', display: 'block' }}
+        onMouseLeave={() => setHoverIdx(null)}
+      >
         <defs>
           <linearGradient id="npBenchArea" x1="0" y1="0" x2="0" y2="1">
             <stop offset="0%" stopColor="var(--accent)" stopOpacity="0.28" />
@@ -111,19 +142,62 @@ const BenchSvgChart: React.FC<{ intervals: BenchIntervalSample[]; showBidir: boo
             <path d={dnLine} fill="none" stroke="var(--ok)" strokeWidth={1.6} strokeDasharray="4 2" />
           </>
         )}
-        {intervals.map((iv, idx) => (
-          <g key={iv.second}>
-            <circle cx={xAt(idx)} cy={yAt(iv.totalMbps)} r={3} fill="var(--accent)">
-              <title>{`第 ${iv.second}s · 总计 ${iv.totalMbps.toFixed(2)} Mbps (↑${iv.uploadMbps.toFixed(1)} ↓${iv.downloadMbps.toFixed(1)})`}</title>
-            </circle>
-            {(intervals.length <= 12 || idx % Math.ceil(intervals.length / 10) === 0 || idx === intervals.length - 1) && (
-              <text x={xAt(idx)} y={height - 6} textAnchor="middle" fontSize="10" fill="var(--muted)" fontFamily="var(--font-mono)">
-                {iv.second}s
-              </text>
-            )}
-          </g>
-        ))}
+        {hoverIdx !== null && hovered && (
+          <line
+            x1={xAt(hoverIdx)}
+            y1={padT}
+            x2={xAt(hoverIdx)}
+            y2={padT + plotH}
+            stroke="var(--accent)"
+            strokeWidth={1}
+            strokeDasharray="3 3"
+            opacity={0.7}
+          />
+        )}
+        {intervals.map((iv, idx) => {
+          const cx = xAt(idx);
+          const cy = yAt(iv.totalMbps);
+          const active = hoverIdx === idx;
+          return (
+            <g key={iv.second}>
+              <circle
+                cx={cx}
+                cy={cy}
+                r={active ? 5 : 3}
+                fill={active ? 'var(--surface)' : 'var(--accent)'}
+                stroke="var(--accent)"
+                strokeWidth={active ? 2.4 : 0}
+              />
+              <circle
+                cx={cx}
+                cy={cy}
+                r={11}
+                fill="transparent"
+                style={{ cursor: 'crosshair' }}
+                onMouseEnter={(e) => enterPoint(idx, e.currentTarget)}
+                onMouseLeave={() => setHoverIdx(null)}
+              />
+              {(intervals.length <= 12 || idx % Math.ceil(intervals.length / 10) === 0 || idx === intervals.length - 1) && (
+                <text x={cx} y={height - 6} textAnchor="middle" fontSize="10" fill="var(--muted)" fontFamily="var(--font-mono)">
+                  {iv.second}s
+                </text>
+              )}
+            </g>
+          );
+        })}
       </svg>
+
+      {hovered && (
+        <FloatingPortal>
+          <div ref={refs.setFloating} style={floatingStyles} className="np-tooltip-chart">
+            <span>
+              第 {hovered.second}s · 总计 {hovered.totalMbps.toFixed(2)} Mbps
+              {showBidir ? ` (↑${hovered.uploadMbps.toFixed(1)} ↓${hovered.downloadMbps.toFixed(1)})` : ''}
+            </span>
+            <FloatingArrow ref={arrowRef} context={context} fill="var(--ink)" width={10} height={5} />
+          </div>
+        </FloatingPortal>
+      )}
     </div>
   );
 };
@@ -775,7 +849,8 @@ export const BenchPage: React.FC = () => {
               <div style={{ background: 'var(--surface-2)', borderRadius: 10, padding: 10 }}>
                 <div className="stat-label">探测无丢包最大速率 (NDR)</div>
                 <div className="mono" style={{ fontSize: 22, fontWeight: 800, color: 'var(--ok)' }}>
-                  {ndrSummary.ndrMbps.toFixed(2)} <span style={{ fontSize: 12 }}>Mbps</span>
+                  <AnimatedNumber value={ndrSummary.ndrMbps} format={{ minimumFractionDigits: 2, maximumFractionDigits: 2 }} />{' '}
+                  <span style={{ fontSize: 12 }}>Mbps</span>
                 </div>
               </div>
               <div style={{ background: 'var(--surface-2)', borderRadius: 10, padding: 10 }}>
@@ -825,13 +900,15 @@ export const BenchPage: React.FC = () => {
               <div style={{ background: 'var(--surface-2)', borderRadius: 10, padding: 10 }}>
                 <div className="stat-label">平均吞吐</div>
                 <div className="mono" style={{ fontSize: 22, fontWeight: 800, color: 'var(--ok)' }}>
-                  {summary.avgMbps.toFixed(2)} <span style={{ fontSize: 12 }}>Mbps</span>
+                  <AnimatedNumber value={summary.avgMbps} format={{ minimumFractionDigits: 2, maximumFractionDigits: 2 }} />{' '}
+                  <span style={{ fontSize: 12 }}>Mbps</span>
                 </div>
               </div>
               <div style={{ background: 'var(--surface-2)', borderRadius: 10, padding: 10 }}>
                 <div className="stat-label">峰值吞吐</div>
                 <div className="mono" style={{ fontSize: 22, fontWeight: 800 }}>
-                  {summary.peakMbps.toFixed(2)} <span style={{ fontSize: 12 }}>Mbps</span>
+                  <AnimatedNumber value={summary.peakMbps} format={{ minimumFractionDigits: 2, maximumFractionDigits: 2 }} />{' '}
+                  <span style={{ fontSize: 12 }}>Mbps</span>
                 </div>
               </div>
               <div style={{ background: 'var(--surface-2)', borderRadius: 10, padding: 10 }}>

@@ -741,3 +741,133 @@ export function buildColasoftDemoCapture(): {
 
   return { packets, details };
 }
+
+/**
+ * Parses an existing captured raw Ethernet II frame hex string back into an editable
+ * `PacketBuilderConfig` so engineers can clone a real captured packet, tweak fields,
+ * auto-recompute IPv4/L4 checksums, and re-inject it onto the wire.
+ */
+export function parseRawHexToPacketConfig(rawHex: string): PacketBuilderConfig | null {
+  const bytes = hexStringToBytes(rawHex);
+  if (bytes.length < 14) return null;
+
+  const dstMac = fmtMac(bytes.subarray(0, 6));
+  const srcMac = fmtMac(bytes.subarray(6, 12));
+  let offset = 12;
+  let vlanId: number | null = null;
+  let ethType = (bytes[offset] << 8) | bytes[offset + 1];
+  offset += 2;
+  if (ethType === 0x8100 && bytes.length >= offset + 4) {
+    vlanId = ((bytes[offset] << 8) | bytes[offset + 1]) & 0x0fff;
+    ethType = (bytes[offset + 2] << 8) | bytes[offset + 3];
+    offset += 4;
+  }
+
+  const base: PacketBuilderConfig = {
+    ...DEFAULT_PACKET_CONFIG,
+    srcMac,
+    dstMac,
+    vlanId,
+  };
+
+  if (ethType === 0x0806 && bytes.length >= offset + 28) {
+    const op = (bytes[offset + 6] << 8) | bytes[offset + 7];
+    const senderIp = `${bytes[offset + 14]}.${bytes[offset + 15]}.${bytes[offset + 16]}.${bytes[offset + 17]}`;
+    const targetMac = fmtMac(bytes.subarray(offset + 18, offset + 24));
+    const targetIp = `${bytes[offset + 24]}.${bytes[offset + 25]}.${bytes[offset + 26]}.${bytes[offset + 27]}`;
+    return {
+      ...base,
+      kind: 'arp',
+      arpOp: op === 2 ? 2 : 1,
+      srcIp: senderIp,
+      dstIp: targetIp,
+      arpTargetMac: targetMac,
+    };
+  }
+
+  if (ethType !== 0x0800 || bytes.length < offset + 20) return null;
+  const ihl = (bytes[offset] & 0x0f) * 4;
+  if (ihl < 20 || bytes.length < offset + ihl) return null;
+  const ttl = bytes[offset + 8];
+  const proto = bytes[offset + 9];
+  const srcIp = `${bytes[offset + 12]}.${bytes[offset + 13]}.${bytes[offset + 14]}.${bytes[offset + 15]}`;
+  const dstIp = `${bytes[offset + 16]}.${bytes[offset + 17]}.${bytes[offset + 18]}.${bytes[offset + 19]}`;
+  const l4 = offset + ihl;
+
+  const toPayload = (slice: Uint8Array): { mode: 'utf8' | 'hex'; text: string } => {
+    if (slice.length === 0) return { mode: 'utf8', text: '' };
+    const printable = slice.every((b) => (b >= 32 && b <= 126) || b === 10 || b === 13 || b === 9);
+    if (printable) return { mode: 'utf8', text: new TextDecoder().decode(slice) };
+    return { mode: 'hex', text: bytesToHex(slice) };
+  };
+
+  if (proto === 1 && bytes.length >= l4 + 8) {
+    const pl = toPayload(bytes.subarray(l4 + 8));
+    return {
+      ...base,
+      kind: 'icmp',
+      srcIp,
+      dstIp,
+      ttl,
+      icmpType: bytes[l4],
+      icmpCode: bytes[l4 + 1],
+      payloadMode: pl.mode,
+      payloadText: pl.text,
+    };
+  }
+
+  if (proto === 6 && bytes.length >= l4 + 20) {
+    const dv = new DataView(bytes.buffer, bytes.byteOffset + l4, bytes.length - l4);
+    const srcPort = dv.getUint16(0, false);
+    const dstPort = dv.getUint16(2, false);
+    const tcpSeq = dv.getUint32(4, false);
+    const tcpAck = dv.getUint32(8, false);
+    const dataOff = ((bytes[l4 + 12] >>> 4) & 0x0f) * 4;
+    const flags = bytes[l4 + 13];
+    const tcpWindow = dv.getUint16(14, false);
+    const plStart = l4 + Math.max(20, dataOff);
+    const pl = toPayload(plStart < bytes.length ? bytes.subarray(plStart) : new Uint8Array(0));
+    return {
+      ...base,
+      kind: 'tcp',
+      srcIp,
+      dstIp,
+      ttl,
+      srcPort,
+      dstPort,
+      tcpSeq,
+      tcpAck,
+      tcpWindow,
+      tcpFlags: {
+        fin: Boolean(flags & 0x01),
+        syn: Boolean(flags & 0x02),
+        rst: Boolean(flags & 0x04),
+        psh: Boolean(flags & 0x08),
+        ack: Boolean(flags & 0x10),
+        urg: Boolean(flags & 0x20),
+      },
+      payloadMode: pl.mode,
+      payloadText: pl.text,
+    };
+  }
+
+  if (proto === 17 && bytes.length >= l4 + 8) {
+    const dv = new DataView(bytes.buffer, bytes.byteOffset + l4, bytes.length - l4);
+    const srcPort = dv.getUint16(0, false);
+    const dstPort = dv.getUint16(2, false);
+    const pl = toPayload(bytes.subarray(l4 + 8));
+    return {
+      ...base,
+      kind: 'udp',
+      srcIp,
+      dstIp,
+      ttl,
+      srcPort,
+      dstPort,
+      payloadMode: pl.mode,
+      payloadText: pl.text,
+    };
+  }
+
+  return null;
+}

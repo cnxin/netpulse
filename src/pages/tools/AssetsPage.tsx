@@ -21,6 +21,8 @@ import { readFileTextSmart } from '../../utils/textEncoding';
 import { Banner, PageHeader, Pill } from '../../components/ui';
 import { FileDropZone } from '../../components/FileDropZone';
 import { NpDataTable } from '../../components/NpDataTable';
+import { VaultPanel } from '../../components/VaultPanel';
+import { HighlightedConfigLine } from '../../components/HighlightedConfig';
 import { useApp } from '../../context/AppContext';
 
 const STORAGE_ASSETS = 'np_v3_device_assets_v1';
@@ -70,6 +72,7 @@ const SAMPLE_ASSETS: DeviceAsset[] = [
 export const AssetsPage: React.FC = () => {
   const { toast } = useApp();
   const native = isTauriNative();
+  const [section, setSection] = useState<'assets' | 'vault'>('assets');
 
   const [assets, setAssets] = useState<DeviceAsset[]>(() => readStorage<DeviceAsset[]>(STORAGE_ASSETS, SAMPLE_ASSETS));
   const [snapshots, setSnapshots] = useState<ConfigSnapshot[]>(() => readStorage<ConfigSnapshot[]>(STORAGE_SNAPSHOTS, []));
@@ -370,25 +373,48 @@ export const AssetsPage: React.FC = () => {
   return (
     <div className="stack">
       <PageHeader
-        title="设备资产台账与配置快照"
-        subtitle="纯本地无凭据设备台账、一键批量管理口可达巡检、多版本配置快照归档及内联配置 Diff / 安全基线体检"
+        title="设备资产台账、快照与加密凭据库"
+        subtitle="本地设备台账与批量可达巡检、多版本配置快照 Diff/Lint，以及 Argon2id + AES-256-GCM 加密凭据保险箱"
         badge={<Pill tone="accent">{assets.length} 台设备 · {snapshots.length} 份快照</Pill>}
         back
         actions={
-          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
-            <button type="button" className="btn btn-sm btn-primary" onClick={() => setShowAdd((v) => !v)}>
-              <Plus size={14} /> 新增设备
-            </button>
-            <button type="button" className="btn btn-sm btn-ghost" onClick={() => void handleBatchProbe()} disabled={probing}>
-              {probing ? <RefreshCw size={13} className="spin" /> : <Activity size={13} />} 巡检可达性
-            </button>
-            <button type="button" className="btn btn-sm btn-ghost" onClick={() => void exportCsv()}>
-              <Download size={13} /> 复制 CSV
-            </button>
-          </div>
+          section === 'assets' ? (
+            <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+              <button type="button" className="btn btn-sm btn-primary" onClick={() => setShowAdd((v) => !v)}>
+                <Plus size={14} /> 新增设备
+              </button>
+              <button type="button" className="btn btn-sm btn-ghost" onClick={() => void handleBatchProbe()} disabled={probing}>
+                {probing ? <RefreshCw size={13} className="spin" /> : <Activity size={13} />} 巡检可达性
+              </button>
+              <button type="button" className="btn btn-sm btn-ghost" onClick={() => void exportCsv()}>
+                <Download size={13} /> 复制 CSV
+              </button>
+            </div>
+          ) : undefined
         }
       />
 
+      <div className="seg" style={{ maxWidth: 420 }}>
+        <button
+          type="button"
+          className={`seg-btn${section === 'assets' ? ' active' : ''}`}
+          onClick={() => setSection('assets')}
+        >
+          设备资产与配置快照
+        </button>
+        <button
+          type="button"
+          className={`seg-btn${section === 'vault' ? ' active' : ''}`}
+          onClick={() => setSection('vault')}
+        >
+          加密凭据保险箱 (Vault)
+        </button>
+      </div>
+
+      {section === 'vault' ? (
+        <VaultPanel />
+      ) : (
+        <>
       {showAdd && (
         <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
           <strong>添加网络设备 / 服务器资产（绝不保存密码）</strong>
@@ -599,14 +625,24 @@ export const AssetsPage: React.FC = () => {
               <pre className="mono" style={{ fontSize: 11.5, maxHeight: 220, overflow: 'auto', margin: 0 }}>
                 {diffResult.diff.rows
                   .filter((r) => r.kind !== 'equal')
-                  .map((r) =>
+                  .flatMap((r, idx) =>
                     r.kind === 'added'
-                      ? `+ ${r.rightText ?? ''}`
+                      ? [{ key: `${idx}-a`, prefix: '+ ', text: r.rightText ?? '', color: 'var(--ok)' }]
                       : r.kind === 'removed'
-                        ? `- ${r.leftText ?? ''}`
-                        : `- ${r.leftText ?? ''}\n+ ${r.rightText ?? ''}`,
+                        ? [{ key: `${idx}-r`, prefix: '- ', text: r.leftText ?? '', color: 'var(--err)' }]
+                        : [
+                            { key: `${idx}-m1`, prefix: '- ', text: r.leftText ?? '', color: 'var(--err)' },
+                            { key: `${idx}-m2`, prefix: '+ ', text: r.rightText ?? '', color: 'var(--ok)' },
+                          ],
                   )
-                  .join('\n') || '两份快照核心配置完全一致（已忽略动态时间头）'}
+                  .map((item) => (
+                    <div key={item.key}>
+                      <span style={{ color: item.color, fontWeight: 700 }}>{item.prefix}</span>
+                      <HighlightedConfigLine text={item.text} />
+                    </div>
+                  ))}
+                {diffResult.diff.rows.every((r) => r.kind === 'equal') &&
+                  '两份快照核心配置完全一致（已忽略动态时间头）'}
               </pre>
             </div>
           )}
@@ -621,6 +657,8 @@ export const AssetsPage: React.FC = () => {
             </Banner>
           )}
         </FileDropZone>
+      )}
+        </>
       )}
     </div>
   );

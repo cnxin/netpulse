@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   analyzeConfig,
   formatLintHtml,
@@ -15,6 +15,7 @@ import { FileDropZone } from '../../components/FileDropZone';
 import { AnimatedNumber } from '../../components/AnimatedNumber';
 import { useApp } from '../../context/AppContext';
 import { readFileTextSmart } from '../../utils/textEncoding';
+import { consumeLintHandoff } from '../../utils/terminalHelpers';
 
 const SEVERITIES: LintSeverity[] = ['critical', 'high', 'medium', 'low'];
 
@@ -26,6 +27,15 @@ export const ConfigLintPage: React.FC = () => {
   const [redact, setRedact] = useState(true);
   const [sevFilter, setSevFilter] = useState<LintSeverity | 'all'>('all');
   const [collapsed, setCollapsed] = useState(false);
+
+  useEffect(() => {
+    const handoff = consumeLintHandoff();
+    if (handoff && handoff.text.trim()) {
+      setConfig(handoff.text);
+      setVendor('auto');
+      toast(`已从「${handoff.label}」载入待体检配置`);
+    }
+  }, [toast]);
 
   const result = useMemo(() => (config.trim() ? analyzeConfig(config, vendor) : null), [config, vendor]);
 

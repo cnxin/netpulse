@@ -1,6 +1,37 @@
 # 更新日志（Changelog）
 
-本文件记录 **NetPulse** 每个正式版本的变更内容；GitHub Actions 在检测到 `pubspec.yaml` 版本号升级（对应 `vX.Y.Z` 标签尚未存在）时，会自动提取此处对应 `## vX.Y.Z` 小节作为 GitHub Release 更新说明，并永久保留该版本的各平台安装包与校验文件。
+本文件记录 **NetPulse** 每个版本的变更内容；GitHub Actions 在检测到版本升级时会自动生成对应标签的 GitHub Release 与全平台产物及校验文件。
+
+## v3.0.0-alpha.21 — 2026-12-25
+
+### 自更新防卡死与断点续传、加密凭据保险箱、桌面托盘通知、Shark 科来时序/发包/回放、大日志正则转码与 CLI/TUI 全面补齐
+- **彻底修复应用内更新中断后二次下载卡死（`crates/netpulse-core/src/updater.rs` + `SettingsPage` + E2E 测试）**：
+  - 引入全局下载代次与「取消下载」按钮、严格超时保护（摘要 5s/15s、建连 20s、单块停滞 20s）、每次重试新建 `Connection: close` 连接、**HTTP `Range` (`206 Partial Content`) 断点续传**与**已校验完整缓存秒级复用**，并新增跨平台中文/括号路径原子替换与回滚集成测试（`updater_e2e.rs`）接入 Windows CI。
+- **本地加密凭据保险箱 Vault（`crates/netpulse-core/src/vault.rs` + `AssetsPage` + `TerminalPage`）**：
+  - 基于 **Argon2id + AES-256-GCM (`ring`)** 的本地加密凭据库（`.npv`），支持空闲自动锁库、无损修改主密码、加密跨机导入合并，以及 **纯内存一次性交接一键直连运维终端**（绝不写入本地明文存储）。
+- **桌面系统托盘驻留 & OS 原生弹窗通知（`src-tauri/src/lib.rs` + `AppContext` + `MonitorPage` + `SettingsPage`）**：
+  - 新增桌面系统托盘图标与动态监控状态菜单、可选「关闭主窗口时最小化到托盘继续后台监控」，以及掉线/恢复时的 OS 原生系统通知与任务栏/Dock 提醒（零 PowerShell，移动端自动隔离）。
+- **NetPulse Shark 科来式全链路升级（`shark.rs` + `sharkFilter.ts` + `packetBuilder.ts` + `SharkPage`）**：
+  - 动态加载 `pcap_sendpacket` 支持真实网卡 L2 发包与离线 **PCAP 流量回放（Packet Player，支持 0.5x–极速与循环）**；
+  - 新增 **SVG 左右双端 TCP 交互时序梯形图**（拆分网络传输 vs 服务端处理耗时占比）、**实抓报文一键克隆进构造器修改重发**、**ARP 冲突/HTTP 5xx/明文管理协议**专家规则及**单文件离线 HTML 图文诊断报告导出**。
+- **配置与大日志工作台全闭环 + Hex 乱码标注修复（`log_reader.rs` + `LogWorkbenchPage` + `ConfigDiffPage` + `AssetsPage`）**：
+  - 接入 Tauri v2 原生系统文件拖拽（多 GB 零内存直读）与「近期终端日志」快捷载入；
+  - 新增 **OR / AND / 通配符 (`*?^$`) / 完整正则 (Rust `regex`)** + **±2/±5 上下文行**流式过滤，新增 **流式编码转换另存（GBK ↔ UTF-8 / UTF-8 BOM / UTF-16 LE + LF/CRLF）**；
+  - 打通一键 **「送入体检 Lint」「送入对比 Diff」「送入终端慢发」** 闭环，并将多厂商配置语法高亮全站复用到 Diff 与资产快照视图；
+  - 修复 Hex 编码预览中 UTF-8 字节按 GBK 强解易被误认为乱码的展示问题并优化 ASCII 列宽避免裁切。
+- **连通诊断 & 后台监控增强（`ping.rs` + `ProbePage` + `MonitorPage` + `audioCue.ts`）**：
+  - ICMP Ping 新增自定义 **包大小（64/512/1400/1472 B）** 与 **TTL**；多 Ping 新增 **多目标同屏延迟叠加折线图** 与 **从资产台账一键导入**；
+  - Ping 与后台监控新增 **Web Audio 声效告警**、可选 **TTS 语音播报**，以及延迟图表一键导出 **PNG / SVG**。
+- **无头 CLI & 全屏 TUI 全面扩展（`crates/netpulse-core/src/config_lint.rs` + `crates/netpulse-cli`）**：
+  - `netpulse ping` 新增 `-s/--size`、`--ttl`；新增 `netpulse log { open | lines | filter | convert | hex }`、`netpulse lint <cfg>`（支持 `--fail-below` CI 门禁）与 `netpulse shark inspect <pcap>`；
+  - `netpulse tui` 扩充至 9 页签，新增 **`[8] 多Ping` 红绿灯墙** 与 **`[9] 大日志` 流式检索**。
+
+## v3.0.0-alpha.20 — 2026-12-25
+
+### 融合科来、千月网络助手、EverEdit 与 UltraEdit 核心高频运维能力
+- **配置与大日志工作台（新增）**：Rust 流式大文件检查点索引（秒开数 GB 日志、自动识别 GBK / UTF-8 / UTF-16）、书签与缩进配置块抽取、多厂商语法高亮、序号/Excel 表格批量配置生成、文本清洗流水线（去 ANSI/More/排序/去重/切列）与 Hex 实时编码预览。
+- **NetPulse Shark 科来式诊断与报文构造器**：内置专家体检评分、TCP 零窗口/重传/RST/DNS 异常诊断、通信热力矩阵、会话流时序分析与标准以太网/VLAN/ARP/ICMP/TCP/UDP/DNS 报文构造与 `.pcap` 导出。
+- **千月风格运维效率升级**：多 Ping 红绿灯状态墙与机房声效播报、网卡 IP 方案管理（静态/DHCP 一键切换）、子网路由冲突体检 / CIDR 差集 / 批量 IPv4 ACL 模板生成。
 
 ## v2.11.3 — 2026-12-22
 

@@ -69,6 +69,7 @@ import {
 } from '../../components/terminal/TerminalModals';
 import {
   analyzePasteText,
+  consumeTerminalScriptHandoff,
   DEFAULT_QUICK_BUTTONS,
   formatForDirectPaste,
   formatQuickCommandForEditor,
@@ -92,6 +93,7 @@ import {
   type HighlightPresetId,
   type TerminalThemeId,
 } from '../../utils/terminalThemes';
+import { consumeVaultTerminalConnect } from '../../utils/vaultMemoryHandoff';
 
 type Proto = 'ssh' | 'telnet' | 'serial' | 'local';
 
@@ -461,6 +463,35 @@ export const TerminalPage: React.FC = () => {
   const [connecting, setConnecting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [showConnectForm, setShowConnectForm] = useState(true);
+
+  useEffect(() => {
+    const vc = consumeVaultTerminalConnect();
+    if (vc) {
+      setProtocol(vc.protocol);
+      setHost(vc.host);
+      setPort(String(vc.port));
+      setUsername(vc.username);
+      setProfileName(vc.title);
+      if (vc.privateKeyPem) {
+        setAuthMode('key');
+        setPrivateKeyPem(vc.privateKeyPem);
+        setKeyPassphrase(vc.secret || '');
+        setPassword('');
+      } else {
+        setAuthMode('password');
+        setPassword(vc.secret || '');
+        setPrivateKeyPem('');
+      }
+      setShowConnectForm(true);
+      toast(`已从加密凭据库填充「${vc.title}」（仅存当前内存），点击连接即可`);
+    }
+    const sc = consumeTerminalScriptHandoff();
+    if (sc && sc.script.trim()) {
+      setCmdText(sc.script);
+      setShowBottomBar(true);
+      toast(`已载入「${sc.label}」脚本至底部命令区，连接设备后可安全逐行慢发`);
+    }
+  }, [toast]);
 
   // Live sessions & layout modes
   const [tabs, setTabs] = useState<LiveTab[]>([]);

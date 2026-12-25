@@ -2,14 +2,16 @@
 //! Inspired by UltraEdit's disk-based multi-GB file engine and EverEdit 5's encoding auto-detection.
 //! Uses zero extra third-party crates beyond std + existing `encoding_rs` and `hex`.
 
-use std::collections::HashMap;
+use std::borrow::Cow;
+use std::collections::{HashMap, VecDeque};
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
-use std::time::{Instant, SystemTime};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use encoding_rs::{Encoding, GB18030, UTF_16BE, UTF_16LE, UTF_8, WINDOWS_1252};
+use regex::{Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
 
 const CHECKPOINT_STRIDE: usize = 2_000;
@@ -59,6 +61,12 @@ pub struct LogFilterRequest {
     pub case_sensitive: Option<bool>,
     pub invert_match: Option<bool>,
     pub max_preview: Option<usize>,
+    /// Match mode: "or" (default, any `|` term), "and" (all `|` terms), or "wildcard" (`*` / `?` / `^` / `$`).
+    #[serde(default)]
+    pub match_mode: Option<String>,
+    /// Number of surrounding context lines (grep -C style, clamped 0..=10).
+    #[serde(default)]
+    pub context_lines: Option<usize>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -82,6 +90,42 @@ pub struct LogExportRequest {
     pub case_sensitive: Option<bool>,
     pub invert_match: Option<bool>,
     pub include_line_numbers: Option<bool>,
+    #[serde(default)]
+    pub match_mode: Option<String>,
+    #[serde(default)]
+    pub context_lines: Option<usize>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecentLogFileEntry {
+    pub path: String,
+    pub file_name: String,
+    pub size_bytes: u64,
+    pub modified_ms: u64,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LogConvertRequest {
+    pub path: String,
+    pub output_path: Option<String>,
+    pub source_charset: Option<String>,
+    /// Target charset: utf-8 | utf-8-bom | gb18030 | utf-16le
+    pub target_charset: String,
+    /// Line ending: lf | crlf
+    pub line_ending: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LogConvertResult {
+    pub output_path: String,
+    pub source_charset: String,
+    pub target_charset: String,
+    pub lines_converted: usize,
+    pub bytes_written: u64,
+    pub elapsed_ms: u64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -298,7 +342,7 @@ fn build_index(path: &Path, forced_charset: Option<&str>) -> Result<(CachedIndex
                 ends_with_nl = is_nl;
                 if is_nl {
                     total_lines += 1;
-                    if total_lines % CHECKPOINT_STRIDE == 0 {
+                    if total_lines.is_multiple_of(CHECKPOINT_STRIDE) {
                         checkpoints.push(offset);
                     }
                 }
@@ -310,7 +354,7 @@ fn build_index(path: &Path, forced_charset: Option<&str>) -> Result<(CachedIndex
                 ends_with_nl = is_nl;
                 if is_nl {
                     total_lines += 1;
-                    if total_lines % CHECKPOINT_STRIDE == 0 {
+                    if total_lines.is_multiple_of(CHECKPOINT_STRIDE) {
                         checkpoints.push(offset);
                     }
                 }
@@ -339,7 +383,7 @@ fn build_index(path: &Path, forced_charset: Option<&str>) -> Result<(CachedIndex
                 last_byte = b;
                 if b == b'\n' {
                     total_lines += 1;
-                    if total_lines % CHECKPOINT_STRIDE == 0 {
+                    if total_lines.is_multiple_of(CHECKPOINT_STRIDE) {
                         checkpoints.push(offset);
                     }
                 }
@@ -515,15 +559,86 @@ pub fn native_log_read_lines(
     })
 }
 
-fn line_matches_query(text: &str, terms: &[String], case_sensitive: bool) -> bool {
+/// Zero-dependency wildcard matcher supporting `*` (0+ chars), `?` (1 char), `^` (start), `$` (end).
+/// Unanchored patterns match anywhere within the line (implicit leading/trailing `*`).
+pub fn wildcard_match(pattern: &str, text: &str) -> bool {
+    let mut raw = pattern;
+    let anchor_start = if let Some(rest) = raw.strip_prefix('^') {
+        raw = rest;
+        true
+    } else {
+        false
+    };
+    let anchor_end = if let Some(rest) = raw.strip_suffix('$') {
+        raw = rest;
+        true
+    } else {
+        false
+    };
+
+    let mut pat: Vec<char> = Vec::with_capacity(raw.len() + 2);
+    if !anchor_start {
+        pat.push('*');
+    }
+    for ch in raw.chars() {
+        if ch == '*' && pat.last() == Some(&'*') {
+            continue;
+        }
+        pat.push(ch);
+    }
+    if !anchor_end && pat.last() != Some(&'*') {
+        pat.push('*');
+    }
+
+    let txt: Vec<char> = text.chars().collect();
+    let (mut pi, mut ti) = (0usize, 0usize);
+    let mut star_pi: Option<usize> = None;
+    let mut star_ti: usize = 0;
+
+    while ti < txt.len() {
+        if pi < pat.len() && (pat[pi] == '?' || pat[pi] == txt[ti]) {
+            pi += 1;
+            ti += 1;
+        } else if pi < pat.len() && pat[pi] == '*' {
+            star_pi = Some(pi);
+            star_ti = ti;
+            pi += 1;
+        } else if let Some(sp) = star_pi {
+            pi = sp + 1;
+            star_ti += 1;
+            ti = star_ti;
+        } else {
+            return false;
+        }
+    }
+    while pi < pat.len() && pat[pi] == '*' {
+        pi += 1;
+    }
+    pi == pat.len()
+}
+
+fn line_matches_query(
+    text: &str,
+    terms: &[String],
+    case_sensitive: bool,
+    match_mode: &str,
+    compiled_re: Option<&Regex>,
+) -> bool {
+    if let Some(re) = compiled_re {
+        return re.is_match(text);
+    }
     if terms.is_empty() {
         return true;
     }
-    if case_sensitive {
-        terms.iter().any(|t| text.contains(t.as_str()))
+    let hay: Cow<'_, str> = if case_sensitive {
+        Cow::Borrowed(text)
     } else {
-        let lower = text.to_lowercase();
-        terms.iter().any(|t| lower.contains(t.as_str()))
+        Cow::Owned(text.to_lowercase())
+    };
+    match match_mode {
+        "and" => terms.iter().all(|t| hay.contains(t.as_str())),
+        "wildcard" => terms.iter().any(|t| wildcard_match(t, &hay)),
+        _ => terms.iter().any(|t| hay.contains(t.as_str())),
     }
 }
 
@@ -536,6 +651,35 @@ fn parse_query_terms(query: &str, case_sensitive: bool) -> Vec<String> {
         .collect()
 }
 
+fn normalize_match_mode(raw: Option<&str>) -> &'static str {
+    match raw.map(str::trim).unwrap_or("or").to_ascii_lowercase().as_str() {
+        "and" => "and",
+        "wildcard" | "glob" => "wildcard",
+        "regex" | "re" => "regex",
+        _ => "or",
+    }
+}
+
+fn compile_optional_regex(
+    query: &str,
+    match_mode: &str,
+    case_sensitive: bool,
+) -> Result<Option<Regex>, String> {
+    if match_mode != "regex" {
+        return Ok(None);
+    }
+    let q = query.trim();
+    if q.is_empty() {
+        return Ok(None);
+    }
+    RegexBuilder::new(q)
+        .case_insensitive(!case_sensitive)
+        .size_limit(4 * 1024 * 1024)
+        .build()
+        .map(Some)
+        .map_err(|e| format!("正则表达式语法无效: {e}"))
+}
+
 pub fn native_log_filter(req: LogFilterRequest) -> Result<LogFilterResult, String> {
     let t0 = Instant::now();
     let pb = validate_existing_file(&req.path)?;
@@ -543,15 +687,37 @@ pub fn native_log_filter(req: LogFilterRequest) -> Result<LogFilterResult, Strin
     let case_sensitive = req.case_sensitive.unwrap_or(false);
     let invert = req.invert_match.unwrap_or(false);
     let cap = req.max_preview.unwrap_or(MAX_FILTER_PREVIEW).min(MAX_FILTER_PREVIEW);
-    let terms = parse_query_terms(&req.query, case_sensitive);
+    let match_mode = normalize_match_mode(req.match_mode.as_deref());
+    let ctx_lines = req.context_lines.unwrap_or(0).min(10);
+    let compiled_re = compile_optional_regex(&req.query, match_mode, case_sensitive)?;
+    let terms = if compiled_re.is_some() {
+        Vec::new()
+    } else {
+        parse_query_terms(&req.query, case_sensitive)
+    };
 
     let file = File::open(&pb).map_err(|e| format!("打开文件失败: {}", e))?;
     let mut reader = BufReader::with_capacity(SCAN_BUF_SIZE, file);
     let mut raw = Vec::with_capacity(256);
     let mut line_no = 0usize;
     let mut total_matched = 0usize;
+    let mut emitted_total = 0usize;
     let mut matches = Vec::new();
+    let mut before_buf: VecDeque<LogLineRow> = VecDeque::with_capacity(ctx_lines);
+    let mut after_remaining = 0usize;
+    let mut last_emitted_line = 0usize;
     let le = idx.charset == "utf-16le";
+
+    let mut emit_row = |row: LogLineRow| {
+        if row.line_no <= last_emitted_line {
+            return;
+        }
+        last_emitted_line = row.line_no;
+        emitted_total += 1;
+        if matches.len() < cap {
+            matches.push(row);
+        }
+    };
 
     loop {
         raw.clear();
@@ -567,13 +733,23 @@ pub fn native_log_filter(req: LogFilterRequest) -> Result<LogFilterResult, Strin
         }
         line_no += 1;
         let text = decode_line_bytes(&raw, &idx.charset);
-        let hit = line_matches_query(&text, &terms, case_sensitive);
+        let hit = line_matches_query(&text, &terms, case_sensitive, match_mode, compiled_re.as_ref());
         let keep = if invert { !hit } else { hit };
         if keep {
             total_matched += 1;
-            if matches.len() < cap {
-                matches.push(LogLineRow { line_no, text });
+            while let Some(prev_row) = before_buf.pop_front() {
+                emit_row(prev_row);
             }
+            emit_row(LogLineRow { line_no, text });
+            after_remaining = ctx_lines;
+        } else if after_remaining > 0 {
+            emit_row(LogLineRow { line_no, text });
+            after_remaining -= 1;
+        } else if ctx_lines > 0 {
+            if before_buf.len() >= ctx_lines {
+                before_buf.pop_front();
+            }
+            before_buf.push_back(LogLineRow { line_no, text });
         }
     }
 
@@ -581,7 +757,7 @@ pub fn native_log_filter(req: LogFilterRequest) -> Result<LogFilterResult, Strin
         path: pb.to_string_lossy().to_string(),
         total_scanned: line_no,
         total_matched,
-        truncated: total_matched > matches.len(),
+        truncated: emitted_total > matches.len(),
         matches,
         elapsed_ms: t0.elapsed().as_millis() as u64,
     })
@@ -594,7 +770,14 @@ pub fn native_log_export_filtered(req: LogExportRequest) -> Result<LogExportResu
     let case_sensitive = req.case_sensitive.unwrap_or(false);
     let invert = req.invert_match.unwrap_or(false);
     let include_ln = req.include_line_numbers.unwrap_or(false);
-    let terms = parse_query_terms(&req.query, case_sensitive);
+    let match_mode = normalize_match_mode(req.match_mode.as_deref());
+    let ctx_lines = req.context_lines.unwrap_or(0).min(10);
+    let compiled_re = compile_optional_regex(&req.query, match_mode, case_sensitive)?;
+    let terms = if compiled_re.is_some() {
+        Vec::new()
+    } else {
+        parse_query_terms(&req.query, case_sensitive)
+    };
 
     let out_path = match req.output_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         Some(p) => PathBuf::from(p),
@@ -625,7 +808,27 @@ pub fn native_log_export_filtered(req: LogExportRequest) -> Result<LogExportResu
     let mut line_no = 0usize;
     let mut matched_lines = 0usize;
     let mut bytes_written = 0u64;
+    let mut before_buf: VecDeque<LogLineRow> = VecDeque::with_capacity(ctx_lines);
+    let mut after_remaining = 0usize;
+    let mut last_written_line = 0usize;
     let le = idx.charset == "utf-16le";
+
+    let mut write_row = |row: &LogLineRow| -> Result<(), String> {
+        if row.line_no <= last_written_line {
+            return Ok(());
+        }
+        last_written_line = row.line_no;
+        let line_out = if include_ln {
+            format!("{}: {}\n", row.line_no, row.text)
+        } else {
+            format!("{}\n", row.text)
+        };
+        writer
+            .write_all(line_out.as_bytes())
+            .map_err(|e| format!("写入导出文件失败: {}", e))?;
+        bytes_written += line_out.len() as u64;
+        Ok(())
+    };
 
     loop {
         raw.clear();
@@ -641,19 +844,23 @@ pub fn native_log_export_filtered(req: LogExportRequest) -> Result<LogExportResu
         }
         line_no += 1;
         let text = decode_line_bytes(&raw, &idx.charset);
-        let hit = line_matches_query(&text, &terms, case_sensitive);
+        let hit = line_matches_query(&text, &terms, case_sensitive, match_mode, compiled_re.as_ref());
         let keep = if invert { !hit } else { hit };
         if keep {
             matched_lines += 1;
-            let line_out = if include_ln {
-                format!("{}: {}\n", line_no, text)
-            } else {
-                format!("{}\n", text)
-            };
-            writer
-                .write_all(line_out.as_bytes())
-                .map_err(|e| format!("写入导出文件失败: {}", e))?;
-            bytes_written += line_out.len() as u64;
+            while let Some(prev_row) = before_buf.pop_front() {
+                write_row(&prev_row)?;
+            }
+            write_row(&LogLineRow { line_no, text })?;
+            after_remaining = ctx_lines;
+        } else if after_remaining > 0 {
+            write_row(&LogLineRow { line_no, text })?;
+            after_remaining -= 1;
+        } else if ctx_lines > 0 {
+            if before_buf.len() >= ctx_lines {
+                before_buf.pop_front();
+            }
+            before_buf.push_back(LogLineRow { line_no, text });
         }
     }
     writer.flush().map_err(|e| format!("刷新导出文件失败: {}", e))?;
@@ -661,6 +868,165 @@ pub fn native_log_export_filtered(req: LogExportRequest) -> Result<LogExportResu
     Ok(LogExportResult {
         output_path: out_path.to_string_lossy().to_string(),
         matched_lines,
+        bytes_written,
+        elapsed_ms: t0.elapsed().as_millis() as u64,
+    })
+}
+
+fn default_terminal_logs_dir() -> PathBuf {
+    #[cfg(target_os = "windows")]
+    let base = std::env::var_os("USERPROFILE")
+        .map(PathBuf::from)
+        .map(|p| p.join("Downloads"))
+        .unwrap_or_else(std::env::temp_dir);
+    #[cfg(not(target_os = "windows"))]
+    let base = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .map(|p| p.join("Downloads"))
+        .unwrap_or_else(std::env::temp_dir);
+    base.join("NetPulse-Logs")
+}
+
+/// Lists up to 12 most recent terminal/config log files from NetPulse's default log directory.
+pub fn native_log_list_recent_logs() -> Vec<RecentLogFileEntry> {
+    let dir = default_terminal_logs_dir();
+    let Ok(entries) = fs::read_dir(&dir) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(meta) = entry.metadata() else {
+            continue;
+        };
+        if !meta.is_file() {
+            continue;
+        }
+        let ext = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if !matches!(ext.as_str(), "log" | "txt" | "cfg" | "conf" | "out" | "csv") {
+            continue;
+        }
+        let modified_ms = meta
+            .modified()
+            .ok()
+            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0);
+        let file_name = path
+            .file_name()
+            .map(|s| s.to_string_lossy().to_string())
+            .unwrap_or_default();
+        out.push(RecentLogFileEntry {
+            path: path.to_string_lossy().to_string(),
+            file_name,
+            size_bytes: meta.len(),
+            modified_ms,
+        });
+    }
+    out.sort_by_key(|entry| std::cmp::Reverse(entry.modified_ms));
+    out.truncate(12);
+    out
+}
+
+/// Streams a file line-by-line and converts encoding (e.g. GBK <-> UTF-8 / UTF-8 BOM / UTF-16 LE)
+/// plus line endings (LF / CRLF) without loading the whole file into memory.
+pub fn native_log_convert_encoding(req: LogConvertRequest) -> Result<LogConvertResult, String> {
+    let t0 = Instant::now();
+    let pb = validate_existing_file(&req.path)?;
+    let (idx, _) = get_or_build_index(&pb, req.source_charset.as_deref())?;
+    let target_cs = normalize_charset(&req.target_charset);
+    let use_crlf = req
+        .line_ending
+        .as_deref()
+        .is_some_and(|s| s.eq_ignore_ascii_case("crlf"));
+    let eol = if use_crlf { "\r\n" } else { "\n" };
+
+    let out_path = match req.output_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(p) => PathBuf::from(p),
+        None => {
+            let stem = pb
+                .file_stem()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_else(|| "converted".to_string());
+            let ext = pb
+                .extension()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_else(|| "log".to_string());
+            let suffix = target_cs.replace('-', "");
+            pb.with_file_name(format!("{}.{}.{}", stem, suffix, ext))
+        }
+    };
+    if out_path == pb {
+        return Err("转码输出路径不能与源文件相同".to_string());
+    }
+    if let Some(parent) = out_path.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent).map_err(|e| format!("创建输出目录失败: {}", e))?;
+        }
+    }
+
+    let in_file = File::open(&pb).map_err(|e| format!("打开源文件失败: {}", e))?;
+    let mut reader = BufReader::with_capacity(SCAN_BUF_SIZE, in_file);
+    let out_file = File::create(&out_path).map_err(|e| format!("创建输出文件失败: {}", e))?;
+    let mut writer = BufWriter::with_capacity(SCAN_BUF_SIZE, out_file);
+    let mut bytes_written = 0u64;
+
+    if target_cs == "utf-8-bom" {
+        writer.write_all(&[0xEF, 0xBB, 0xBF]).map_err(|e| format!("写入 BOM 失败: {e}"))?;
+        bytes_written += 3;
+    } else if target_cs == "utf-16le" {
+        writer.write_all(&[0xFF, 0xFE]).map_err(|e| format!("写入 UTF-16 BOM 失败: {e}"))?;
+        bytes_written += 2;
+    }
+
+    let mut raw = Vec::with_capacity(256);
+    let mut lines_converted = 0usize;
+    let src_le = idx.charset == "utf-16le";
+
+    loop {
+        raw.clear();
+        let n = if idx.is_utf16 {
+            read_utf16_line(&mut reader, src_le, &mut raw)?
+        } else {
+            reader
+                .read_until(b'\n', &mut raw)
+                .map_err(|e| format!("读取源文件失败: {}", e))?
+        };
+        if n == 0 {
+            break;
+        }
+        lines_converted += 1;
+        let text = decode_line_bytes(&raw, &idx.charset);
+        let full = format!("{text}{eol}");
+        match target_cs.as_str() {
+            "gb18030" => {
+                let (encoded, _, _) = GB18030.encode(&full);
+                writer.write_all(&encoded).map_err(|e| format!("写入失败: {e}"))?;
+                bytes_written += encoded.len() as u64;
+            }
+            "utf-16le" => {
+                for u in full.encode_utf16() {
+                    writer.write_all(&u.to_le_bytes()).map_err(|e| format!("写入失败: {e}"))?;
+                    bytes_written += 2;
+                }
+            }
+            _ => {
+                writer.write_all(full.as_bytes()).map_err(|e| format!("写入失败: {e}"))?;
+                bytes_written += full.len() as u64;
+            }
+        }
+    }
+    writer.flush().map_err(|e| format!("刷新输出文件失败: {e}"))?;
+
+    Ok(LogConvertResult {
+        output_path: out_path.to_string_lossy().to_string(),
+        source_charset: idx.charset,
+        target_charset: target_cs,
+        lines_converted,
         bytes_written,
         elapsed_ms: t0.elapsed().as_millis() as u64,
     })
@@ -741,6 +1107,8 @@ mod tests {
             case_sensitive: Some(true),
             invert_match: Some(false),
             max_preview: Some(100),
+            match_mode: None,
+            context_lines: None,
         })
         .unwrap();
         assert_eq!(filtered.total_scanned, 4_500);
@@ -758,6 +1126,8 @@ mod tests {
             case_sensitive: Some(true),
             invert_match: Some(false),
             include_line_numbers: Some(true),
+            match_mode: None,
+            context_lines: None,
         })
         .unwrap();
         assert_eq!(exp.matched_lines, 4);
@@ -785,6 +1155,86 @@ mod tests {
         assert_eq!(meta.total_lines, 3);
         assert_eq!(meta.preview_lines[0].text, "sysname 核心交换机-01");
         assert_eq!(meta.preview_lines[2].text, " description 上联核心防火墙");
+
+        let _ = fs::remove_file(&p);
+    }
+
+    #[test]
+    fn supports_and_wildcard_and_context_lines_filtering() {
+        let p = temp_file("ctx_wildcard.log");
+        let content = [
+            "line 1 boot",
+            "line 2 interface Gi0/0/1 up",
+            "line 3 [ERR] interface Gi0/0/2 down",
+            "line 4 [ERR] interface Gi0/0/3 down",
+            "line 5 recovery started",
+            "line 6 all clear",
+        ]
+        .join("\n");
+        fs::write(&p, content.as_bytes()).unwrap();
+
+        assert!(wildcard_match("gi0/0/?*down$", "line 3 [err] interface gi0/0/2 down"));
+        assert!(!wildcard_match("^interface*", "line 2 interface gi0/0/1 up"));
+        assert!(wildcard_match("^line 2*", "line 2 interface gi0/0/1 up"));
+
+        // AND mode requires both terms
+        let and_res = native_log_filter(LogFilterRequest {
+            path: p.to_string_lossy().to_string(),
+            query: "ERR | Gi0/0/3".to_string(),
+            forced_charset: None,
+            case_sensitive: Some(false),
+            invert_match: Some(false),
+            max_preview: Some(100),
+            match_mode: Some("and".to_string()),
+            context_lines: Some(0),
+        })
+        .unwrap();
+        assert_eq!(and_res.total_matched, 1);
+        assert_eq!(and_res.matches[0].line_no, 4);
+
+        // Wildcard + ±1 context lines around adjacent lines 3 and 4 -> lines 2,3,4,5 without duplicates
+        let ctx_res = native_log_filter(LogFilterRequest {
+            path: p.to_string_lossy().to_string(),
+            query: "gi0/0/?*down$".to_string(),
+            forced_charset: None,
+            case_sensitive: Some(false),
+            invert_match: Some(false),
+            max_preview: Some(100),
+            match_mode: Some("wildcard".to_string()),
+            context_lines: Some(1),
+        })
+        .unwrap();
+        assert_eq!(ctx_res.total_matched, 2);
+        let line_nos: Vec<usize> = ctx_res.matches.iter().map(|r| r.line_no).collect();
+        assert_eq!(line_nos, vec![2, 3, 4, 5]);
+
+        // Regex mode
+        let re_res = native_log_filter(LogFilterRequest {
+            path: p.to_string_lossy().to_string(),
+            query: r"Gi0/0/[23]\s+down$".to_string(),
+            forced_charset: None,
+            case_sensitive: Some(false),
+            invert_match: Some(false),
+            max_preview: Some(100),
+            match_mode: Some("regex".to_string()),
+            context_lines: Some(0),
+        })
+        .unwrap();
+        assert_eq!(re_res.total_matched, 2);
+
+        // Encoding conversion: UTF-8 -> GBK
+        let gbk_out = temp_file("converted_gbk.log");
+        let conv = native_log_convert_encoding(LogConvertRequest {
+            path: p.to_string_lossy().to_string(),
+            output_path: Some(gbk_out.to_string_lossy().to_string()),
+            source_charset: None,
+            target_charset: "gb18030".to_string(),
+            line_ending: Some("crlf".to_string()),
+        })
+        .unwrap();
+        assert_eq!(conv.lines_converted, 6);
+        assert_eq!(conv.target_charset, "gb18030");
+        let _ = fs::remove_file(&gbk_out);
 
         let _ = fs::remove_file(&p);
     }

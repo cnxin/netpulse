@@ -11,25 +11,20 @@
   <strong>分支说明：</strong>本分支（<code>v3</code>）为 v3.0 Rust 重构开发分支；稳定正式版（Flutter <code>v2.11.3</code>）继续保留在 <a href="https://github.com/cnxin/netpulse/tree/main"><code>main</code></a> 分支。
 </p>
 
-## 当前已实现能力（`v3.0.0-alpha.3` · 五端全平台 · 30 个工具）
+## 当前已实现能力（`v3.0.0-alpha.21` · 五端全平台 + 无头 CLI/TUI · 46 个工具）
 
-- **五端同源发布**：支持 **Windows x64（单文件 `.exe` + NSIS）** · **macOS Apple Silicon（`.app`）** · **Linux x86_64（`.deb` + 二进制）** · **Android arm64（正式签名 `.apk`）** · **iOS arm64（无签名 `.ipa`）**。
-
-- **统一前端架构（30 个工具）**：完整整合原 Web 全部 **20 个纯离线/在线工具**（配置对比 Diff、20 项安全体检 Lint、10 厂商 156 条 CLI 速查、CyberChef 风格配方管道、子网/VLSM/CIDR、IP/MAC 换算含华为 `0835-712e-4913` 格式、光功率、HAR 分析、正则等），并内置 **10 个 Rust 原生桌面工具**。
-- **Rust 原生网络引擎（`src-tauri/src/net/` · 22 个 IPC 命令）**：
-  - **连通诊断**：零配置真实 ICMP Ping、任意端口 TCPing（22/3306/6379 等）、免 root 逐跳路由追踪（Traceroute）。
-  - **SSL / TLS 证书检测**：纯 Rust `tokio-rustls` + `x509-parser` 握手解析完整证书链、到期天数、SAN、SHA-256 指纹，支持指定 SNI、回源 IP 与批量巡检。
-  - **HTTP 细分耗时诊断**：手动精确拆解 DNS / TCP / TLS / TTFB / 下载全阶段瀑布条与最多 5 跳重定向链，支持强制解析 IP。
-  - **本机网络、路由与监听端口**：跨平台读取网卡 IPv4/IPv6/MAC、默认网关、完整系统路由表、进程监听端口（含 PID 与进程名）、系统代理与 ARP 表。
-  - **TCP 端口扫描 & 局域网设备扫描**：Tokio 异步高并发端口扫描（+Banner 抓取）与子网扫描（TCP + 系统 ARP + 离线 OUI）。
-  - **代理连通测试（HTTP / HTTPS / SOCKS5）**：代理握手延迟、多目标并发验证与出口 IP 检测（认证凭据仅存内存）。
-  - **全局后台掉线监控与 Webhook 告警**：切页不中断巡检、顶栏实时状态胶囊、飞书/钉钉/企业微信/通用 JSON Webhook 自动推送与 CSV 导出。
-  - **Socket 调试助手 / 路径 MTU / WOL 唤醒**：原生 TCP/TLS/UDP 报文收发（UTF-8 & Hex）、DF 不分片二分探测 Path MTU（支持 9000 巨帧）与标准 102 字节 WOL 魔术包唤醒。
-  - **无 CORS API 调试 & 站点连通**：桌面端自动经由 Rust `reqwest (rustls-tls)` 转发，返回真实 HTTP 状态码并支持系统代理。
-- **Arke 风格 Rust 单文件进程内自更新（`src-tauri/src/updater.rs`）**：
-  - 支持官方 `api.github.com` 资产摘要与 `SHA256SUMS.txt` 双源校验 + 国内 HTTPS 加速镜像；
-  - Windows 单文件 `netpulse.exe` 进程内原子改名替换（`netpulse.exe` → `netpulse.exe.old`）+ **1.5 秒健康检查与失败秒级回滚**；
-  - 零 PowerShell、零外部更新进程、启动自动清理残留 `.old` 与过期缓存包。
+- **五端桌面/移动 + 独立 CLI/TUI 同源发布**：
+  - GUI 客户端支持 **Windows x64（单文件 `.exe` + NSIS）** · **macOS Apple Silicon（`.app`）** · **Linux x86_64（`.deb` + 二进制）** · **Android arm64（正式签名 `.apk`）** · **iOS arm64（无签名 `.ipa`）**；
+  - 独立无头命令行工具 **`netpulse-cli`**（含 `netpulse tui` 全屏交互工作台），提供 Windows x64 / macOS arm64 / Linux musl x86_64 & aarch64 静态二进制，支持 `--json` / `--jsonl` / `--csv` 自动化集成。
+- **统一前端架构（46 个网络诊断与运维工具）**：
+  - **链路诊断与测速**：真实 ICMP Ping（支持自定义包大小 Payload 与 TTL）、任意端口 TCPing、多目标红绿灯批量 Ping + 同屏延迟叠加对比图 + 资产台账导入 + 机房声效告警、并发流式 MTR、双端 TCP/UDP 测速 & iperf3 封装、TWAMP-Light、路径 MTU、插网线 10 秒全链路体检。
+  - **抓包与协议调试（NetPulse Shark）**：本机 Npcap/libpcap 实时抓包、SSH 远端 tcpdump 流式抓包、离线 PCAP/PCAPNG 分析、科来式专家体检与通信热力矩阵、数据帧构造器 + **真实网卡 L2 发包（`pcap_sendpacket`）**、**PCAP 流量回放（Packet Player）**、零证书 HTTP 抓包代理与 Socket 收发调试。
+  - **设备运维与割接**：纯 Rust 多协议终端（SSH / Telnet / 串口 / SFTP / 隧道 / 实时 Linux 仪表盘 / 自动录屏日志）、割接巡检单与多设备批量运维、**配置与大日志工作台**（Rust 流式原生拖拽秒开数 GB 日志、GBK/UTF-8/UTF-16 零乱码、OR/AND/通配符与上下文过滤、多厂商语法高亮、批配生成、文本清洗、Hex 实时编码识别、一键联动 Lint/Diff）、配置对比 Diff、20 项安全体检 Lint、SNMPv1/v2c/v3 巡检、设备资产台账、全局后台掉线监控（声效 + Webhook 告警）。
+  - **网络发现、域名证书与计算速查**：局域网/端口/IP 资产矩阵扫描、mDNS/SSDP/Rogue DHCP 探测、TLS 证书链检测、HTTP 细分耗时、代理测试、子网/VLSM/CIDR 差集与路由冲突体检、批量 IPv4 模板、IP/MAC 换算（含华为 `0835-712e-4913`）、网卡 IP 方案一键切换、CyberChef 配方管道与 10 厂商 CLI 速查。
+- **Arke 风格 Rust 单文件进程内自更新（`crates/netpulse-core/src/updater.rs`）**：
+  - 支持官方 `api.github.com` 资产摘要与 `SHA256SUMS.txt` 双源校验 + 国内 HTTPS 加速镜像与系统代理；
+  - 支持 **取消下载、HTTP `Range` 断点续传、20 秒停滞检测自动重试、已校验缓存秒级复用**，彻底避免更新中断后二次下载卡死；
+  - Windows 单文件 `netpulse.exe` 进程内原子改名替换 + 健康检查与失败自动回滚，零 PowerShell。
 
 详细架构设计与分阶段路线图见 [docs/v3-architecture.md](docs/v3-architecture.md)。
 
@@ -38,7 +33,7 @@
 ### 前置依赖
 
 - **Node.js 20+**（推荐 22+）
-- **Rust stable 工具链**（`rustup`，`rustc >= 1.85`）
+- **Rust stable 工具链**（`rustup`，`rustc >= 1.89`）
 - **平台系统依赖**：
   - macOS：Xcode Command Line Tools
   - Windows：MSVC Build Tools + 系统自带 WebView2 Runtime
@@ -58,30 +53,30 @@ npm run tauri dev
 
 # 4. 运行前后端单元测试
 npm test
-cargo test --manifest-path src-tauri/Cargo.toml
+cargo test --manifest-path crates/netpulse-core/Cargo.toml --lib
+cargo check --workspace
+cargo check --manifest-path src-tauri/Cargo.toml
 
-# 5. 构建桌面生产包
+# 5. 构建桌面生产包 / 独立 CLI
 npm run tauri build
+cargo build --release -p netpulse-cli
 ```
 
 ## 目录结构
 
 ```text
 netpulse (branch: v3)
-├── src/                      # 统一 React 18 + TypeScript 前端
+├── crates/
+│   ├── netpulse-core/        # 共享 Rust 原生引擎（网络探测、抓包、终端、大日志索引、自更新）
+│   └── netpulse-cli/         # 无头 CLI + ratatui 全屏交互 TUI（ping/log/shark/ssh/snmp/clock 等）
+├── src/                      # 统一 React 18 + TypeScript 前端（46 个工具）
 │   ├── services/nativeBridge.ts  # Tauri v2 IPC 类型安全桥接层
-│   ├── pages/
-│   │   ├── ProbePage.tsx         # Rust 原生 Ping / TCPing / Traceroute
-│   │   ├── SettingsPage.tsx      # 设置与 Rust 原生自更新面板
-│   │   └── tools/                # 23 个工具（含 LanScan / PortScan / SysInfo）
+│   ├── pages/                    # 概览 / 连通诊断 / 设置与更新 / tools/*
 │   └── utils/                    # 纯离线算法与测试工具库
-├── src-tauri/                # Tauri v2 + Rust 后端
-│   ├── src/net/                  # ping / tcping / traceroute / scanner / sysinfo / http_proxy
-│   ├── src/updater.rs            # Arke 风格单文件自更新与双源 SHA-256 校验
-│   └── capabilities/             # Tauri v2 最小权限能力配置
+├── src-tauri/                # Tauri v2 桌面/移动端壳层与 IPC 路由
 ├── tests/                    # Node 原生单测
 ├── docs/v3-architecture.md   # v3.0 架构与路线图文档
-└── .github/workflows/ci-v3.yml   # Windows / macOS / Linux 多平台 CI
+└── .github/workflows/ci-v3.yml   # Windows / macOS / Linux / Android / iOS / CLI 全平台 CI
 ```
 
 ## 开源许可

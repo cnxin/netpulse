@@ -10,6 +10,7 @@ import {
 import { consumeDiffHandoff } from '../../utils/terminalHelpers';
 import { CopyButton, PageHeader, Pill, Banner } from '../../components/ui';
 import { FileDropZone } from '../../components/FileDropZone';
+import { HighlightedConfigLine } from '../../components/HighlightedConfig';
 import { useApp } from '../../context/AppContext';
 import { readFileTextSmart } from '../../utils/textEncoding';
 
@@ -39,16 +40,18 @@ interface GigabitEthernet0/0/1
 #
 ip route-static 0.0.0.0 0.0.0.0 10.0.0.1`;
 
-const renderSpans = (text: string | undefined, spans: DiffSpan[], markBg: string) => {
+const renderSpans = (text: string | undefined, spans: DiffSpan[], markBg: string, highlight = true) => {
   if (!text) return ' ';
-  if (!spans.length) return text;
+  if (!spans.length) return <HighlightedConfigLine text={text} enabled={highlight} />;
   return spans.map((sp, i) =>
     sp.changed ? (
       <mark key={i} style={{ background: markBg, color: 'inherit', borderRadius: 2, fontWeight: 700, padding: '0 1px' }}>
         {sp.text}
       </mark>
     ) : (
-      <React.Fragment key={i}>{sp.text}</React.Fragment>
+      <React.Fragment key={i}>
+        <HighlightedConfigLine text={sp.text} enabled={highlight} />
+      </React.Fragment>
     ),
   );
 };
@@ -69,6 +72,7 @@ export const ConfigDiffPage: React.FC = () => {
   const [ignoreSecrets, setIgnoreSecrets] = useState(false);
   const [customRegex, setCustomRegex] = useState('');
   const [onlyChanges, setOnlyChanges] = useState(false);
+  const [syntaxHighlight, setSyntaxHighlight] = useState(true);
   const [foldContext, setFoldContext] = useState(true);
   const [expandedFolds, setExpandedFolds] = useState<Set<number>>(new Set());
   const [showDraft, setShowDraft] = useState(false);
@@ -252,6 +256,7 @@ export const ConfigDiffPage: React.FC = () => {
             <button type="button" className={`chip${ignoreExtraWhitespace ? ' active' : ''}`} onClick={() => setIgnoreExtraWhitespace((v) => !v)}>忽略空白</button>
             <button type="button" className={`chip${ignoreCase ? ' active' : ''}`} onClick={() => setIgnoreCase((v) => !v)}>忽略大小写</button>
             <button type="button" className={`chip${ignoreSecrets ? ' active' : ''}`} onClick={() => setIgnoreSecrets((v) => !v)}>忽略密文行</button>
+            <button type="button" className={`chip${syntaxHighlight ? ' active' : ''}`} onClick={() => setSyntaxHighlight((v) => !v)}>语法高亮</button>
           </div>
           <div className="row-wrap" style={{ gap: 6, alignItems: 'center' }}>
             <Pill tone="ok" mono>+{res.added}</Pill>
@@ -309,9 +314,9 @@ export const ConfigDiffPage: React.FC = () => {
                 return (
                   <div key={item.rowIndex} id={`np-diff-r-${item.rowIndex}`} style={{ display: 'grid', gridTemplateColumns: '42px minmax(0,1fr) 42px minmax(0,1fr)', borderBottom: '1px solid var(--border)' }}>
                     <span style={{ textAlign: 'right', padding: '1px 6px', color: 'var(--muted)', background: 'var(--surface-2)', userSelect: 'none' }}>{r.leftLine ?? ''}</span>
-                    <span style={{ padding: '1px 8px', background: lBg, whiteSpace: 'pre-wrap', wordBreak: 'break-all', borderRight: '1px solid var(--border)' }}>{renderSpans(r.leftText, r.leftSpans, 'rgba(239,68,68,0.28)')}</span>
+                    <span style={{ padding: '1px 8px', background: lBg, whiteSpace: 'pre-wrap', wordBreak: 'break-all', borderRight: '1px solid var(--border)' }}>{renderSpans(r.leftText, r.leftSpans, 'rgba(239,68,68,0.28)', syntaxHighlight)}</span>
                     <span style={{ textAlign: 'right', padding: '1px 6px', color: 'var(--muted)', background: 'var(--surface-2)', userSelect: 'none' }}>{r.rightLine ?? ''}</span>
-                    <span style={{ padding: '1px 8px', background: rBg, whiteSpace: 'pre-wrap', wordBreak: 'break-all' }}>{renderSpans(r.rightText, r.rightSpans, 'rgba(34,197,94,0.28)')}</span>
+                    <span style={{ padding: '1px 8px', background: rBg, whiteSpace: 'pre-wrap', wordBreak: 'break-all' }}>{renderSpans(r.rightText, r.rightSpans, 'rgba(34,197,94,0.28)', syntaxHighlight)}</span>
                   </div>
                 );
               }
@@ -338,7 +343,7 @@ export const ConfigDiffPage: React.FC = () => {
                       <span style={{ width: 34, textAlign: 'right', paddingRight: 6, color: 'var(--muted)', userSelect: 'none' }}>{ln.lnA ?? ''}</span>
                       <span style={{ width: 34, textAlign: 'right', paddingRight: 6, color: 'var(--muted)', userSelect: 'none' }}>{ln.lnB ?? ''}</span>
                       <span style={{ width: 14, fontWeight: 700, color: ln.k === '+' ? 'var(--ok)' : ln.k === '-' ? 'var(--err)' : 'var(--muted)' }}>{ln.k}</span>
-                      <span style={{ flex: 1 }}>{renderSpans(ln.t, ln.sp, ln.mk)}</span>
+                      <span style={{ flex: 1 }}>{renderSpans(ln.t, ln.sp, ln.mk, syntaxHighlight)}</span>
                     </div>
                   ))}
                 </div>

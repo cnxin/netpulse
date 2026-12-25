@@ -257,6 +257,8 @@ export interface SharkTimelinePoint {
   deltaMs: number;
   src: string;
   dst: string;
+  direction: 'a2b' | 'b2a';
+  isTurnaround: boolean;
   length: number;
   protocol: string;
   expert: string | null;
@@ -265,11 +267,16 @@ export interface SharkTimelinePoint {
 
 export interface SharkStreamTimeline {
   streamKey: string;
+  endpointA: string;
+  endpointB: string;
   packetCount: number;
   durationMs: number;
   maxGapMs: number;
   maxGapPacketNo: number | null;
   avgGapMs: number;
+  handshakeRttMs: number | null;
+  avgNetworkGapMs: number;
+  avgAppTurnaroundMs: number;
   anomalyCount: number;
   points: SharkTimelinePoint[];
 }
@@ -288,6 +295,9 @@ export function analyzeSharkColasoft(packets: SharkPacketSummary[]): SharkColaso
   let icmpUnreach = 0;
   let arpCount = 0;
   let synOnlyCount = 0;
+  let http5xxCount = 0;
+  let cleartextCount = 0;
+  const arpIpMacs = new Map<string, Set<string>>();
 
   const protoMap = new Map<string, { count: number; bytes: number }>();
   const nodeBytes = new Map<string, number>();
@@ -310,8 +320,30 @@ export function analyzeSharkColasoft(packets: SharkPacketSummary[]): SharkColaso
     else if (p.expert === 'icmp_unreach') icmpUnreach += 1;
 
     const upProto = p.protocol.toUpperCase();
-    if (upProto === 'ARP') arpCount += 1;
+    if (upProto === 'ARP') {
+      arpCount += 1;
+      const arpReply = /\b(\d{1,3}(?:\.\d{1,3}){3})\s+is\s+at\s+([0-9a-f:]{17}|[0-9a-f-]{14})/i.exec(p.info);
+      if (arpReply) {
+        const set = arpIpMacs.get(arpReply[1]) ?? new Set<string>();
+        set.add(arpReply[2].toLowerCase());
+        arpIpMacs.set(arpReply[1], set);
+      }
+    }
     if (/\bSYN\b/.test(p.info) && !/\bACK\b/.test(p.info)) synOnlyCount += 1;
+    if (/\bHTTP\/1\.[01]\s+5\d{2}\b|\b50[0234]\s+(?:Internal|Bad|Service|Gateway)/i.test(p.info)) {
+      http5xxCount += 1;
+    }
+    if (
+      upProto === 'TELNET' ||
+      upProto === 'FTP' ||
+      p.dstPort === 23 ||
+      p.srcPort === 23 ||
+      p.dstPort === 21 ||
+      p.srcPort === 21 ||
+      /Authorization:\s*Basic/i.test(p.info)
+    ) {
+      cleartextCount += 1;
+    }
 
     const pm = protoMap.get(p.protocol) ?? { count: 0, bytes: 0 };
     pm.count += 1;
@@ -474,6 +506,49 @@ export function analyzeSharkColasoft(packets: SharkPacketSummary[]): SharkColaso
     });
   }
 
+  const arpConflictIps = Array.from(arpIpMacs.entries()).filter(([, macs]) => macs.size > 1);
+  if (arpConflictIps.length > 0) {
+    penalty += 25;
+    findings.push({
+      id: 'arp_spoof',
+      severity: 'err',
+      title: `检测到 ARP IP-MAC 地址冲突 / 疑似 ARP 欺骗（${arpConflictIps.length} 个 IP）`,
+      count: arpConflictIps.length,
+      ratioPct: pct(arpCount),
+      filterExpr: 'arp',
+      cause: `同一 IP（如 ${arpConflictIps[0][0]}）在抓包周期内宣告了多个不同 MAC 地址，可能存在私接设备 IP 冲突或局域网 ARP 中间人欺骗。`,
+      advice: '立即在接入交换机核查对应 IP 的 MAC 地址表漂移记录，并开启 DAI（动态 ARP 检测）与 DHCP Snooping。',
+    });
+  }
+
+  if (http5xxCount > 0) {
+    penalty += 14;
+    findings.push({
+      id: 'http_5xx',
+      severity: 'err',
+      title: '检测到 HTTP 5xx 服务端错误响应',
+      count: http5xxCount,
+      ratioPct: pct(http5xxCount),
+      filterExpr: 'http',
+      cause: '应用后端异常崩溃、网关超时（504）或上游服务不可用（502/503），属于业务/服务端故障而非底层链路丢包。',
+      advice: '定位返回 5xx 的目的服务端 IP 与请求 URI，同步排查负载均衡健康检查与应用错误日志。',
+    });
+  }
+
+  if (cleartextCount > 0) {
+    penalty += 6;
+    findings.push({
+      id: 'cleartext_proto',
+      severity: 'warn',
+      title: '检测到明文敏感管理/传输协议（Telnet / FTP / Basic 认证）',
+      count: cleartextCount,
+      ratioPct: pct(cleartextCount),
+      filterExpr: 'telnet || port == 23 || port == 21',
+      cause: '网段内存在未加密的远程管理或文件传输流量，口令与配置内容在镜像口/同网段下可直接还原。',
+      advice: '建议切换为 SSHv2 / SFTP / HTTPS 加密通道，并在交换机/防火墙关闭明文服务端口。',
+    });
+  }
+
   const sevOrder = { err: 0, warn: 1, info: 2 };
   findings.sort((a, b) => sevOrder[a.severity] - sevOrder[b.severity] || b.count - a.count);
 
@@ -552,20 +627,51 @@ export function analyzeStreamTimeline(
   streamKey: string,
 ): SharkStreamTimeline {
   const streamPkts = packets.filter((p) => p.streamKey === streamKey);
+  const endpointA = streamPkts[0]?.src ?? 'Client';
+  const endpointB = streamPkts[0]?.dst ?? 'Server';
   const points: SharkTimelinePoint[] = [];
   let maxGapMs = 0;
   let maxGapPacketNo: number | null = null;
   let totalGapMs = 0;
   let anomalyCount = 0;
+  let handshakeRttMs: number | null = null;
+  let netGapSum = 0;
+  let netGapCnt = 0;
+  let appGapSum = 0;
+  let appGapCnt = 0;
 
   for (let i = 0; i < streamPkts.length; i++) {
     const p = streamPkts[i];
     const deltaMs = i === 0 ? 0 : Math.max(0, (p.relSec - streamPkts[i - 1].relSec) * 1000);
+    const direction: 'a2b' | 'b2a' = p.src === endpointA ? 'a2b' : 'b2a';
+    const prevDir: 'a2b' | 'b2a' | null = i === 0 ? null : streamPkts[i - 1].src === endpointA ? 'a2b' : 'b2a';
+    const isTurnaround = prevDir !== null && prevDir !== direction;
+
+    if (
+      handshakeRttMs === null &&
+      i > 0 &&
+      direction === 'b2a' &&
+      /\bSYN\b/i.test(streamPkts[i - 1].info) &&
+      /\bSYN\b/i.test(p.info) &&
+      /\bACK\b/i.test(p.info)
+    ) {
+      handshakeRttMs = Math.round(deltaMs * 100) / 100;
+    }
+
+    if (i > 0) {
+      totalGapMs += deltaMs;
+      if (isTurnaround && direction === 'b2a') {
+        appGapSum += deltaMs;
+        appGapCnt += 1;
+      } else {
+        netGapSum += deltaMs;
+        netGapCnt += 1;
+      }
+    }
     if (deltaMs > maxGapMs) {
       maxGapMs = deltaMs;
       maxGapPacketNo = p.no;
     }
-    if (i > 0) totalGapMs += deltaMs;
     if (p.expert) anomalyCount += 1;
     points.push({
       no: p.no,
@@ -573,6 +679,8 @@ export function analyzeStreamTimeline(
       deltaMs: Math.round(deltaMs * 100) / 100,
       src: p.src,
       dst: p.dst,
+      direction,
+      isTurnaround,
       length: p.length,
       protocol: p.protocol,
       expert: p.expert,
@@ -586,17 +694,119 @@ export function analyzeStreamTimeline(
       : 0;
   const avgGapMs =
     streamPkts.length > 1 ? Math.round((totalGapMs / (streamPkts.length - 1)) * 100) / 100 : 0;
+  const avgNetworkGapMs = netGapCnt > 0 ? Math.round((netGapSum / netGapCnt) * 100) / 100 : 0;
+  const avgAppTurnaroundMs = appGapCnt > 0 ? Math.round((appGapSum / appGapCnt) * 100) / 100 : 0;
 
   return {
     streamKey,
+    endpointA,
+    endpointB,
     packetCount: streamPkts.length,
     durationMs,
     maxGapMs: Math.round(maxGapMs * 100) / 100,
     maxGapPacketNo,
     avgGapMs,
+    handshakeRttMs,
+    avgNetworkGapMs,
+    avgAppTurnaroundMs,
     anomalyCount,
     points,
   };
+}
+
+function escapeHtml(raw: string): string {
+  return raw
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+export function formatSharkDiagnosisHtml(
+  report: SharkColasoftReport,
+  sourceLabel = 'NetPulse Shark 抓包会话',
+): string {
+  const fmtBytes = (n: number) =>
+    n >= 1024 * 1024 ? `${(n / (1024 * 1024)).toFixed(2)} MB` : n >= 1024 ? `${(n / 1024).toFixed(1)} KB` : `${n} B`;
+  const scoreColor =
+    report.healthScore >= 90 ? '#10b981' : report.healthScore >= 75 ? '#2563eb' : report.healthScore >= 55 ? '#f59e0b' : '#ef4444';
+  const findingsHtml =
+    report.findings.length === 0
+      ? '<p style="color:#059669;font-weight:600">未检测到明显链路或协议异常，当前抓包会话健康。</p>'
+      : report.findings
+          .map((f) => {
+            const border = f.severity === 'err' ? '#ef4444' : f.severity === 'warn' ? '#f59e0b' : '#2563eb';
+            return `<div style="border:1px solid #e2e8f0;border-left:4px solid ${border};border-radius:8px;padding:12px 14px;margin-bottom:10px;background:#fff">
+  <div style="font-weight:700;font-size:14px;margin-bottom:4px">${escapeHtml(f.title)} <span style="color:${border};font-family:monospace">(${f.count} 包 · ${f.ratioPct}%)</span></div>
+  <div style="font-size:12.5px;color:#334155;margin-bottom:3px"><strong>可能根因：</strong>${escapeHtml(f.cause)}</div>
+  <div style="font-size:12.5px;color:#0f172a"><strong>排障建议：</strong>${escapeHtml(f.advice)} <code style="background:#f1f5f9;padding:1px 5px;border-radius:4px">${escapeHtml(f.filterExpr)}</code></div>
+</div>`;
+          })
+          .join('\n');
+
+  const protoRows = report.protocols
+    .map(
+      (p) =>
+        `<tr><td>${escapeHtml(p.protocol)}</td><td style="text-align:right">${p.count}</td><td style="text-align:right">${p.pct}%</td><td style="text-align:right">${fmtBytes(p.bytes)}</td></tr>`,
+    )
+    .join('\n');
+
+  const convRows = report.conversations
+    .slice(0, 12)
+    .map(
+      (c) =>
+        `<tr><td style="font-family:monospace">${escapeHtml(c.endpointA)}</td><td style="font-family:monospace">${escapeHtml(c.endpointB)}</td><td>${escapeHtml(c.topProto)}</td><td style="text-align:right">${c.packets}</td><td style="text-align:right">${fmtBytes(c.bytes)}</td><td style="text-align:right;color:${c.anomalies > 0 ? '#ef4444' : '#64748b'}">${c.anomalies}</td></tr>`,
+    )
+    .join('\n');
+
+  return `<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>NetPulse Shark 抓包专家诊断报告</title>
+<style>
+  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background: #f8fafc; color: #0f172a; margin: 0; padding: 28px; line-height: 1.55; }
+  .wrap { max-width: 960px; margin: 0 auto; }
+  .hero { display: flex; justify-content: space-between; align-items: center; background: #fff; border: 1px solid #e2e8f0; border-radius: 12px; padding: 20px 24px; margin-bottom: 18px; }
+  .score { font-size: 36px; font-weight: 800; color: ${scoreColor}; font-family: ui-monospace, monospace; }
+  .grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin-bottom: 18px; }
+  .kpi { background: #fff; border: 1px solid #e2e8f0; border-radius: 10px; padding: 12px 14px; }
+  .kpi-l { font-size: 12px; color: #64748b; }
+  .kpi-v { font-size: 18px; font-weight: 700; margin-top: 2px; font-family: ui-monospace, monospace; }
+  h2 { font-size: 16px; margin: 20px 0 10px; }
+  table { width: 100%; border-collapse: collapse; background: #fff; border: 1px solid #e2e8f0; border-radius: 10px; overflow: hidden; font-size: 13px; }
+  th, td { padding: 8px 12px; border-bottom: 1px solid #f1f5f9; text-align: left; }
+  th { background: #f8fafc; color: #475569; font-weight: 600; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="hero">
+    <div>
+      <h1 style="margin:0 0 4px;font-size:20px">NetPulse Shark 网络抓包专家诊断报告</h1>
+      <div style="font-size:12.5px;color:#64748b">来源：${escapeHtml(sourceLabel)} · 生成时间：${escapeHtml(new Date().toLocaleString('zh-CN'))}</div>
+    </div>
+    <div style="text-align:right">
+      <div class="score">${report.healthScore} / 100</div>
+      <div style="font-size:13px;font-weight:700;color:${scoreColor}">${escapeHtml(report.grade)}</div>
+    </div>
+  </div>
+  <div class="grid">
+    <div class="kpi"><div class="kpi-l">总数据包</div><div class="kpi-v">${report.totalPackets.toLocaleString()}</div></div>
+    <div class="kpi"><div class="kpi-l">总流量</div><div class="kpi-v">${fmtBytes(report.totalBytes)}</div></div>
+    <div class="kpi"><div class="kpi-l">抓包时长</div><div class="kpi-v">${report.durationSec.toFixed(2)} s</div></div>
+    <div class="kpi"><div class="kpi-l">平均速率</div><div class="kpi-v">${report.avgPps.toFixed(1)} pps</div></div>
+  </div>
+  <h2>1. 专家故障诊断结论（${report.findings.length} 项）</h2>
+  ${findingsHtml}
+  <h2>2. 协议分布 Top ${report.protocols.length}</h2>
+  <table><thead><tr><th>协议</th><th style="text-align:right">包数</th><th style="text-align:right">占比</th><th style="text-align:right">字节量</th></tr></thead><tbody>${protoRows}</tbody></table>
+  <h2>3. Top 通信会话</h2>
+  <table><thead><tr><th>端点 A</th><th>端点 B</th><th>主协议</th><th style="text-align:right">包数</th><th style="text-align:right">流量</th><th style="text-align:right">异常包</th></tr></thead><tbody>${convRows}</tbody></table>
+</div>
+</body>
+</html>`;
 }
 
 export function formatSharkDiagnosisMarkdown(

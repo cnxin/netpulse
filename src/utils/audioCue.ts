@@ -84,6 +84,32 @@ export function playPingCue(kind: AudioCueKind, volume = 0.14): boolean {
   }
 }
 
+let lastTtsAt = 0;
+
+/**
+ * Optional browser / WebView TTS speech announcement (e.g. "核心交换机已断开" / "已恢复").
+ * Safely no-ops when SpeechSynthesis is unavailable and debounces rapid bursts.
+ */
+export function speakPingAnnouncement(text: string): boolean {
+  const clean = text.trim();
+  if (!clean || typeof window === 'undefined' || !('speechSynthesis' in window)) return false;
+  const now = Date.now();
+  if (now - lastTtsAt < 1800) return false;
+  lastTtsAt = now;
+  try {
+    const synth = window.speechSynthesis;
+    synth.cancel();
+    const utter = new SpeechSynthesisUtterance(clean);
+    utter.lang = 'zh-CN';
+    utter.rate = 1.08;
+    utter.volume = 0.9;
+    synth.speak(utter);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Decides which acoustic cue (if any) should fire given audio mode and previous/current reachability.
  */

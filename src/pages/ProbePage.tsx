@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronUp,
+  Database,
   Download,
   Play,
   RefreshCw,
@@ -18,6 +19,7 @@ import {
   parseMultiPingTargets,
   playPingCue,
   resolvePingCue,
+  speakPingAnnouncement,
   type MultiPingTargetSpec,
   type PingAudioMode,
 } from '../utils/audioCue';
@@ -60,6 +62,7 @@ import {
   parseHostPort,
 } from '../utils/format';
 import { Banner, CopyButton, LatencyChart, PageHeader, Pill, StatBox } from '../components/ui';
+import { STORAGE_ASSETS_KEY } from '../utils/terminalHelpers';
 import { AnimatedNumber } from '../components/AnimatedNumber';
 import { Tooltip } from '../components/Tooltip';
 
@@ -130,8 +133,235 @@ const HopSparkline: React.FC<{ values: Array<number | null>; maxMs: number }> = 
   );
 };
 
+const MULTI_SERIES_COLORS = ['#2563eb', '#10b981', '#f59e0b', '#ec4899', '#8b5cf6', '#06b6d4'];
+
+function exportSvgChart(
+  svgEl: SVGSVGElement | null,
+  filenameBase: string,
+  format: 'svg' | 'png',
+  onDone?: (msg: string) => void,
+) {
+  if (!svgEl) return;
+  const rootStyle = getComputedStyle(document.documentElement);
+  const bg = rootStyle.getPropertyValue('--surface').trim() || '#ffffff';
+  const clone = svgEl.cloneNode(true) as SVGSVGElement;
+  clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+  const vb = svgEl.getAttribute('viewBox') || '0 0 640 160';
+  const [, , vbW, vbH] = vb.split(/\s+/).map(Number);
+  const width = vbW || 640;
+  const height = vbH || 160;
+  clone.setAttribute('width', String(width));
+  clone.setAttribute('height', String(height));
+
+  let serialized = new XMLSerializer().serializeToString(clone);
+  // Resolve CSS var(--token) references so exported SVG/PNG renders identically outside the app
+  serialized = serialized.replace(/var\((--[a-zA-Z0-9_-]+)(?:,\s*([^)]+))?\)/g, (_m, varName: string, fb?: string) => {
+    const val = rootStyle.getPropertyValue(varName).trim();
+    return val || fb?.trim() || '#64748b';
+  });
+
+  if (format === 'svg') {
+    const withBg = serialized.replace(
+      /(<svg[^>]*>)/,
+      `$1<rect width="100%" height="100%" fill="${bg}" />`,
+    );
+    const blob = new Blob([withBg], { type: 'image/svg+xml;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${filenameBase}.svg`;
+    a.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    onDone?.(`已导出 ${filenameBase}.svg`);
+    return;
+  }
+
+  const withBg = serialized.replace(
+    /(<svg[^>]*>)/,
+    `$1<rect width="100%" height="100%" fill="${bg}" />`,
+  );
+  const img = new Image();
+  const svgBlob = new Blob([withBg], { type: 'image/svg+xml;charset=utf-8' });
+  const svgUrl = URL.createObjectURL(svgBlob);
+  img.onload = () => {
+    const scale = 2;
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.round(width * scale);
+    canvas.height = Math.round(height * scale);
+    const ctx = canvas.getContext('2d');
+    if (ctx) {
+      ctx.fillStyle = bg;
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.scale(scale, scale);
+      ctx.drawImage(img, 0, 0, width, height);
+      canvas.toBlob((pngBlob) => {
+        if (!pngBlob) return;
+        const pUrl = URL.createObjectURL(pngBlob);
+        const a = document.createElement('a');
+        a.href = pUrl;
+        a.download = `${filenameBase}.png`;
+        a.click();
+        window.setTimeout(() => URL.revokeObjectURL(pUrl), 1000);
+        onDone?.(`已导出 ${filenameBase}.png`);
+      }, 'image/png');
+    }
+    URL.revokeObjectURL(svgUrl);
+  };
+  img.src = svgUrl;
+}
+
+const MultiLatencyChart: React.FC<{ rows: MultiPingRow[]; onExported?: (msg: string) => void }> = ({ rows, onExported }) => {
+  const svgRef = useRef<SVGSVGElement | null>(null);
+  const series = rows.filter((r) => r.recentRtts.length > 0).slice(0, 6);
+  if (series.length === 0) return null;
+  const maxLen = Math.max(2, ...series.map((s) => s.recentRtts.length));
+  const allVals = series.flatMap((s) => s.recentRtts.filter((v): v is number => v !== null));
+  const ceilMs = Math.max(20, Math.ceil((allVals.length > 0 ? Math.max(...allVals) : 50) * 1.15));
+  const w = 640;
+  const h = 152;
+  const padL = 44;
+  const padR = 14;
+  const padT = 12;
+  const padB = 22;
+  const plotW = w - padL - padR;
+  const plotH = h - padT - padB;
+  const xFor = (idx: number, len: number) =>
+    len <= 1 ? padL + plotW : padL + (idx / Math.max(1, maxLen - 1)) * plotW;
+  const yFor = (ms: number) => padT + plotH - Math.min(1, Math.max(0, ms / ceilMs)) * plotH;
+  const yTicks = [0, 0.5, 1];
+
+  return (
+    <div className="card">
+      <div className="row-wrap" style={{ justifyContent: 'space-between', gap: 8, marginBottom: 8 }}>
+        <strong style={{ fontSize: 13.5 }}>多目标同屏延迟叠加对比（最近 16 轮，最多显示前 6 台）</strong>
+        <div className="row-wrap" style={{ gap: 8, alignItems: 'center' }}>
+          <div className="row-wrap" style={{ gap: 10, fontSize: 11.5 }}>
+            {series.map((s, si) => (
+              <span key={s.spec.id} className="row mono" style={{ gap: 5 }}>
+                <span
+                  style={{
+                    width: 9,
+                    height: 9,
+                    borderRadius: 99,
+                    background: MULTI_SERIES_COLORS[si % MULTI_SERIES_COLORS.length],
+                    display: 'inline-block',
+                  }}
+                />
+                <span>{s.spec.label || s.spec.id}</span>
+                <span style={{ color: 'var(--muted)' }}>
+                  {s.lastOk ? `${formatMs(s.lastRttMs)}ms` : s.lastOk === false ? '超时' : '—'}
+                </span>
+              </span>
+            ))}
+          </div>
+          <div className="row" style={{ gap: 4 }}>
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => exportSvgChart(svgRef.current, 'netpulse-multiping-chart', 'png', onExported)}
+            >
+              <Download size={12} /> PNG
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => exportSvgChart(svgRef.current, 'netpulse-multiping-chart', 'svg', onExported)}
+            >
+              SVG
+            </button>
+          </div>
+        </div>
+      </div>
+      <svg
+        ref={svgRef}
+        viewBox={`0 0 ${w} ${h}`}
+        style={{ width: '100%', height: 156, display: 'block' }}
+        role="img"
+        aria-label="多目标延迟叠加曲线图"
+      >
+        {yTicks.map((ratio) => {
+          const val = Math.round(ceilMs * (1 - ratio));
+          const y = padT + plotH * ratio;
+          return (
+            <g key={ratio}>
+              <line
+                x1={padL}
+                y1={y}
+                x2={w - padR}
+                y2={y}
+                stroke="var(--border)"
+                strokeDasharray={ratio === 1 ? undefined : '3 3'}
+              />
+              <text
+                x={padL - 6}
+                y={y + 3.5}
+                textAnchor="end"
+                fontSize="10"
+                fill="var(--muted)"
+                fontFamily="var(--font-mono)"
+              >
+                {val}ms
+              </text>
+            </g>
+          );
+        })}
+
+        {series.map((s, si) => {
+          const color = MULTI_SERIES_COLORS[si % MULTI_SERIES_COLORS.length];
+          const segments: string[] = [];
+          let curSeg: string[] = [];
+          const failDots: Array<{ x: number; y: number }> = [];
+          const offset = maxLen - s.recentRtts.length;
+          s.recentRtts.forEach((v, i) => {
+            const x = xFor(offset + i, maxLen);
+            if (v === null) {
+              if (curSeg.length > 0) {
+                segments.push(curSeg.join(' '));
+                curSeg = [];
+              }
+              failDots.push({ x, y: padT + plotH - 2 });
+            } else {
+              curSeg.push(`${x.toFixed(1)},${yFor(v).toFixed(1)}`);
+            }
+          });
+          if (curSeg.length > 0) segments.push(curSeg.join(' '));
+          return (
+            <g key={s.spec.id}>
+              {segments.map((pts, pi) => (
+                <polyline
+                  key={pi}
+                  fill="none"
+                  stroke={color}
+                  strokeWidth={2}
+                  strokeLinejoin="round"
+                  strokeLinecap="round"
+                  points={pts}
+                />
+              ))}
+              {s.recentRtts.map((v, i) =>
+                v !== null ? (
+                  <circle
+                    key={`ok-${i}`}
+                    cx={xFor(offset + i, maxLen)}
+                    cy={yFor(v)}
+                    r={2.4}
+                    fill={color}
+                  />
+                ) : null,
+              )}
+              {failDots.map((d, di) => (
+                <circle key={`err-${di}`} cx={d.x} cy={d.y} r={3} fill="var(--err)" />
+              ))}
+            </g>
+          );
+        })}
+      </svg>
+    </div>
+  );
+};
+
 export const ProbePage: React.FC = () => {
-  const { route, privacy, setTabActivity } = useApp();
+  const { route, privacy, setTabActivity, toast } = useApp();
   const tabScope = useTabScope();
   const setTabActivityStable = tabScope?.setActivity;
   const reportTabActivityRef = useRef((act: Parameters<typeof setTabActivity>[1]) => {
@@ -152,6 +382,8 @@ export const ProbePage: React.FC = () => {
   const [count, setCount] = useState<number>(6); // 0 = continuous
   const [intervalMs, setIntervalMs] = useState<number>(1000);
   const [timeoutMs, setTimeoutMs] = useState<number>(1500);
+  const [pingPayloadBytes, setPingPayloadBytes] = useState<number | ''>('');
+  const [pingTtl, setPingTtl] = useState<number | ''>('');
   const [traceMaxHops, setTraceMaxHops] = useState<number>(20);
   const [mtrContinuous, setMtrContinuous] = useState<boolean>(true);
   const [mtrPayloadBytes, setMtrPayloadBytes] = useState<number>(56);
@@ -165,9 +397,13 @@ export const ProbePage: React.FC = () => {
 
   const [samples, setSamples] = useState<SampleRow[]>([]);
   const [chartVariant, setChartVariant] = useState<'line' | 'bar'>('line');
+  const singleChartWrapRef = useRef<HTMLDivElement | null>(null);
   const [audioMode, setAudioMode] = useState<PingAudioMode>('off');
   const audioModeRef = useRef<PingAudioMode>('off');
   audioModeRef.current = audioMode;
+  const [voiceTts, setVoiceTts] = useState(false);
+  const voiceTtsRef = useRef(false);
+  voiceTtsRef.current = voiceTts;
   const prevSingleOkRef = useRef<boolean | null>(null);
 
   // Qianyue-style Multi-Ping traffic-light state
@@ -312,6 +548,31 @@ export const ProbePage: React.FC = () => {
     return `${browserProto}://${h}${pPart}/`;
   };
 
+  const importAssetsToMultiPing = () => {
+    try {
+      const raw = localStorage.getItem(STORAGE_ASSETS_KEY);
+      if (!raw) {
+        toast('设备资产台账暂无记录，请先在「设备资产台账」中添加设备');
+        return;
+      }
+      const list = JSON.parse(raw) as Array<{ name?: string; ip?: string; mgmtPort?: number }>;
+      const valid = list.filter((a) => a && typeof a.ip === 'string' && a.ip.trim() && a.ip.trim() !== '0.0.0.0');
+      if (valid.length === 0) {
+        toast('设备资产台账中未找到有效 IP 地址');
+        return;
+      }
+      const lines = valid.slice(0, 64).map((a) => {
+        const ip = a.ip!.trim();
+        const label = a.name?.trim();
+        return label ? `${ip} # ${label}` : ip;
+      });
+      setMultiInput(lines.join('\n'));
+      toast(`已从设备资产台账导入 ${lines.length} 台主机`);
+    } catch {
+      toast('读取设备资产台账失败');
+    }
+  };
+
   const startMultiPing = async () => {
     const specs = parseMultiPingTargets(multiInput);
     if (specs.length === 0) return;
@@ -352,7 +613,12 @@ export const ProbePage: React.FC = () => {
             const r = await nativeBridge.tcping(spec.host, spec.port, timeoutMs);
             return { ok: r.ok, rttMs: r.ok ? r.rttMs : null, note: r.ok ? `TCP:${spec.port} 开放` : r.message || r.status };
           }
-          const r = await nativeBridge.ping(spec.host, timeoutMs);
+          const r = await nativeBridge.ping(
+            spec.host,
+            timeoutMs,
+            pingPayloadBytes === '' ? undefined : pingPayloadBytes,
+            pingTtl === '' ? undefined : pingTtl,
+          );
           return {
             ok: r.ok,
             rttMs: r.ok ? r.rttMs : null,
@@ -385,6 +651,7 @@ export const ProbePage: React.FC = () => {
 
       let cursor = 0;
       let transitionCue: 'down' | 'recover' | null = null;
+      let transitionLabel = '';
       let anyFail = false;
 
       const worker = async () => {
@@ -399,8 +666,10 @@ export const ProbePage: React.FC = () => {
           const prevOk = prevOkMap.get(spec.id) ?? null;
           if (prevOk !== null && prevOk !== res.ok) {
             transitionCue = res.ok ? (transitionCue === 'down' ? 'down' : 'recover') : 'down';
+            transitionLabel = spec.label || spec.host;
           } else if (prevOk === null && !res.ok) {
             transitionCue = 'down';
+            transitionLabel = spec.label || spec.host;
           }
           if (!res.ok) anyFail = true;
           prevOkMap.set(spec.id, res.ok);
@@ -441,6 +710,9 @@ export const ProbePage: React.FC = () => {
         } else if (audioModeRef.current === 'all') {
           playPingCue(anyFail ? 'fail' : 'ok');
         }
+      }
+      if (voiceTtsRef.current && transitionCue && transitionLabel) {
+        speakPingAnnouncement(transitionCue === 'down' ? `${transitionLabel} 已断开` : `${transitionLabel} 已恢复`);
       }
 
       if (round < maxRounds) {
@@ -602,7 +874,12 @@ export const ProbePage: React.FC = () => {
       if (execMode === 'native') {
         try {
           if (kind === 'ping') {
-            const res = await nativeBridge.ping(parsed.host, timeoutMs);
+            const res = await nativeBridge.ping(
+              parsed.host,
+              timeoutMs,
+              pingPayloadBytes === '' ? undefined : pingPayloadBytes,
+              pingTtl === '' ? undefined : pingTtl,
+            );
             row = {
               seq,
               time: timeStr,
@@ -706,9 +983,13 @@ export const ProbePage: React.FC = () => {
       }
 
       if (stopRef.current) break;
-      const cue = resolvePingCue(audioModeRef.current, prevSingleOkRef.current, row.ok);
+      const prevOk = prevSingleOkRef.current;
+      const cue = resolvePingCue(audioModeRef.current, prevOk, row.ok);
       prevSingleOkRef.current = row.ok;
       if (cue) playPingCue(cue);
+      if (voiceTtsRef.current && prevOk !== null && prevOk !== row.ok) {
+        speakPingAnnouncement(row.ok ? `${parsed.host} 已恢复` : `${parsed.host} 已断开`);
+      }
       setSamples((prev) => [...prev.slice(-199), row]);
 
       if (seq < maxSeq) {
@@ -781,20 +1062,29 @@ export const ProbePage: React.FC = () => {
 
   const cliHost = parsed.host || '223.5.5.5';
   const cliCount = count === 0 ? 4 : count;
+  const winPingFlags = `${pingPayloadBytes !== '' ? ` -l ${pingPayloadBytes}` : ''}${pingTtl !== '' ? ` -i ${pingTtl}` : ''}`;
+  const unixPingFlags = `${pingPayloadBytes !== '' ? ` -s ${pingPayloadBytes}` : ''}${pingTtl !== '' ? ` -t ${pingTtl}` : ''}`;
   const cliBlocks = [
     {
       title: 'Windows（CMD / PowerShell）',
       cmd:
         kind === 'ping'
-          ? `ping -n ${cliCount} ${cliHost}`
+          ? `ping -n ${cliCount}${winPingFlags} ${cliHost}`
           : `powershell -Command "1..${cliCount} | % { (Measure-Command { $r = Test-NetConnection ${cliHost} -Port ${effectivePort} -WarningAction SilentlyContinue }).TotalMilliseconds.ToString('F1') + ' ms -> ' + $r.TcpTestSucceeded }"`,
     },
     {
       title: 'macOS / Linux（终端）',
       cmd:
         kind === 'ping'
-          ? `ping -c ${cliCount} ${cliHost}`
+          ? `ping -c ${cliCount}${unixPingFlags} ${cliHost}`
           : `for i in $(seq 1 ${cliCount}); do nc -zv -w 2 ${cliHost} ${effectivePort}; done`,
+    },
+    {
+      title: 'NetPulse CLI（跨平台无头命令）',
+      cmd:
+        kind === 'ping'
+          ? `netpulse ping ${cliHost} -c ${cliCount}${pingPayloadBytes !== '' ? ` -s ${pingPayloadBytes}` : ''}${pingTtl !== '' ? ` --ttl ${pingTtl}` : ''}`
+          : `netpulse tcping ${cliHost}:${effectivePort} -c ${cliCount}`,
     },
     {
       title: 'curl 详细 HTTP / TCP / TLS 耗时（跨平台）',
@@ -825,10 +1115,15 @@ export const ProbePage: React.FC = () => {
           ? '本机伴侣桥接'
           : '终端命令生成';
 
+  const pingExtraSummary =
+    (kind === 'ping' || kind === 'multiping') && (execMode === 'native' || execMode === 'cli')
+      ? `${pingPayloadBytes !== '' ? ` · ${pingPayloadBytes}B` : ''}${pingTtl !== '' ? ` · TTL ${pingTtl}` : ''}`
+      : '';
+
   const paramSummary =
     kind === 'traceroute'
       ? `${mtrContinuous ? '持续MTR' : '快速3轮'} · ${traceMaxHops}跳 · ${mtrPayloadBytes}B`
-      : `${count === 0 ? '持续' : `${count}次`} · ${(intervalMs / 1000).toFixed(1)}s`;
+      : `${count === 0 ? '持续' : `${count}次`} · ${(intervalMs / 1000).toFixed(1)}s${pingExtraSummary}`;
 
   const engineOptions: Array<{ id: ExecMode; title: string; sub: string; tag: string }> = [
     ...(isNative
@@ -934,8 +1229,8 @@ export const ProbePage: React.FC = () => {
           </div>
 
           {kind !== 'traceroute' && execMode !== 'cli' && (
-            <Tooltip content="千月风格机房声效提醒：通/断/丢包发声播报，插拔光纤与重启设备无需盯屏">
-              <div className="row" style={{ gap: 6 }}>
+            <div className="row" style={{ gap: 6 }}>
+              <Tooltip content="千月风格机房声效提醒：通/断/丢包发声播报，插拔光纤与重启设备无需盯屏">
                 <button
                   type="button"
                   className={`btn btn-sm${audioMode !== 'off' ? ' btn-primary' : ''}`}
@@ -949,8 +1244,19 @@ export const ProbePage: React.FC = () => {
                   {audioMode === 'off' ? <VolumeX size={13} /> : <Volume2 size={13} />}
                   {audioMode === 'off' ? '声效：静音' : audioMode === 'transition' ? '声效：通断变更' : '声效：每包滴答'}
                 </button>
-              </div>
-            </Tooltip>
+              </Tooltip>
+              <button
+                type="button"
+                className={`btn btn-sm${voiceTts ? ' btn-primary' : ''}`}
+                onClick={() => {
+                  const next = !voiceTts;
+                  setVoiceTts(next);
+                  if (next) speakPingAnnouncement('已开启通断语音播报');
+                }}
+              >
+                {voiceTts ? '语音播报：开' : '语音播报：关'}
+              </button>
+            </div>
           )}
         </div>
 
@@ -962,6 +1268,15 @@ export const ProbePage: React.FC = () => {
                 每行一个目标（支持 <code>IP</code>、<code>域名</code>、<code>IP:端口</code> 自动走 TCPing，以及 <code># 备注</code>）
               </label>
               <div className="row" style={{ gap: 6 }}>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={running}
+                  onClick={importAssetsToMultiPing}
+                >
+                  <Database size={13} />
+                  从资产台账导入
+                </button>
                 <button
                   type="button"
                   className={`btn btn-sm${showParams ? ' btn-primary' : ''}`}
@@ -1200,6 +1515,38 @@ export const ProbePage: React.FC = () => {
                         <option value={1500}>1.5 秒</option>
                         <option value={2500}>2.5 秒</option>
                         <option value={5000}>5.0 秒</option>
+                      </select>
+                    </div>
+                  </>
+                )}
+                {(kind === 'ping' || kind === 'multiping') && (execMode === 'native' || execMode === 'cli') && (
+                  <>
+                    <div>
+                      <label className="label">ICMP 包大小（Payload）</label>
+                      <select
+                        className="select"
+                        value={pingPayloadBytes === '' ? '' : String(pingPayloadBytes)}
+                        onChange={(e) => setPingPayloadBytes(e.target.value === '' ? '' : Number(e.target.value))}
+                      >
+                        <option value="">系统默认（32 / 56 B）</option>
+                        <option value="64">64 B（标准小包）</option>
+                        <option value="512">512 B（中包）</option>
+                        <option value="1400">1400 B（大包查分片/隧道）</option>
+                        <option value="1472">1472 B（1500 MTU 满载）</option>
+                      </select>
+                    </div>
+                    <div>
+                      <label className="label">自定义 TTL（生存时间）</label>
+                      <select
+                        className="select"
+                        value={pingTtl === '' ? '' : String(pingTtl)}
+                        onChange={(e) => setPingTtl(e.target.value === '' ? '' : Number(e.target.value))}
+                      >
+                        <option value="">系统默认</option>
+                        <option value="16">TTL = 16</option>
+                        <option value="30">TTL = 30</option>
+                        <option value="64">TTL = 64</option>
+                        <option value="128">TTL = 128</option>
                       </select>
                     </div>
                   </>
@@ -1696,6 +2043,8 @@ export const ProbePage: React.FC = () => {
             />
           </div>
 
+          <MultiLatencyChart rows={multiRows} onExported={toast} />
+
           <div className="card">
             <div className="row-wrap" style={{ justifyContent: 'space-between', gap: 8, marginBottom: 10 }}>
               <div className="row-wrap" style={{ gap: 6 }}>
@@ -1883,6 +2232,34 @@ export const ProbePage: React.FC = () => {
               <div className="row">
                 {samples.length > 0 && (
                   <>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() =>
+                        exportSvgChart(
+                          singleChartWrapRef.current?.querySelector('svg') ?? null,
+                          `netpulse-ping-${parsed.host || 'chart'}`,
+                          'png',
+                          toast,
+                        )
+                      }
+                    >
+                      <Download size={12} /> 导出 PNG
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() =>
+                        exportSvgChart(
+                          singleChartWrapRef.current?.querySelector('svg') ?? null,
+                          `netpulse-ping-${parsed.host || 'chart'}`,
+                          'svg',
+                          toast,
+                        )
+                      }
+                    >
+                      SVG
+                    </button>
                     <CopyButton text={tsv} label="复制 TSV" toastMsg="已复制探测结果" />
                     <button type="button" className="btn btn-sm btn-sq" onClick={() => setSamples([])} disabled={running}>
                       <Trash2 size={13} />
@@ -1892,7 +2269,9 @@ export const ProbePage: React.FC = () => {
                 )}
               </div>
             </div>
-            <LatencyChart points={samples} variant={chartVariant} />
+            <div ref={singleChartWrapRef}>
+              <LatencyChart points={samples} variant={chartVariant} />
+            </div>
           </div>
 
           <div className="card card-tight">

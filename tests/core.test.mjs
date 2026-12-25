@@ -29,6 +29,8 @@ import { computeRttStats, isValidHost, maskSensitive, parseHostPort } from '../s
 import {
   analyzePasteText,
   cleanCopiedSelection,
+  consumeLintHandoff,
+  consumeTerminalScriptHandoff,
   DEFAULT_HIGHLIGHT_RULES,
   formatForDirectPaste,
   formatQuickCommandForEditor,
@@ -37,7 +39,13 @@ import {
   stripAnsi,
   TerminalHighlighter,
   TerminalLineTimestamper,
+  writeLintHandoff,
+  writeTerminalScriptHandoff,
 } from '../src/utils/terminalHelpers.ts';
+import {
+  consumeVaultTerminalConnect,
+  stageVaultTerminalConnect,
+} from '../src/utils/vaultMemoryHandoff.ts';
 import {
   analyzeMtrHealth,
   formatMtrMarkdownReport,
@@ -86,6 +94,7 @@ import { RECIPE_PRESETS, runRecipe } from '../src/utils/codecRecipe.ts';
 import {
   analyzeSharkColasoft,
   analyzeStreamTimeline,
+  formatSharkDiagnosisHtml,
   formatSharkDiagnosisMarkdown,
   matchesSharkFilter,
   summarizeSharkPackets,
@@ -98,12 +107,14 @@ import {
   inspectHexSelection,
   runTextCleanPipeline,
   tokenizeNetworkConfigLine,
+  wildcardMatchLine,
 } from '../src/utils/logWorkbench.ts';
 import {
   buildColasoftDemoCapture,
   buildPacketFrame,
   buildPcapFileBytes,
   DEFAULT_PACKET_CONFIG,
+  parseRawHexToPacketConfig,
   rfc1071Checksum,
 } from '../src/utils/packetBuilder.ts';
 import {
@@ -952,10 +963,29 @@ describe('Qianyue / Colasoft / EverEdit / UltraEdit iteration utilities', () => 
     assert.equal(tl.packetCount, 4);
     assert.equal(tl.maxGapMs, 250);
     assert.equal(tl.maxGapPacketNo, 2);
+    assert.equal(tl.handshakeRttMs, 250);
+    assert.equal(tl.endpointA, '10.0.0.5');
+    assert.equal(tl.endpointB, '10.0.0.10');
 
     const md = formatSharkDiagnosisMarkdown(report, 'test.pcapng');
     assert.ok(md.includes('专家故障诊断结论'));
     assert.ok(md.includes('TCP 零窗口'));
+
+    const html = formatSharkDiagnosisHtml(report, 'test.pcapng');
+    assert.ok(html.includes('<!doctype html>'));
+    assert.ok(html.includes('TCP 零窗口'));
+
+    // ARP conflict, HTTP 5xx, and cleartext Telnet expert rules
+    const secPkts = [
+      { no: 1, tsMs: 1000, relSec: 0, src: '10.0.0.1', dst: '10.0.0.2', srcPort: null, dstPort: null, protocol: 'ARP', length: 42, info: '10.0.0.1 is at aa:bb:cc:dd:ee:01', expert: null, streamKey: null, tlsSni: null, dnsQuery: null },
+      { no: 2, tsMs: 1010, relSec: 0.01, src: '10.0.0.1', dst: '10.0.0.2', srcPort: null, dstPort: null, protocol: 'ARP', length: 42, info: '10.0.0.1 is at aa:bb:cc:dd:ee:99', expert: null, streamKey: null, tlsSni: null, dnsQuery: null },
+      { no: 3, tsMs: 1020, relSec: 0.02, src: '10.0.0.9', dst: '10.0.0.2', srcPort: 80, dstPort: 50000, protocol: 'HTTP', length: 120, info: 'HTTP/1.1 502 Bad Gateway', expert: null, streamKey: null, tlsSni: null, dnsQuery: null },
+      { no: 4, tsMs: 1030, relSec: 0.03, src: '10.0.0.2', dst: '10.0.0.1', srcPort: 50001, dstPort: 23, protocol: 'TELNET', length: 64, info: 'Telnet Data', expert: null, streamKey: null, tlsSni: null, dnsQuery: null },
+    ];
+    const secReport = analyzeSharkColasoft(secPkts);
+    assert.ok(secReport.findings.some((f) => f.id === 'arp_spoof'));
+    assert.ok(secReport.findings.some((f) => f.id === 'http_5xx'));
+    assert.ok(secReport.findings.some((f) => f.id === 'cleartext_proto'));
   });
 
   it('highlights configs, generates sequences, cleans logs, extracts blocks, and previews Hex encodings', () => {
@@ -1022,6 +1052,54 @@ describe('Qianyue / Colasoft / EverEdit / UltraEdit iteration utilities', () => 
     assert.equal(preview.ipv4, '192.168.1.1');
     assert.equal(preview.uint16BE, 0xc0a8);
     assert.equal(preview.mac, 'C0:A8:01:01:0D:0A');
+
+    // UTF-8 vs GBK detection in Hex preview
+    const utf8Core = new TextEncoder().encode('# 核心');
+    const utf8Prev = inspectHexSelection(utf8Core, 0, utf8Core.length);
+    assert.equal(utf8Prev.utf8, '# 核心');
+    assert.equal(utf8Prev.utf8Valid, true);
+    assert.equal(utf8Prev.detectedEncoding, 'utf-8');
+
+    // Wildcard line matching (* ? ^ $)
+    assert.equal(wildcardMatchLine('gi0/0/?*down$', 'interface gi0/0/2 is down'), true);
+    assert.equal(wildcardMatchLine('^interface*', 'interface gi0/0/2 is down'), true);
+    assert.equal(wildcardMatchLine('^gi0/0/*', 'interface gi0/0/2 is down'), false);
+
+    // Lint handoff helper roundtrip
+    const ssMap = new Map();
+    const prevSS = globalThis.sessionStorage;
+    globalThis.sessionStorage = {
+      getItem: (k) => (ssMap.has(k) ? ssMap.get(k) : null),
+      setItem: (k, v) => ssMap.set(k, String(v)),
+      removeItem: (k) => ssMap.delete(k),
+    };
+    try {
+      writeLintHandoff('sysname SW-CORE\n', 'test.cfg');
+      const got = consumeLintHandoff();
+      assert.equal(got?.text, 'sysname SW-CORE\n');
+      assert.equal(got?.label, 'test.cfg');
+      assert.equal(consumeLintHandoff(), null);
+
+      writeTerminalScriptHandoff('interface Gi0/0/1\n undo shutdown', 'batch-script');
+      const sc = consumeTerminalScriptHandoff();
+      assert.equal(sc?.script, 'interface Gi0/0/1\n undo shutdown');
+      assert.equal(consumeTerminalScriptHandoff(), null);
+    } finally {
+      globalThis.sessionStorage = prevSS;
+    }
+
+    // Pure RAM-only vault terminal connect handoff (cleared on first read)
+    stageVaultTerminalConnect({
+      title: 'SW-01',
+      protocol: 'ssh',
+      host: '10.0.0.1',
+      port: 22,
+      username: 'admin',
+      secret: 'ram-only-pass',
+    });
+    const vc = consumeVaultTerminalConnect();
+    assert.equal(vc?.secret, 'ram-only-pass');
+    assert.equal(consumeVaultTerminalConnect(), null);
   });
 
   it('constructs valid Ethernet/VLAN/ARP/ICMP/TCP/UDP/DNS frames with RFC 1071 checksums and .pcap export', () => {
@@ -1078,6 +1156,20 @@ describe('Qianyue / Colasoft / EverEdit / UltraEdit iteration utilities', () => 
     const diag = analyzeSharkColasoft(demo.packets);
     assert.ok(diag.findings.length >= 4);
     assert.ok(diag.healthScore < 60);
+
+    // Reverse-parse captured raw frame hex back into PacketBuilderConfig for clone-and-resend
+    const clonedTcp = parseRawHexToPacketConfig(tcpBuilt.rawHex);
+    assert.ok(clonedTcp);
+    assert.equal(clonedTcp.kind, 'tcp');
+    assert.equal(clonedTcp.vlanId, 100);
+    assert.equal(clonedTcp.dstPort, 443);
+    assert.equal(clonedTcp.tcpFlags.syn, true);
+    assert.equal(clonedTcp.payloadText, 'hello');
+
+    const clonedArp = parseRawHexToPacketConfig(arpBuilt.rawHex);
+    assert.ok(clonedArp);
+    assert.equal(clonedArp.kind, 'arp');
+    assert.equal(clonedArp.arpOp, 1);
   });
 
   it('validates NIC IP profiles strictly and builds safe Windows/macOS/Linux switch commands', () => {

@@ -75,6 +75,18 @@ jobs:
           .\target\release\netpulse.exe calc 192.168.10.1/24 --json | Out-Null
           .\target\release\netpulse.exe mac 0835-712e-4913 --json | Out-Null
           .\target\release\netpulse.exe clock --once --json | Out-Null
+          $tmpDir = Join-Path $env:TEMP "netpulse_win_e2e_测试[v3]"
+          New-Item -ItemType Directory -Force -Path $tmpDir | Out-Null
+          $cfgPath = Join-Path $tmpDir "switch.cfg"
+          "sysname SW-CI`nundo telnet server enable`nundo http server enable" | Set-Content -Encoding utf8 $cfgPath
+          .\target\release\netpulse.exe lint $cfgPath --json | Out-Null
+          .\target\release\netpulse.exe log open $cfgPath --json | Out-Null
+          $exeCopy = Join-Path $tmpDir "netpulse.exe"
+          $oldCopy = Join-Path $tmpDir "netpulse.exe.old"
+          Copy-Item .\target\release\netpulse.exe $exeCopy -Force
+          Copy-Item .\target\release\netpulse.exe $oldCopy -Force
+          & $exeCopy --version | Out-Null
+          Remove-Item -Recurse -Force $tmpDir -ErrorAction SilentlyContinue
           New-Item -ItemType Directory -Force -Path dist-cli-win | Out-Null
           Compress-Archive -Path target/release/netpulse.exe -DestinationPath dist-cli-win/netpulse-cli-v3-windows-x64.zip -Force
           Get-ChildItem dist-cli-win | Format-Table Name, Length

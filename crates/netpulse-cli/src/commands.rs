@@ -9,10 +9,12 @@ use netpulse_core::clock::{
     self, detect_local_timezone_name, format_hms, format_stopwatch_ms, format_world_clock,
     parse_duration_secs, parse_target_datetime_ms, ClockEngine,
 };
+use netpulse_core::config_lint;
+use netpulse_core::log_reader::{self, LogConvertRequest, LogExportRequest, LogFilterRequest};
 use netpulse_core::net::{
     bench, capture, discovery, file_server, http_timing, icp, ip_matrix, ping, proxy_check,
-    routes_ports, scanner, snmp, socket_debug, sysinfo, syslog, terminal as net_term, tls_cert,
-    twamp, wifi, wol_pmtud,
+    routes_ports, scanner, shark, snmp, socket_debug, sysinfo, syslog, terminal as net_term,
+    tls_cert, twamp, wifi, wol_pmtud,
 };
 use netpulse_core::offline;
 use netpulse_core::updater;
@@ -93,16 +95,31 @@ pub async fn cmd_ping(
     count: u32,
     interval_ms: u64,
     timeout_ms: u64,
+    payload_bytes: Option<u16>,
+    ttl: Option<u8>,
 ) -> i32 {
+    let mut extras = Vec::new();
+    if let Some(sz) = payload_bytes {
+        extras.push(format!("size={}B", sz.min(8972)));
+    }
+    if let Some(t) = ttl {
+        extras.push(format!("ttl={}", t.max(1)));
+    }
+    let extra_str = if extras.is_empty() {
+        String::new()
+    } else {
+        format!(", {}", extras.join(", "))
+    };
     p.header(&format!(
-        "ICMP Ping -> {} (count={}, timeout={}ms)",
+        "ICMP Ping -> {} (count={}, timeout={}ms{})",
         host,
         if count == 0 {
             "∞".to_string()
         } else {
             count.to_string()
         },
-        timeout_ms
+        timeout_ms,
+        extra_str
     ));
     let mut samples = Vec::new();
     let mut rtts = Vec::new();
@@ -114,7 +131,7 @@ pub async fn cmd_ping(
         }
         seq += 1;
         let t0 = Instant::now();
-        match ping::native_ping(host.clone(), Some(timeout_ms)).await {
+        match ping::native_ping_with_options(host.clone(), Some(timeout_ms), payload_bytes, ttl).await {
             Ok(res) => {
                 if let Some(ms) = res.rtt_ms {
                     rtts.push(ms);
@@ -2506,6 +2523,451 @@ pub async fn cmd_serial(p: Printer, device: Option<String>, baud: u32, list_only
         ..Default::default()
     })
     .await
+}
+
+pub fn cmd_log_open(p: Printer, path: String, charset: Option<String>) -> i32 {
+    match log_reader::native_log_open(path, charset) {
+        Ok(meta) => {
+            if p.mode == OutputMode::Json || p.mode == OutputMode::Jsonl {
+                p.print_json(&meta);
+            } else {
+                p.header(&format!("大日志索引 -> {}", meta.file_name));
+                p.print_kv(&[
+                    ("路径", meta.path.clone()),
+                    ("文件大小", format!("{} bytes", meta.size_bytes)),
+                    ("总行数", meta.total_lines.to_string()),
+                    ("检测编码", format!("{} ({})", meta.charset_label, meta.charset)),
+                    ("二进制提示", if meta.is_binary_hint { "是（含 NUL 字节）".into() } else { "否".into() }),
+                    ("扫描耗时", format!("{} ms", meta.scan_ms)),
+                ]);
+                if !p.quiet && !meta.preview_lines.is_empty() {
+                    println!("\n前 {} 行预览：", meta.preview_lines.len().min(10));
+                    for row in meta.preview_lines.iter().take(10) {
+                        println!("  {:>6} | {}", row.line_no, row.text);
+                    }
+                }
+            }
+            EXIT_OK
+        }
+        Err(e) => {
+            eprintln!("错误：{e}");
+            EXIT_BAD_ARGS
+        }
+    }
+}
+
+pub fn cmd_log_lines(
+    p: Printer,
+    path: String,
+    start_line: usize,
+    line_count: usize,
+    charset: Option<String>,
+) -> i32 {
+    match log_reader::native_log_read_lines(path, start_line, line_count, charset) {
+        Ok(page) => {
+            if p.mode == OutputMode::Json {
+                p.print_json(&page);
+            } else if p.mode == OutputMode::Jsonl {
+                for row in &page.lines {
+                    p.print_json(row);
+                }
+            } else {
+                p.header(&format!(
+                    "按行读取 -> {} (L{} 起，共 {} 行 / 文件总 {} 行)",
+                    page.path,
+                    page.start_line,
+                    page.lines.len(),
+                    page.total_lines
+                ));
+                for row in &page.lines {
+                    if p.quiet {
+                        println!("{}", row.text);
+                    } else {
+                        println!("{:>6} | {}", row.line_no, row.text);
+                    }
+                }
+            }
+            EXIT_OK
+        }
+        Err(e) => {
+            eprintln!("错误：{e}");
+            EXIT_BAD_ARGS
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn cmd_log_filter(
+    p: Printer,
+    path: String,
+    query: String,
+    match_mode: String,
+    context_lines: usize,
+    case_sensitive: bool,
+    invert_match: bool,
+    limit: usize,
+    output: Option<String>,
+    charset: Option<String>,
+) -> i32 {
+    if let Some(out_path) = output {
+        let req = LogExportRequest {
+            path,
+            output_path: Some(out_path),
+            query,
+            forced_charset: charset,
+            case_sensitive: Some(case_sensitive),
+            invert_match: Some(invert_match),
+            include_line_numbers: Some(!p.quiet),
+            match_mode: Some(match_mode),
+            context_lines: Some(context_lines),
+        };
+        return match log_reader::native_log_export_filtered(req) {
+            Ok(res) => {
+                if p.mode == OutputMode::Json || p.mode == OutputMode::Jsonl {
+                    p.print_json(&res);
+                } else {
+                    p.header("大日志流式过滤导出完成");
+                    p.print_kv(&[
+                        ("输出文件", res.output_path.clone()),
+                        ("命中行数", res.matched_lines.to_string()),
+                        ("写入字节", format!("{} bytes", res.bytes_written)),
+                        ("耗时", format!("{} ms", res.elapsed_ms)),
+                    ]);
+                }
+                EXIT_OK
+            }
+            Err(e) => {
+                eprintln!("错误：{e}");
+                EXIT_BAD_ARGS
+            }
+        };
+    }
+
+    let req = LogFilterRequest {
+        path,
+        query,
+        forced_charset: charset,
+        case_sensitive: Some(case_sensitive),
+        invert_match: Some(invert_match),
+        max_preview: Some(limit.clamp(1, 2000)),
+        match_mode: Some(match_mode.clone()),
+        context_lines: Some(context_lines),
+    };
+    match log_reader::native_log_filter(req) {
+        Ok(res) => {
+            if p.mode == OutputMode::Json {
+                p.print_json(&res);
+            } else if p.mode == OutputMode::Jsonl {
+                for row in &res.matches {
+                    p.print_json(row);
+                }
+            } else {
+                p.header(&format!(
+                    "流式检索 -> {} (模式={}, 上下文=±{}, 命中 {}/{} 行, {}ms)",
+                    res.path,
+                    match_mode,
+                    context_lines,
+                    res.total_matched,
+                    res.total_scanned,
+                    res.elapsed_ms
+                ));
+                for row in &res.matches {
+                    if p.quiet {
+                        println!("{}", row.text);
+                    } else {
+                        println!("{:>6} | {}", row.line_no, row.text);
+                    }
+                }
+                if res.truncated && !p.quiet {
+                    println!(
+                        "{}",
+                        p.dim(&format!(
+                            "… 仅展示前 {} 行，传入 -o <输出路径> 可流式导出全部命中结果",
+                            res.matches.len()
+                        ))
+                    );
+                }
+            }
+            if res.total_matched == 0 {
+                EXIT_DIAG_FAIL
+            } else {
+                EXIT_OK
+            }
+        }
+        Err(e) => {
+            eprintln!("错误：{e}");
+            EXIT_BAD_ARGS
+        }
+    }
+}
+
+pub fn cmd_log_hex(p: Printer, path: String, offset: u64, length: usize) -> i32 {
+    match log_reader::native_log_read_hex(path, offset, length) {
+        Ok(slice) => {
+            if p.mode == OutputMode::Json || p.mode == OutputMode::Jsonl {
+                p.print_json(&slice);
+            } else {
+                p.header(&format!(
+                    "Hex 切片 -> {} (偏移 0x{:06X}, {} / {} bytes)",
+                    slice.path, slice.offset, slice.length, slice.file_size
+                ));
+                let raw_bytes: Vec<u8> = (0..slice.raw_hex.len())
+                    .step_by(2)
+                    .filter_map(|i| u8::from_str_radix(&slice.raw_hex[i..i + 2], 16).ok())
+                    .collect();
+                for (row_idx, chunk) in raw_bytes.chunks(16).enumerate() {
+                    let addr = slice.offset + (row_idx as u64) * 16;
+                    let mut hex_col = String::with_capacity(49);
+                    let mut ascii_col = String::with_capacity(16);
+                    for i in 0..16 {
+                        if i == 8 {
+                            hex_col.push(' ');
+                        }
+                        if let Some(&b) = chunk.get(i) {
+                            hex_col.push_str(&format!("{:02X} ", b));
+                            ascii_col.push(if (0x20..=0x7E).contains(&b) { b as char } else { '.' });
+                        } else {
+                            hex_col.push_str("   ");
+                        }
+                    }
+                    println!("  {:06X}  {} |{}|", addr, hex_col, ascii_col);
+                }
+            }
+            EXIT_OK
+        }
+        Err(e) => {
+            eprintln!("错误：{e}");
+            EXIT_BAD_ARGS
+        }
+    }
+}
+
+pub fn cmd_log_convert(
+    p: Printer,
+    path: String,
+    target_charset: String,
+    line_ending: String,
+    output: Option<String>,
+    source_charset: Option<String>,
+) -> i32 {
+    let req = LogConvertRequest {
+        path,
+        output_path: output,
+        source_charset,
+        target_charset,
+        line_ending: Some(line_ending),
+    };
+    match log_reader::native_log_convert_encoding(req) {
+        Ok(res) => {
+            if p.mode == OutputMode::Json || p.mode == OutputMode::Jsonl {
+                p.print_json(&res);
+            } else {
+                p.header("大文件流式转码完成");
+                p.print_kv(&[
+                    ("输出文件", res.output_path.clone()),
+                    ("编码转换", format!("{} → {}", res.source_charset, res.target_charset)),
+                    ("转换行数", res.lines_converted.to_string()),
+                    ("写入字节", format!("{} bytes", res.bytes_written)),
+                    ("耗时", format!("{} ms", res.elapsed_ms)),
+                ]);
+            }
+            EXIT_OK
+        }
+        Err(e) => {
+            eprintln!("错误：{e}");
+            EXIT_BAD_ARGS
+        }
+    }
+}
+
+pub fn cmd_lint(
+    p: Printer,
+    path: String,
+    vendor: Option<String>,
+    fail_below: Option<u8>,
+) -> i32 {
+    match config_lint::analyze_config_file(&path, vendor.as_deref()) {
+        Ok(rep) => {
+            if p.mode == OutputMode::Json || p.mode == OutputMode::Jsonl {
+                p.print_json(&rep);
+            } else {
+                p.header(&format!("配置安全基线体检 -> {path}"));
+                let score_str = if rep.score >= 85 {
+                    p.green(&format!("{}/100", rep.score))
+                } else if rep.score >= 60 {
+                    p.yellow(&format!("{}/100", rep.score))
+                } else {
+                    p.red(&format!("{}/100", rep.score))
+                };
+                p.print_kv(&[
+                    ("识别厂商", rep.vendor.clone()),
+                    ("总行数", rep.total_lines.to_string()),
+                    ("安全评分", score_str),
+                    (
+                        "风险分布",
+                        format!(
+                            "严重 {} / 高危 {} / 中危 {} / 低危 {}",
+                            rep.critical, rep.high, rep.medium, rep.low
+                        ),
+                    ),
+                ]);
+                if rep.findings.is_empty() {
+                    println!("\n  {}", p.green("✓ 未发现明显基线风险"));
+                } else {
+                    let rows: Vec<Vec<String>> = rep
+                        .findings
+                        .iter()
+                        .map(|f| {
+                            vec![
+                                f.id.clone(),
+                                f.severity.to_uppercase(),
+                                f.line_no.map(|l| format!("L{l}")).unwrap_or_else(|| "-".into()),
+                                f.title.clone(),
+                                f.remediation.clone(),
+                            ]
+                        })
+                        .collect();
+                    println!();
+                    p.print_table(&["规则", "级别", "行号", "风险说明", "加固建议"], &rows);
+                }
+            }
+            if fail_below.is_some_and(|min| rep.score < min) {
+                EXIT_DIAG_FAIL
+            } else {
+                EXIT_OK
+            }
+        }
+        Err(e) => {
+            eprintln!("错误：{e}");
+            EXIT_BAD_ARGS
+        }
+    }
+}
+
+pub fn cmd_shark_inspect(p: Printer, path: String) -> i32 {
+    match shark::native_shark_inspect_file(path.clone()) {
+        Ok(res) => {
+            let mut proto_counts: std::collections::BTreeMap<String, (usize, usize)> =
+                std::collections::BTreeMap::new();
+            let mut talkers: std::collections::BTreeMap<String, (usize, usize)> =
+                std::collections::BTreeMap::new();
+            let mut anomalies: std::collections::BTreeMap<String, usize> =
+                std::collections::BTreeMap::new();
+            let mut snis: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+            let mut total_bytes: usize = 0;
+
+            for pkt in &res.packets {
+                total_bytes += pkt.length;
+                let e = proto_counts.entry(pkt.protocol.clone()).or_insert((0, 0));
+                e.0 += 1;
+                e.1 += pkt.length;
+                for ep in [&pkt.src, &pkt.dst] {
+                    if !ep.is_empty() && ep != "—" {
+                        let t = talkers.entry(ep.clone()).or_insert((0, 0));
+                        t.0 += 1;
+                        t.1 += pkt.length;
+                    }
+                }
+                if let Some(ref ex) = pkt.expert {
+                    *anomalies.entry(ex.clone()).or_insert(0) += 1;
+                }
+                if let Some(ref sni) = pkt.tls_sni {
+                    snis.insert(sni.clone());
+                }
+            }
+
+            if p.mode == OutputMode::Json || p.mode == OutputMode::Jsonl {
+                #[derive(Serialize)]
+                #[serde(rename_all = "camelCase")]
+                struct InspectSummary {
+                    source: String,
+                    format: String,
+                    total_packets: usize,
+                    total_bytes: usize,
+                    truncated: bool,
+                    anomalies: std::collections::BTreeMap<String, usize>,
+                    protocols: std::collections::BTreeMap<String, (usize, usize)>,
+                    tls_snis: Vec<String>,
+                }
+                let out = InspectSummary {
+                    source: path.clone(),
+                    format: res.format,
+                    total_packets: res.total_buffered,
+                    total_bytes,
+                    truncated: res.truncated,
+                    anomalies,
+                    protocols: proto_counts,
+                    tls_snis: snis.into_iter().take(20).collect(),
+                };
+                p.print_json(&out);
+            } else {
+                p.header(&format!("离线抓包专家体检 -> {path}"));
+                let anom_total: usize = anomalies.values().sum();
+                p.print_kv(&[
+                    ("格式", res.format.to_uppercase()),
+                    ("总数据包", format!("{} 包 ({} bytes)", res.total_buffered, total_bytes)),
+                    (
+                        "异常包统计",
+                        if anom_total == 0 {
+                            p.green("0 异常（链路健康）")
+                        } else {
+                            let detail: Vec<String> = anomalies
+                                .iter()
+                                .map(|(k, v)| format!("{k}={v}"))
+                                .collect();
+                            p.red(&format!("{anom_total} 包 ({})", detail.join(", ")))
+                        },
+                    ),
+                    (
+                        "TLS SNI 域名",
+                        if snis.is_empty() {
+                            "-".into()
+                        } else {
+                            snis.iter().take(8).cloned().collect::<Vec<_>>().join(", ")
+                        },
+                    ),
+                ]);
+
+                let mut proto_vec: Vec<(String, usize, usize)> = proto_counts
+                    .into_iter()
+                    .map(|(k, (c, b))| (k, c, b))
+                    .collect();
+                proto_vec.sort_by_key(|item| std::cmp::Reverse(item.1));
+                let p_rows: Vec<Vec<String>> = proto_vec
+                    .into_iter()
+                    .take(10)
+                    .map(|(k, c, b)| {
+                        let pct = if res.total_buffered > 0 {
+                            (c as f64 / res.total_buffered as f64) * 100.0
+                        } else {
+                            0.0
+                        };
+                        vec![k, c.to_string(), format!("{pct:.1}%"), format!("{b} B")]
+                    })
+                    .collect();
+                println!("\n协议分布 Top 10：");
+                p.print_table(&["协议", "包数", "占比", "字节"], &p_rows);
+
+                let mut talker_vec: Vec<(String, usize, usize)> = talkers
+                    .into_iter()
+                    .map(|(k, (c, b))| (k, c, b))
+                    .collect();
+                talker_vec.sort_by_key(|item| std::cmp::Reverse(item.2));
+                let t_rows: Vec<Vec<String>> = talker_vec
+                    .into_iter()
+                    .take(8)
+                    .map(|(k, c, b)| vec![k, c.to_string(), format!("{b} B")])
+                    .collect();
+                println!("\nTop 通信端点：");
+                p.print_table(&["端点 IP / MAC", "参与包数", "累计字节"], &t_rows);
+            }
+            EXIT_OK
+        }
+        Err(e) => {
+            eprintln!("错误：{e}");
+            EXIT_BAD_ARGS
+        }
+    }
 }
 
 #[cfg(test)]

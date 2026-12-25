@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
-import { BellRing, Play, Plus, RefreshCw, Send, Square, Trash2 } from 'lucide-react';
+import { BellRing, Play, Plus, RefreshCw, Send, Square, Trash2, Volume2 } from 'lucide-react';
+import { playPingCue, speakPingAnnouncement } from '../../utils/audioCue';
 import { useApp } from '../../context/AppContext';
 import { isTauriNative, nativeBridge, type MonitorTargetInput } from '../../services/nativeBridge';
 import { Banner, CopyButton, PageHeader, Pill, StatBox } from '../../components/ui';
@@ -153,6 +154,39 @@ export const MonitorPage: React.FC = () => {
               <option value={5}>5 次</option>
             </select>
           </label>
+          <label className="row" style={{ fontSize: 12, cursor: 'pointer', gap: 5 }}>
+            <input
+              type="checkbox"
+              checked={monitorConfig.audioAlert}
+              onChange={(e) => {
+                setMonitorConfig({ audioAlert: e.target.checked });
+                if (e.target.checked) playPingCue('recover');
+              }}
+            />
+            <Volume2 size={13} />
+            掉线 / 恢复声效告警
+          </label>
+          <label className="row" style={{ fontSize: 12, cursor: 'pointer', gap: 5 }}>
+            <input
+              type="checkbox"
+              checked={monitorConfig.voiceAlert}
+              onChange={(e) => {
+                setMonitorConfig({ voiceAlert: e.target.checked });
+                if (e.target.checked) speakPingAnnouncement('已开启掉线语音播报');
+              }}
+            />
+            TTS 语音播报
+          </label>
+          {native && (
+            <label className="row" style={{ fontSize: 12, cursor: 'pointer', gap: 5 }}>
+              <input
+                type="checkbox"
+                checked={monitorConfig.desktopNotify}
+                onChange={(e) => setMonitorConfig({ desktopNotify: e.target.checked })}
+              />
+              OS 系统弹窗通知 & 托盘提醒
+            </label>
+          )}
         </div>
       </div>
 

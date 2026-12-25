@@ -556,6 +556,9 @@ export interface HexEncodingPreview {
   utf8: string;
   gbk: string;
   ascii: string;
+  utf8Valid: boolean;
+  gbkValid: boolean;
+  detectedEncoding: 'ascii' | 'utf-8' | 'gb18030' | 'binary';
   uint8: number | null;
   int8: number | null;
   uint16BE: number | null;
@@ -564,6 +567,56 @@ export interface HexEncodingPreview {
   uint32LE: number | null;
   ipv4: string | null;
   mac: string | null;
+}
+
+/**
+ * Zero-dependency wildcard matcher mirroring Rust `log_reader::wildcard_match`.
+ * Supports `*` (0+ chars), `?` (1 char), `^` (line start), `$` (line end).
+ */
+export function wildcardMatchLine(pattern: string, text: string): boolean {
+  let raw = pattern;
+  let anchorStart = false;
+  let anchorEnd = false;
+  if (raw.startsWith('^')) {
+    anchorStart = true;
+    raw = raw.slice(1);
+  }
+  if (raw.endsWith('$')) {
+    anchorEnd = true;
+    raw = raw.slice(0, -1);
+  }
+  const pat: string[] = [];
+  if (!anchorStart) pat.push('*');
+  for (const ch of raw) {
+    if (ch === '*' && pat[pat.length - 1] === '*') continue;
+    pat.push(ch);
+  }
+  if (!anchorEnd && pat[pat.length - 1] !== '*') pat.push('*');
+
+  const txt = Array.from(text);
+  let pi = 0;
+  let ti = 0;
+  let starPi = -1;
+  let starTi = 0;
+
+  while (ti < txt.length) {
+    if (pi < pat.length && (pat[pi] === '?' || pat[pi] === txt[ti])) {
+      pi++;
+      ti++;
+    } else if (pi < pat.length && pat[pi] === '*') {
+      starPi = pi;
+      starTi = ti;
+      pi++;
+    } else if (starPi !== -1) {
+      pi = starPi + 1;
+      starTi++;
+      ti = starTi;
+    } else {
+      return false;
+    }
+  }
+  while (pi < pat.length && pat[pi] === '*') pi++;
+  return pi === pat.length;
 }
 
 export function auditControlBytes(bytes: Uint8Array): HexControlAudit {
@@ -613,6 +666,41 @@ export function inspectHexSelection(
     .map((b) => (b >= 32 && b <= 126 ? String.fromCharCode(b) : '.'))
     .join('');
 
+  let hasNonAscii = false;
+  let hasNul = false;
+  for (let i = 0; i < slice.length; i++) {
+    if (slice[i] >= 0x80) hasNonAscii = true;
+    if (slice[i] === 0x00) hasNul = true;
+  }
+
+  let utf8Valid = true;
+  if (slice.length > 0) {
+    try {
+      new TextDecoder('utf-8', { fatal: true }).decode(slice);
+    } catch {
+      utf8Valid = false;
+    }
+  }
+
+  let gbkValid = true;
+  if (slice.length > 0) {
+    try {
+      new TextDecoder('gb18030', { fatal: true }).decode(slice);
+    } catch {
+      gbkValid = false;
+    }
+  }
+
+  const detectedEncoding: 'ascii' | 'utf-8' | 'gb18030' | 'binary' = hasNul
+    ? 'binary'
+    : !hasNonAscii
+      ? 'ascii'
+      : utf8Valid
+        ? 'utf-8'
+        : gbkValid
+          ? 'gb18030'
+          : 'binary';
+
   const view = new DataView(slice.buffer, slice.byteOffset, slice.byteLength);
   const uint8 = slice.length >= 1 ? view.getUint8(0) : null;
   const int8 = slice.length >= 1 ? view.getInt8(0) : null;
@@ -636,6 +724,9 @@ export function inspectHexSelection(
     utf8,
     gbk,
     ascii,
+    utf8Valid,
+    gbkValid,
+    detectedEncoding,
     uint8,
     int8,
     uint16BE,

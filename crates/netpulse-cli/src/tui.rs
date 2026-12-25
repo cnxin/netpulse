@@ -22,6 +22,7 @@ use netpulse_core::clock::{
     self, detect_local_timezone_name, format_hms, format_stopwatch_ms, format_world_clock,
     parse_duration_secs, parse_target_datetime_ms, ClockEngine, NtpProbeResult,
 };
+use netpulse_core::log_reader::{self, LogFileMeta, LogFilterRequest, LogLineRow};
 use netpulse_core::net::{
     http_timing::{self, HttpTimingResult},
     ping::{self, PingResult, TcpingResult, TraceHop, TraceStreamEvent},
@@ -55,10 +56,12 @@ enum Tab {
     TlsHttp = 4,
     Syslog = 5,
     Clock = 6,
+    MultiPing = 7,
+    LogViewer = 8,
 }
 
 impl Tab {
-    const ALL: [Tab; 7] = [
+    const ALL: [Tab; 9] = [
         Tab::Overview,
         Tab::Ping,
         Tab::Trace,
@@ -66,17 +69,21 @@ impl Tab {
         Tab::TlsHttp,
         Tab::Syslog,
         Tab::Clock,
+        Tab::MultiPing,
+        Tab::LogViewer,
     ];
 
     fn title(self) -> &'static str {
         match self {
-            Tab::Overview => "[1] 概览",
-            Tab::Ping => "[2] Ping/TCPing",
-            Tab::Trace => "[3] 路由追踪",
-            Tab::Scan => "[4] 扫描",
-            Tab::TlsHttp => "[5] TLS/HTTP",
-            Tab::Syslog => "[6] Syslog",
-            Tab::Clock => "[7] 时钟与割接",
+            Tab::Overview => "[1]概览",
+            Tab::Ping => "[2]Ping",
+            Tab::Trace => "[3]路由",
+            Tab::Scan => "[4]扫描",
+            Tab::TlsHttp => "[5]TLS",
+            Tab::Syslog => "[6]Syslog",
+            Tab::Clock => "[7]时钟",
+            Tab::MultiPing => "[8]多Ping",
+            Tab::LogViewer => "[9]日志",
         }
     }
 
@@ -97,6 +104,20 @@ enum InputPurpose {
     PrimaryTz,
     NtpServer,
     LapNote,
+    MultiPingAdd,
+    LogOpenPath,
+    LogFilterQuery,
+}
+
+#[derive(Debug, Clone)]
+struct MultiPingRowTui {
+    target: String,
+    sent: u32,
+    ok: u32,
+    last_ok: Option<bool>,
+    last_rtt_ms: Option<f64>,
+    avg_rtt_ms: Option<f64>,
+    note: String,
 }
 
 #[derive(Debug)]
@@ -112,6 +133,14 @@ enum BgMsg {
     HttpDone(Result<HttpTimingResult, String>),
     NtpDone(Result<NtpProbeResult, String>),
     SyslogStarted(Result<syslog::SyslogStatus, String>),
+    MultiPingUpdate {
+        idx: usize,
+        ok: bool,
+        rtt_ms: Option<f64>,
+        note: String,
+    },
+    LogOpened(Result<LogFileMeta, String>),
+    LogFiltered(Result<(usize, usize, Vec<LogLineRow>), String>),
     Toast(String),
 }
 
@@ -205,6 +234,20 @@ struct TuiApp {
     sw_started: Option<Instant>,
     sw_laps: Vec<LapRow>,
 
+    // Tab 8: Multi-Ping traffic-light wall
+    mp_rows: Vec<MultiPingRowTui>,
+    mp_running: bool,
+    mp_task: Option<JoinHandle<()>>,
+
+    // Tab 9: Streaming Large Log Viewer & Filter
+    log_path: String,
+    log_meta: Option<LogFileMeta>,
+    log_query: String,
+    log_mode: String,
+    log_lines: Vec<LogLineRow>,
+    log_total_matched: Option<usize>,
+    log_scroll: usize,
+
     tx: mpsc::UnboundedSender<BgMsg>,
 }
 
@@ -225,7 +268,7 @@ impl TuiApp {
         Self {
             tab: initial_tab,
             should_quit: false,
-            status_msg: "按 1-7 切换功能页，按 ? 或看底部快捷键提示，q 退出".to_string(),
+            status_msg: "按 1-9 切换功能页（含 [8]多Ping 与 [9]大日志），Tab 循环，q 退出".to_string(),
             input_mode: None,
             input_prompt: String::new(),
             input_buf: String::new(),
@@ -292,8 +335,134 @@ impl TuiApp {
             sw_accum_ms: 0,
             sw_started: None,
             sw_laps: Vec::new(),
+
+            mp_rows: ["223.5.5.5", "119.29.29.29", "1.1.1.1", "114.114.114.114", "github.com:443"]
+                .iter()
+                .map(|t| MultiPingRowTui {
+                    target: (*t).to_string(),
+                    sent: 0,
+                    ok: 0,
+                    last_ok: None,
+                    last_rtt_ms: None,
+                    avg_rtt_ms: None,
+                    note: "待探测".to_string(),
+                })
+                .collect(),
+            mp_running: false,
+            mp_task: None,
+
+            log_path: String::new(),
+            log_meta: None,
+            log_query: String::new(),
+            log_mode: "or".to_string(),
+            log_lines: Vec::new(),
+            log_total_matched: None,
+            log_scroll: 0,
             tx,
         }
+    }
+
+    fn toggle_multi_ping(&mut self) {
+        if self.mp_running {
+            if let Some(h) = self.mp_task.take() {
+                h.abort();
+            }
+            self.mp_running = false;
+            self.status_msg = "多 Ping 并发巡检已停止".to_string();
+            return;
+        }
+        if self.mp_rows.is_empty() {
+            self.status_msg = "请先按 [a] 添加目标主机".to_string();
+            return;
+        }
+        self.mp_running = true;
+        self.status_msg = format!("多 Ping 已启动（{} 台并发探测中）", self.mp_rows.len());
+        let targets: Vec<String> = self.mp_rows.iter().map(|r| r.target.clone()).collect();
+        let tx = self.tx.clone();
+        self.mp_task = Some(tokio::spawn(async move {
+            loop {
+                let mut futs = Vec::with_capacity(targets.len());
+                for (idx, tgt) in targets.iter().enumerate() {
+                    let t_clone = tgt.clone();
+                    let tx_c = tx.clone();
+                    futs.push(tokio::spawn(async move {
+                        if let Some((h, p_str)) = t_clone.rsplit_once(':') {
+                            if let Ok(port) = p_str.parse::<u16>() {
+                                let (ok, rtt, note) = match ping::native_tcping(h.to_string(), port, Some(1800)).await {
+                                    Ok(r) => (r.ok, r.rtt_ms, r.message),
+                                    Err(e) => (false, None, e),
+                                };
+                                let _ = tx_c.send(BgMsg::MultiPingUpdate { idx, ok, rtt_ms: rtt, note });
+                                return;
+                            }
+                        }
+                        let (ok, rtt, note) = match ping::native_ping(t_clone, Some(1800)).await {
+                            Ok(r) => (r.ok, r.rtt_ms, r.message),
+                            Err(e) => (false, None, e),
+                        };
+                        let _ = tx_c.send(BgMsg::MultiPingUpdate { idx, ok, rtt_ms: rtt, note });
+                    }));
+                }
+                for f in futs {
+                    let _ = f.await;
+                }
+                tokio::time::sleep(Duration::from_secs(2)).await;
+            }
+        }));
+    }
+
+    fn open_tui_log(&mut self, path: String) {
+        self.log_path = path.clone();
+        self.log_query.clear();
+        self.log_total_matched = None;
+        self.log_scroll = 0;
+        self.status_msg = format!("正在索引日志文件：{path}…");
+        let tx = self.tx.clone();
+        tokio::spawn(async move {
+            let res = tokio::task::spawn_blocking(move || log_reader::native_log_open(path, None))
+                .await
+                .unwrap_or_else(|e| Err(format!("任务失败: {e}")));
+            let _ = tx.send(BgMsg::LogOpened(res));
+        });
+    }
+
+    fn run_tui_log_filter(&mut self, query: String) {
+        self.log_query = query.clone();
+        self.log_scroll = 0;
+        let path = self.log_path.clone();
+        if path.is_empty() {
+            self.status_msg = "请先按 [o] 打开日志文件".to_string();
+            return;
+        }
+        if query.trim().is_empty() {
+            self.log_total_matched = None;
+            if let Some(ref m) = self.log_meta {
+                self.log_lines = m.preview_lines.clone();
+            }
+            self.status_msg = "已退出过滤，恢复头部预览".to_string();
+            return;
+        }
+        let mode = self.log_mode.clone();
+        self.status_msg = format!("正在流式过滤（{mode}）：{query}…");
+        let tx = self.tx.clone();
+        tokio::spawn(async move {
+            let res = tokio::task::spawn_blocking(move || {
+                log_reader::native_log_filter(LogFilterRequest {
+                    path,
+                    query,
+                    forced_charset: None,
+                    case_sensitive: Some(false),
+                    invert_match: Some(false),
+                    max_preview: Some(500),
+                    match_mode: Some(mode),
+                    context_lines: Some(0),
+                })
+                .map(|r| (r.total_scanned, r.total_matched, r.matches))
+            })
+            .await
+            .unwrap_or_else(|e| Err(format!("任务失败: {e}")));
+            let _ = tx.send(BgMsg::LogFiltered(res));
+        });
     }
 
     fn refresh_sysinfo(&mut self) {
@@ -661,6 +830,28 @@ impl TuiApp {
             InputPurpose::LapNote => {
                 self.add_lap(if val.is_empty() { None } else { Some(val) });
             }
+            InputPurpose::MultiPingAdd => {
+                if !val.is_empty() {
+                    self.mp_rows.push(MultiPingRowTui {
+                        target: val.clone(),
+                        sent: 0,
+                        ok: 0,
+                        last_ok: None,
+                        last_rtt_ms: None,
+                        avg_rtt_ms: None,
+                        note: "待探测".to_string(),
+                    });
+                    self.status_msg = format!("已添加多 Ping 目标：{val}（重启探测生效）");
+                }
+            }
+            InputPurpose::LogOpenPath => {
+                if !val.is_empty() {
+                    self.open_tui_log(val);
+                }
+            }
+            InputPurpose::LogFilterQuery => {
+                self.run_tui_log_filter(val);
+            }
         }
     }
 
@@ -870,6 +1061,47 @@ impl TuiApp {
                 }
                 Err(e) => self.status_msg = format!("Syslog 启动失败：{e}"),
             },
+            BgMsg::MultiPingUpdate {
+                idx,
+                ok,
+                rtt_ms,
+                note,
+            } => {
+                if let Some(row) = self.mp_rows.get_mut(idx) {
+                    row.sent += 1;
+                    if ok {
+                        row.ok += 1;
+                        if let Some(ms) = rtt_ms {
+                            row.avg_rtt_ms = Some(match row.avg_rtt_ms {
+                                Some(prev) => (prev * (row.ok - 1) as f64 + ms) / row.ok as f64,
+                                None => ms,
+                            });
+                        }
+                    }
+                    row.last_ok = Some(ok);
+                    row.last_rtt_ms = rtt_ms;
+                    row.note = note;
+                }
+            }
+            BgMsg::LogOpened(res) => match res {
+                Ok(meta) => {
+                    self.status_msg = format!(
+                        "已索引 {}（{} 行 · {} · {}ms）",
+                        meta.file_name, meta.total_lines, meta.charset_label, meta.scan_ms
+                    );
+                    self.log_lines = meta.preview_lines.clone();
+                    self.log_meta = Some(meta);
+                }
+                Err(e) => self.status_msg = format!("打开日志失败：{e}"),
+            },
+            BgMsg::LogFiltered(res) => match res {
+                Ok((scanned, matched, rows)) => {
+                    self.log_total_matched = Some(matched);
+                    self.log_lines = rows;
+                    self.status_msg = format!("流式扫描 {scanned} 行，命中 {matched} 行");
+                }
+                Err(e) => self.status_msg = format!("过滤失败：{e}"),
+            },
             BgMsg::Toast(msg) => self.status_msg = msg,
         }
     }
@@ -961,6 +1193,14 @@ impl TuiApp {
             }
             KeyCode::Char('7') => {
                 self.tab = Tab::Clock;
+                return;
+            }
+            KeyCode::Char('8') => {
+                self.tab = Tab::MultiPing;
+                return;
+            }
+            KeyCode::Char('9') => {
+                self.tab = Tab::LogViewer;
                 return;
             }
             KeyCode::Tab => {
@@ -1192,6 +1432,65 @@ impl TuiApp {
                 }
                 _ => {}
             },
+            Tab::MultiPing => match code {
+                KeyCode::Char(' ') | KeyCode::Enter => self.toggle_multi_ping(),
+                KeyCode::Char('a') | KeyCode::Char('A') => {
+                    self.open_input(
+                        InputPurpose::MultiPingAdd,
+                        "输入新增目标（IP / 域名 / host:port）",
+                        String::new(),
+                    );
+                }
+                KeyCode::Char('c') | KeyCode::Char('C') => {
+                    for r in &mut self.mp_rows {
+                        r.sent = 0;
+                        r.ok = 0;
+                        r.last_ok = None;
+                        r.last_rtt_ms = None;
+                        r.avg_rtt_ms = None;
+                        r.note = "已归零".to_string();
+                    }
+                    self.status_msg = "多 Ping 统计已归零".to_string();
+                }
+                _ => {}
+            },
+            Tab::LogViewer => match code {
+                KeyCode::Char('o') | KeyCode::Char('O') => {
+                    self.open_input(
+                        InputPurpose::LogOpenPath,
+                        "输入本地日志/配置文件路径（支持 GBK / UTF-8 / UTF-16）",
+                        self.log_path.clone(),
+                    );
+                }
+                KeyCode::Char('/') => {
+                    self.open_input(
+                        InputPurpose::LogFilterQuery,
+                        "输入流式检索词（空串退出过滤）",
+                        self.log_query.clone(),
+                    );
+                }
+                KeyCode::Char('m') | KeyCode::Char('M') => {
+                    self.log_mode = match self.log_mode.as_str() {
+                        "or" => "and".to_string(),
+                        "and" => "regex".to_string(),
+                        _ => "or".to_string(),
+                    };
+                    self.status_msg = format!("日志匹配模式已切换为：{}", self.log_mode.to_uppercase());
+                }
+                KeyCode::Down | KeyCode::Char('j') => {
+                    self.log_scroll = self.log_scroll.saturating_add(1);
+                }
+                KeyCode::Up | KeyCode::Char('k') => {
+                    self.log_scroll = self.log_scroll.saturating_sub(1);
+                }
+                KeyCode::PageDown => {
+                    self.log_scroll = self.log_scroll.saturating_add(20);
+                }
+                KeyCode::PageUp => {
+                    self.log_scroll = self.log_scroll.saturating_sub(20);
+                }
+                _ => {}
+            },
         }
     }
 }
@@ -1249,6 +1548,9 @@ pub async fn run_tui(start_clock_tab: bool) -> i32 {
     if let Some(h) = app.ping_task.take() {
         h.abort();
     }
+    if let Some(h) = app.mp_task.take() {
+        h.abort();
+    }
     if app.trace_running {
         ping::native_traceroute_cancel();
     }
@@ -1278,6 +1580,8 @@ fn draw_ui(f: &mut Frame, app: &TuiApp) {
         Tab::TlsHttp => draw_tls_http(f, app, root[1]),
         Tab::Syslog => draw_syslog(f, app, root[1]),
         Tab::Clock => draw_clock(f, app, root[1]),
+        Tab::MultiPing => draw_multi_ping(f, app, root[1]),
+        Tab::LogViewer => draw_log_viewer(f, app, root[1]),
     }
 
     draw_footer(f, app, root[2]);
@@ -2090,6 +2394,114 @@ fn draw_clock(f: &mut Frame, app: &TuiApp, area: Rect) {
     f.render_widget(lap_list, sw_chunks[1]);
 }
 
+fn draw_multi_ping(f: &mut Frame, app: &TuiApp, area: Rect) {
+    let online = app.mp_rows.iter().filter(|r| r.last_ok == Some(true)).count();
+    let offline = app.mp_rows.iter().filter(|r| r.last_ok == Some(false)).count();
+    let title = format!(
+        " 多目标红绿灯 Ping 墙 ({}) — 在线:{} 离线:{}  [Space/Enter]启停  [a]添加目标  [c]归零 ",
+        if app.mp_running { "运行中" } else { "待机" },
+        online,
+        offline
+    );
+
+    let header = Row::new(["状态", "目标", "通/发", "丢包%", "最近", "均值", "说明"])
+        .style(Style::default().fg(Color::Cyan).add_modifier(Modifier::BOLD));
+
+    let rows: Vec<Row> = app
+        .mp_rows
+        .iter()
+        .map(|r| {
+            let (badge, color) = match r.last_ok {
+                Some(true) => ("● 在线", Color::Green),
+                Some(false) => ("● 离线", Color::Red),
+                None => ("○ 待检", Color::DarkGray),
+            };
+            let loss = if r.sent > 0 {
+                format!("{:.0}%", ((r.sent - r.ok) as f64 / r.sent as f64) * 100.0)
+            } else {
+                "-".to_string()
+            };
+            let last_ms = r
+                .last_rtt_ms
+                .map(|v| format!("{v:.1}ms"))
+                .unwrap_or_else(|| "-".to_string());
+            let avg_ms = r
+                .avg_rtt_ms
+                .map(|v| format!("{v:.1}ms"))
+                .unwrap_or_else(|| "-".to_string());
+            Row::new(vec![
+                Cell::from(badge).style(Style::default().fg(color).add_modifier(Modifier::BOLD)),
+                Cell::from(r.target.clone()),
+                Cell::from(format!("{}/{}", r.ok, r.sent)),
+                Cell::from(loss),
+                Cell::from(last_ms),
+                Cell::from(avg_ms),
+                Cell::from(r.note.clone()).style(Style::default().fg(Color::DarkGray)),
+            ])
+        })
+        .collect();
+
+    let table = Table::new(
+        rows,
+        [
+            Constraint::Length(10),
+            Constraint::Length(24),
+            Constraint::Length(10),
+            Constraint::Length(8),
+            Constraint::Length(10),
+            Constraint::Length(10),
+            Constraint::Min(20),
+        ],
+    )
+    .header(header)
+    .block(Block::default().borders(Borders::ALL).title(title));
+    f.render_widget(table, area);
+}
+
+fn draw_log_viewer(f: &mut Frame, app: &TuiApp, area: Rect) {
+    let title = match &app.log_meta {
+        Some(m) => {
+            let filt = if let Some(cnt) = app.log_total_matched {
+                format!(" · 筛选[{}]='{}' 命中 {} 行", app.log_mode.to_uppercase(), app.log_query, cnt)
+            } else {
+                String::new()
+            };
+            format!(
+                " 大日志工作台: {} ({} 行 · {}){}  [o]打开 [/]过滤 [m]模式 [j/k/PgUp/PgDn]滚动 ",
+                m.file_name, m.total_lines, m.charset_label, filt
+            )
+        }
+        None => " 大日志工作台（Rust 流式直读，支持 GBK/UTF-8/UTF-16） — 按 [o] 输入文件路径打开 ".to_string(),
+    };
+
+    if app.log_lines.is_empty() {
+        let p = Paragraph::new(" 尚未打开日志文件或过滤无匹配。\n 按 [o] 输入本地文件路径（如 /var/log/system.log），按 [/] 执行流式检索，按 [m] 切换 OR / AND / REGEX 模式。")
+            .wrap(Wrap { trim: false })
+            .block(Block::default().borders(Borders::ALL).title(title));
+        f.render_widget(p, area);
+        return;
+    }
+
+    let skip = app.log_scroll.min(app.log_lines.len().saturating_sub(1));
+    let items: Vec<ListItem> = app
+        .log_lines
+        .iter()
+        .skip(skip)
+        .take(area.height.saturating_sub(2) as usize)
+        .map(|row| {
+            ListItem::new(Line::from(vec![
+                Span::styled(
+                    format!("{:>6} │ ", row.line_no),
+                    Style::default().fg(Color::DarkGray),
+                ),
+                Span::raw(row.text.clone()),
+            ]))
+        })
+        .collect();
+    let list = List::new(items).block(Block::default().borders(Borders::ALL).title(title));
+    f.render_widget(list, area);
+}
+
 fn draw_footer(f: &mut Frame, app: &TuiApp, area: Rect) {
     let footer = Paragraph::new(vec![
         Line::from(Span::styled(
@@ -2097,7 +2509,7 @@ fn draw_footer(f: &mut Frame, app: &TuiApp, area: Rect) {
             Style::default().fg(Color::Yellow),
         )),
         Line::from(Span::styled(
-            " 全局键位: [1-7]切页  [Tab]下一页  [q / Ctrl+C]退出交互终端 ",
+            " 全局键位: [1-9]切页  [Tab]下一页  [q / Ctrl+C]退出交互终端 ",
             Style::default().fg(Color::DarkGray),
         )),
     ]);

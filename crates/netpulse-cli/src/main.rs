@@ -61,6 +61,12 @@ enum Commands {
         /// 单次超时（毫秒）
         #[arg(short, long, default_value_t = 2000)]
         timeout: u64,
+        /// ICMP 载荷包大小（字节，0–8972，如 64 / 512 / 1400 / 1472）
+        #[arg(short = 's', long = "size")]
+        size: Option<u16>,
+        /// 自定义 TTL（1–255）
+        #[arg(long)]
+        ttl: Option<u8>,
     },
 
     /// TCP 端口握手延迟探测（支持 host port 或 host:port）
@@ -476,6 +482,121 @@ enum Commands {
         #[arg(short, long)]
         list: bool,
     },
+
+    /// 流式大日志检索、按行跳转、上下文过滤导出与 Hex 切片查看（支持 GBK/UTF-8/UTF-16）
+    Log {
+        #[command(subcommand)]
+        action: LogAction,
+    },
+
+    /// 离线网络设备配置安全基线体检（支持华为/华三/思科/国产防火墙，适合 CI 门禁）
+    Lint {
+        /// 配置文件路径（自动识别 UTF-8 / GBK / UTF-16）
+        path: String,
+        /// 指定厂商（auto / huawei / h3c / cisco / juniper / huawei-usg）
+        #[arg(long)]
+        vendor: Option<String>,
+        /// 最低及格分阈值（低于该分数以非零退出码退出，适合 CI）
+        #[arg(long)]
+        fail_below: Option<u8>,
+    },
+
+    /// 离线 PCAP / PCAPNG 抓包科来式专家体检与流量摘要
+    Shark {
+        #[command(subcommand)]
+        action: SharkAction,
+    },
+}
+
+#[derive(Subcommand)]
+enum SharkAction {
+    /// 分析离线 .pcap / .pcapng 文件并输出协议分布、Top 会话与 TCP/DNS 异常诊断
+    Inspect {
+        /// 抓包文件路径（.pcap / .pcapng）
+        path: String,
+    },
+}
+
+#[derive(Subcommand)]
+enum LogAction {
+    /// 索引并查看大文件元信息与编码检测（行数、字节数、UTF-8/GBK/UTF-16）
+    Open {
+        /// 日志或配置文件路径
+        path: String,
+        /// 强制指定字符集（auto / utf-8 / gb18030 / utf-16le / utf-16be）
+        #[arg(long)]
+        charset: Option<String>,
+    },
+    /// 按行号定点读取指定区间（基于检查点索引，数 GB 文件恒定低内存）
+    Lines {
+        /// 文件路径
+        path: String,
+        /// 起始行号（1-based）
+        #[arg(short = 'n', long, default_value_t = 1)]
+        start: usize,
+        /// 读取行数（1–1000）
+        #[arg(short = 'c', long, default_value_t = 50)]
+        count: usize,
+        /// 强制指定字符集
+        #[arg(long)]
+        charset: Option<String>,
+    },
+    /// 流式过滤（支持 OR / AND / 通配符 *?^$ / 完整正则 Regex 与 ±N 行上下文，可选流式导出到文件）
+    Filter {
+        /// 文件路径
+        path: String,
+        /// 检索词（多词用 | 分隔，regex 模式直接写正则表达式）
+        query: String,
+        /// 匹配模式：or / and / wildcard / regex
+        #[arg(short = 'm', long, default_value = "or")]
+        mode: String,
+        /// 上下文行数（类似 grep -C，0–10）
+        #[arg(short = 'C', long, default_value_t = 0)]
+        context: usize,
+        /// 区分大小写
+        #[arg(short = 's', long)]
+        case_sensitive: bool,
+        /// 反向剔除匹配行
+        #[arg(short = 'v', long)]
+        invert: bool,
+        /// 终端预览最大行数（导出模式不受此限）
+        #[arg(short = 'l', long, default_value_t = 200)]
+        limit: usize,
+        /// 将命中结果流式导出到指定文件（适合超大日志提取）
+        #[arg(short = 'o', long)]
+        output: Option<String>,
+        /// 强制指定字符集
+        #[arg(long)]
+        charset: Option<String>,
+    },
+    /// 流式编码与换行符转换另存（如 GBK <-> UTF-8 / UTF-8 BOM / UTF-16 LE）
+    Convert {
+        /// 源文件路径
+        path: String,
+        /// 目标编码（utf-8 / utf-8-bom / gb18030 / utf-16le）
+        #[arg(long, default_value = "utf-8")]
+        to: String,
+        /// 目标换行符（lf / crlf）
+        #[arg(long, default_value = "lf")]
+        eol: String,
+        /// 输出文件路径（留空则在同目录自动命名）
+        #[arg(short = 'o', long)]
+        output: Option<String>,
+        /// 强制源字符集
+        #[arg(long)]
+        charset: Option<String>,
+    },
+    /// 按字节偏移随机读取 Hex + ASCII 与 UTF-8/GBK 预览
+    Hex {
+        /// 文件路径
+        path: String,
+        /// 起始字节偏移（默认 0）
+        #[arg(short = 'O', long, default_value_t = 0)]
+        offset: u64,
+        /// 读取长度（字节，1–4096）
+        #[arg(short = 'l', long, default_value_t = 256)]
+        length: usize,
+    },
 }
 
 #[derive(Subcommand)]
@@ -626,7 +747,9 @@ async fn main() {
             count,
             interval,
             timeout,
-        }) => commands::cmd_ping(printer, host, count, interval, timeout).await,
+            size,
+            ttl,
+        }) => commands::cmd_ping(printer, host, count, interval, timeout, size, ttl).await,
         Some(Commands::Tcping {
             host,
             port,
@@ -913,6 +1036,57 @@ async fn main() {
         Some(Commands::Serial { device, baud, list }) => {
             commands::cmd_serial(printer, device, baud, list).await
         }
+        Some(Commands::Log { action }) => match action {
+            LogAction::Open { path, charset } => commands::cmd_log_open(printer, path, charset),
+            LogAction::Lines {
+                path,
+                start,
+                count,
+                charset,
+            } => commands::cmd_log_lines(printer, path, start, count, charset),
+            LogAction::Filter {
+                path,
+                query,
+                mode,
+                context,
+                case_sensitive,
+                invert,
+                limit,
+                output,
+                charset,
+            } => commands::cmd_log_filter(
+                printer,
+                path,
+                query,
+                mode,
+                context,
+                case_sensitive,
+                invert,
+                limit,
+                output,
+                charset,
+            ),
+            LogAction::Convert {
+                path,
+                to,
+                eol,
+                output,
+                charset,
+            } => commands::cmd_log_convert(printer, path, to, eol, output, charset),
+            LogAction::Hex {
+                path,
+                offset,
+                length,
+            } => commands::cmd_log_hex(printer, path, offset, length),
+        },
+        Some(Commands::Lint {
+            path,
+            vendor,
+            fail_below,
+        }) => commands::cmd_lint(printer, path, vendor, fail_below),
+        Some(Commands::Shark { action }) => match action {
+            SharkAction::Inspect { path } => commands::cmd_shark_inspect(printer, path),
+        },
     };
 
     std::process::exit(code);

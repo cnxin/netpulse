@@ -535,6 +535,28 @@ export interface SharkSaveResult {
   bytes: number;
 }
 
+export interface SharkSendPacketRequest {
+  interface: string;
+  rawHex: string;
+  count?: number;
+  intervalMs?: number;
+}
+
+export interface SharkReplayRequest {
+  interface: string;
+  packetNos?: number[];
+  speedMultiplier?: number;
+  loopCount?: number;
+}
+
+export interface SharkInjectResult {
+  sentPackets: number;
+  sentBytes: number;
+  elapsedMs: number;
+  cancelled: boolean;
+  message: string;
+}
+
 export type SharkStreamEvent =
   | { event: 'started'; data: { source: string; linkType: number } }
   | { event: 'batch'; data: { packets: SharkPacketSummary[]; totalBuffered: number; dropped: number } }
@@ -1067,7 +1089,7 @@ export interface ApplyResult {
 }
 
 export interface DownloadProgressEvent {
-  stage: 'checksum' | 'downloading' | 'verifying';
+  stage: 'checksum' | 'connecting' | 'downloading' | 'verifying';
   downloadedBytes: number;
   totalBytes: number;
   percent: number;
@@ -1264,6 +1286,8 @@ export interface LogFilterRequest {
   caseSensitive?: boolean;
   invertMatch?: boolean;
   maxPreview?: number;
+  matchMode?: 'or' | 'and' | 'wildcard' | 'regex';
+  contextLines?: number;
 }
 
 export interface LogFilterResult {
@@ -1283,6 +1307,71 @@ export interface LogExportRequest {
   caseSensitive?: boolean;
   invertMatch?: boolean;
   includeLineNumbers?: boolean;
+  matchMode?: 'or' | 'and' | 'wildcard' | 'regex';
+  contextLines?: number;
+}
+
+export interface RecentLogFileEntry {
+  path: string;
+  fileName: string;
+  sizeBytes: number;
+  modifiedMs: number;
+}
+
+export interface LogConvertRequest {
+  path: string;
+  outputPath?: string;
+  sourceCharset?: string;
+  targetCharset: 'utf-8' | 'utf-8-bom' | 'gb18030' | 'utf-16le';
+  lineEnding?: 'lf' | 'crlf';
+}
+
+export interface LogConvertResult {
+  outputPath: string;
+  sourceCharset: string;
+  targetCharset: string;
+  linesConverted: number;
+  bytesWritten: number;
+  elapsedMs: number;
+}
+
+export interface VaultEntry {
+  id: string;
+  title: string;
+  kind: 'ssh' | 'telnet' | 'snmpv3' | 'webhook' | 'api' | 'generic' | string;
+  host: string;
+  port?: number | null;
+  username: string;
+  secret: string;
+  secondarySecret?: string | null;
+  privateKeyPem?: string | null;
+  tags: string[];
+  notes: string;
+  updatedAt: string;
+}
+
+export interface VaultEntrySummary {
+  id: string;
+  title: string;
+  kind: string;
+  host: string;
+  port: number | null;
+  username: string;
+  hasSecret: boolean;
+  hasSecondarySecret: boolean;
+  hasPrivateKey: boolean;
+  tags: string[];
+  notes: string;
+  updatedAt: string;
+}
+
+export interface VaultStatus {
+  initialized: boolean;
+  unlocked: boolean;
+  entryCount: number;
+  autoLockMins: number;
+  remainingIdleSecs: number | null;
+  vaultPath: string;
 }
 
 export interface LogExportResult {
@@ -1321,8 +1410,8 @@ export interface ApplyIpProfileResult {
 
 export const nativeBridge = {
   getRuntimeInfo: () => invoke<RuntimeInfo>('get_runtime_info'),
-  ping: (host: string, timeoutMs = 2500) =>
-    invoke<NativePingResult>('native_ping', { host, timeoutMs }),
+  ping: (host: string, timeoutMs = 2500, payloadBytes?: number, ttl?: number) =>
+    invoke<NativePingResult>('native_ping', { host, timeoutMs, payloadBytes, ttl }),
   tcping: (host: string, port: number, timeoutMs = 2500) =>
     invoke<NativeTcpingResult>('native_tcping', { host, port, timeoutMs }),
   traceroute: (host: string, maxHops = 20, timeoutMs = 1500) =>
@@ -1460,6 +1549,7 @@ export const nativeBridge = {
     if (onProgress) channel.onmessage = onProgress;
     return invoke<VerifiedDownload>('updater_download_and_verify', { ...params, onEvent: channel });
   },
+  updaterCancelDownload: () => invoke<void>('updater_cancel_download'),
   updaterApplyAndRestart: (filePath: string, expectedSha256: string) =>
     invoke<ApplyResult>('updater_apply_and_restart', { filePath, expectedSha256 }),
   updaterOpenCacheDir: () => invoke<string>('updater_open_cache_dir'),
@@ -1599,6 +1689,11 @@ export const nativeBridge = {
   sharkSavePcapngFile: (suggestedName: string, packetNos?: number[]) =>
     invoke<SharkSaveResult>('native_shark_save_pcapng_file', { suggestedName, packetNos }),
   sharkOpenExportDir: () => invoke<string>('native_shark_open_export_dir'),
+  sharkSendPacket: (req: SharkSendPacketRequest) =>
+    invoke<SharkInjectResult>('native_shark_send_packet', { req }),
+  sharkReplayPcap: (req: SharkReplayRequest) =>
+    invoke<SharkInjectResult>('native_shark_replay_pcap', { req }),
+  sharkReplayCancel: () => invoke<void>('native_shark_replay_cancel'),
   batchExecStream: (req: BatchExecRequest, onEvent: (ev: BatchExecEvent) => void) => {
     const channel = new Channel<BatchExecEvent>();
     channel.onmessage = onEvent;
@@ -1615,4 +1710,32 @@ export const nativeBridge = {
     invoke<LogExportResult>('native_log_export_filtered', { req }),
   logReadHex: (path: string, offset = 0, length = 1024) =>
     invoke<LogHexSlice>('native_log_read_hex', { path, offset, length }),
+  logListRecentLogs: () =>
+    invoke<RecentLogFileEntry[]>('native_log_list_recent_logs'),
+  logConvertEncoding: (req: LogConvertRequest) =>
+    invoke<LogConvertResult>('native_log_convert_encoding', { req }),
+  vaultStatus: () => invoke<VaultStatus>('native_vault_status'),
+  vaultInit: (masterPassword: string, autoLockMins = 15) =>
+    invoke<VaultStatus>('native_vault_init', { masterPassword, autoLockMins }),
+  vaultUnlock: (masterPassword: string) =>
+    invoke<VaultStatus>('native_vault_unlock', { masterPassword }),
+  vaultLock: () => invoke<VaultStatus>('native_vault_lock'),
+  vaultSetAutoLock: (mins: number) =>
+    invoke<VaultStatus>('native_vault_set_auto_lock', { mins }),
+  vaultListEntries: () => invoke<VaultEntrySummary[]>('native_vault_list_entries'),
+  vaultGetEntry: (id: string) => invoke<VaultEntry>('native_vault_get_entry', { id }),
+  vaultUpsertEntry: (entry: VaultEntry) =>
+    invoke<VaultEntrySummary>('native_vault_upsert_entry', { entry }),
+  vaultDeleteEntry: (id: string) => invoke<VaultStatus>('native_vault_delete_entry', { id }),
+  vaultChangePassword: (oldPassword: string, newPassword: string) =>
+    invoke<VaultStatus>('native_vault_change_password', { oldPassword, newPassword }),
+  vaultExportEncrypted: () => invoke<string>('native_vault_export_encrypted'),
+  vaultImportEncrypted: (envelopeJson: string, importPassword: string, merge = true) =>
+    invoke<VaultStatus>('native_vault_import_encrypted', { envelopeJson, importPassword, merge }),
+  traySetCloseBehavior: (minimizeToTray: boolean) =>
+    invoke<void>('native_tray_set_close_behavior', { minimizeToTray }),
+  trayUpdateStatus: (tooltip: string, monitorSummary: string, hasAlert: boolean) =>
+    invoke<void>('native_tray_update_status', { tooltip, monitorSummary, hasAlert }),
+  sendOsNotification: (title: string, body: string, urgent = false) =>
+    invoke<void>('native_send_os_notification', { title, body, urgent }),
 };

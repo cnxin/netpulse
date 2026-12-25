@@ -1,7 +1,7 @@
 export const RELEASES_URL = 'https://github.com/cnxin/netpulse/releases/latest';
 export const REPO_URL = 'https://github.com/cnxin/netpulse';
-export const WEB_VERSION = 'v3.0.0-alpha.20';
-export const CLIENT_VERSION = 'v3.0.0-alpha.20';
+export const WEB_VERSION = 'v3.0.0-alpha.21';
+export const CLIENT_VERSION = 'v3.0.0-alpha.21';
 
 export type Tone = 'accent' | 'ok' | 'warn' | 'err' | 'violet';
 export type ModuleId = 'diag' | 'scan' | 'ops' | 'debug' | 'domain' | 'calc';
@@ -542,12 +542,12 @@ export const WEB_TOOLS: WebToolMeta[] = [
     id: 'shark',
     title: '网卡底层抓包仪 (NetPulse Shark)',
     shortTitle: 'Shark 抓包',
-    subtitle: 'Wireshark 三栏 + 科来式专家体检、通信热力矩阵、Top 会话与 TCP 流时序分析，支持本机/SSH/离线 PCAPNG',
+    subtitle: 'Wireshark 三栏 + 科来式专家体检、通信热力矩阵、构造器真实网卡发包与 PCAP 流量回放（Packet Player）',
     module: 'debug',
     tone: 'accent',
     mode: 'native',
     modeLabel: '本地直连',
-    badgeRev: '3.0.0-alpha.20',
+    badgeRev: '3.0.0-alpha.21',
     keywords: ['shark', 'wireshark', 'colasoft', 'capsa', 'pcap', 'pcapng', 'tcpdump', 'npcap', 'libpcap', 'lldp', 'sni', 'bpf', 'matrix', '抓包', '底层抓包', '报文', '协议分析', '科来', '专家诊断', '矩阵'],
   },
   {
@@ -578,12 +578,12 @@ export const WEB_TOOLS: WebToolMeta[] = [
     id: 'log-workbench',
     title: '配置与大日志工作台',
     shortTitle: '大日志工作台',
-    subtitle: 'Rust 流式秒开大日志、书签/配置块抽取、多厂商语法高亮、列序列批量生成、文本清洗管道与 Hex 实时编码预览',
+    subtitle: 'Rust 流式原生拖拽秒开大日志、OR/AND/通配符与上下文过滤、多厂商高亮、批配生成、Hex 编码识别与 Lint/Diff 联动',
     module: 'ops',
     tone: 'accent',
     mode: 'hybrid',
     modeLabel: '离线/原生',
-    badgeRev: '3.0.0-alpha.20',
+    badgeRev: '3.0.0-alpha.21',
     keywords: ['log', 'config', 'everedit', 'ultraedit', 'ue', 'hex', 'column', 'bookmark', 'sort', 'dedup', 'gbk', '大日志', '大文件', '配置生成', '列编辑', '书签', '清洗', '十六进制', '高亮'],
   },
 ];

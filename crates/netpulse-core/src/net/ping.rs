@@ -155,7 +155,106 @@ pub fn parse_ping_output(stdout: &str, ok_exit: bool) -> (Option<String>, Option
     (ip, rtt_ms, ttl)
 }
 
+/// Builds platform-appropriate ICMP ping command binary + argument vector.
+/// Clamps `payload_bytes` to `0..=8972` and `ttl` to `1..=255` to prevent invalid OS flags.
+pub fn build_ping_command_spec(
+    target_os: &str,
+    clean_host: &str,
+    timeout_ms: u64,
+    payload_bytes: Option<u16>,
+    ttl: Option<u8>,
+) -> (&'static str, Vec<String>) {
+    let payload = payload_bytes.map(|b| b.min(8972));
+    let clamped_ttl = ttl.map(|t| t.max(1));
+
+    match target_os {
+        "windows" => {
+            let mut args = vec![
+                "-n".to_string(),
+                "1".to_string(),
+                "-w".to_string(),
+                timeout_ms.to_string(),
+            ];
+            if let Some(sz) = payload {
+                args.push("-l".to_string());
+                args.push(sz.to_string());
+            }
+            if let Some(t) = clamped_ttl {
+                args.push("-i".to_string());
+                args.push(t.to_string());
+            }
+            args.push(clean_host.to_string());
+            ("ping", args)
+        }
+        "macos" => {
+            let mut args = vec![
+                "-c".to_string(),
+                "1".to_string(),
+                "-W".to_string(),
+                timeout_ms.to_string(),
+            ];
+            if let Some(sz) = payload {
+                args.push("-s".to_string());
+                args.push(sz.to_string());
+            }
+            if let Some(t) = clamped_ttl {
+                args.push("-m".to_string());
+                args.push(t.to_string());
+            }
+            args.push(clean_host.to_string());
+            ("/sbin/ping", args)
+        }
+        "android" => {
+            let sec = timeout_ms.div_ceil(1000).max(1);
+            let mut args = vec![
+                "-c".to_string(),
+                "1".to_string(),
+                "-W".to_string(),
+                sec.to_string(),
+            ];
+            if let Some(sz) = payload {
+                args.push("-s".to_string());
+                args.push(sz.to_string());
+            }
+            if let Some(t) = clamped_ttl {
+                args.push("-t".to_string());
+                args.push(t.to_string());
+            }
+            args.push(clean_host.to_string());
+            ("/system/bin/ping", args)
+        }
+        _ => {
+            let sec = timeout_ms.div_ceil(1000).max(1);
+            let mut args = vec![
+                "-c".to_string(),
+                "1".to_string(),
+                "-W".to_string(),
+                sec.to_string(),
+            ];
+            if let Some(sz) = payload {
+                args.push("-s".to_string());
+                args.push(sz.to_string());
+            }
+            if let Some(t) = clamped_ttl {
+                args.push("-t".to_string());
+                args.push(t.to_string());
+            }
+            args.push(clean_host.to_string());
+            ("ping", args)
+        }
+    }
+}
+
 pub async fn native_ping(host: String, timeout_ms: Option<u64>) -> Result<PingResult, String> {
+    native_ping_with_options(host, timeout_ms, None, None).await
+}
+
+pub async fn native_ping_with_options(
+    host: String,
+    timeout_ms: Option<u64>,
+    payload_bytes: Option<u16>,
+    ttl: Option<u8>,
+) -> Result<PingResult, String> {
     let clean_host = validate_host(&host)?;
     if cfg!(target_os = "ios") {
         return Err("iOS 系统沙盒禁止调用系统 ping 子进程，请切换至「TCPing（任意端口）」探测 443 / 80 / 22 等端口".to_string());
@@ -163,25 +262,18 @@ pub async fn native_ping(host: String, timeout_ms: Option<u64>) -> Result<PingRe
     let timeout = timeout_ms.unwrap_or(2500).clamp(300, 10_000);
     let started = Instant::now();
 
-    let mut cmd = if cfg!(target_os = "windows") {
-        let mut c = Command::new("ping");
-        c.args(["-n", "1", "-w", &timeout.to_string(), &clean_host]);
-        c
+    let os_tag = if cfg!(target_os = "windows") {
+        "windows"
     } else if cfg!(target_os = "macos") {
-        let mut c = Command::new("/sbin/ping");
-        c.args(["-c", "1", "-W", &timeout.to_string(), &clean_host]);
-        c
+        "macos"
     } else if cfg!(target_os = "android") {
-        let sec = timeout.div_ceil(1000).max(1);
-        let mut c = Command::new("/system/bin/ping");
-        c.args(["-c", "1", "-W", &sec.to_string(), &clean_host]);
-        c
+        "android"
     } else {
-        let sec = timeout.div_ceil(1000).max(1);
-        let mut c = Command::new("ping");
-        c.args(["-c", "1", "-W", &sec.to_string(), &clean_host]);
-        c
+        "linux"
     };
+    let (bin, args) = build_ping_command_spec(os_tag, &clean_host, timeout, payload_bytes, ttl);
+    let mut cmd = Command::new(bin);
+    cmd.args(&args);
     configure_hidden_command(&mut cmd);
 
     let output = tokio::time::timeout(Duration::from_millis(timeout + 1500), cmd.output())
@@ -896,5 +988,20 @@ mod tests {
         assert_eq!(dip.as_deref(), Some("223.5.5.5"));
         assert_eq!(drtt, Some(24.4));
         assert!(reached2);
+    }
+
+    #[test]
+    fn builds_cross_platform_ping_args_with_size_and_ttl() {
+        let (w_bin, w_args) = build_ping_command_spec("windows", "223.5.5.5", 2000, Some(1400), Some(64));
+        assert_eq!(w_bin, "ping");
+        assert_eq!(w_args, vec!["-n", "1", "-w", "2000", "-l", "1400", "-i", "64", "223.5.5.5"]);
+
+        let (m_bin, m_args) = build_ping_command_spec("macos", "1.1.1.1", 1500, Some(512), Some(30));
+        assert_eq!(m_bin, "/sbin/ping");
+        assert_eq!(m_args, vec!["-c", "1", "-W", "1500", "-s", "512", "-m", "30", "1.1.1.1"]);
+
+        let (l_bin, l_args) = build_ping_command_spec("linux", "8.8.8.8", 2500, Some(9999), Some(0));
+        assert_eq!(l_bin, "ping");
+        assert_eq!(l_args, vec!["-c", "1", "-W", "3", "-s", "8972", "-t", "1", "8.8.8.8"]);
     }
 }

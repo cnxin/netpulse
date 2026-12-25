@@ -15,9 +15,10 @@
 //!   * Android / iOS: accurate check + SHA-256 verification + OS-appropriate browser/sideload guidance.
 
 use std::cmp::Ordering;
-use std::fs::{self, File};
+use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering as AtomicOrdering};
 use std::time::{Duration, SystemTime};
 
 use futures_util::StreamExt;
@@ -31,6 +32,29 @@ pub const RELEASES_LATEST_API_URL: &str = "https://api.github.com/repos/cnxin/ne
 pub const RELEASES_LIST_API_URL: &str = "https://api.github.com/repos/cnxin/netpulse/releases?per_page=20";
 pub const RELEASES_PAGE_URL: &str = "https://github.com/cnxin/netpulse/releases";
 const MAX_ASSET_BYTES: u64 = 250 * 1024 * 1024;
+const DOWNLOAD_CONNECT_TIMEOUT_SECS: u64 = 20;
+const DOWNLOAD_CHUNK_IDLE_TIMEOUT_SECS: u64 = 20;
+const DOWNLOAD_MAX_ATTEMPTS: usize = 3;
+
+static UPDATER_DL_SEQ: AtomicU64 = AtomicU64::new(0);
+static UPDATER_DL_CANCEL: AtomicBool = AtomicBool::new(false);
+
+pub fn updater_cancel_download() {
+    UPDATER_DL_CANCEL.store(true, AtomicOrdering::SeqCst);
+}
+
+fn is_download_cancelled(gen: u64) -> bool {
+    UPDATER_DL_CANCEL.load(AtomicOrdering::SeqCst)
+        || UPDATER_DL_SEQ.load(AtomicOrdering::SeqCst) != gen
+}
+
+pub fn parse_content_range_total(header_val: &str) -> Option<u64> {
+    let (_, total_str) = header_val.trim().rsplit_once('/')?;
+    if total_str == "*" {
+        return None;
+    }
+    total_str.trim().parse::<u64>().ok().filter(|&n| n > 0)
+}
 
 const ALLOWED_OFFICIAL_HOSTS: &[&str] = &[
     "api.github.com",
@@ -1017,14 +1041,17 @@ where
     if asset.size_bytes > MAX_ASSET_BYTES {
         return Err("安装包体积超过 250 MB 安全上限".to_string());
     }
+    let gen = UPDATER_DL_SEQ.fetch_add(1, AtomicOrdering::SeqCst) + 1;
+    UPDATER_DL_CANCEL.store(false, AtomicOrdering::SeqCst);
+
     let mirror = mirror_prefix.unwrap_or_default();
     let using_mirror = !mirror.trim().is_empty();
     let dl_url = build_mirrored_url(&asset.download_url, &mirror)?;
 
-    let (client, base_route) = build_configured_client(
+    let (meta_client, base_route) = build_configured_client(
         proxy_mode.as_deref().unwrap_or("system"),
         proxy_url.as_deref(),
-        Duration::from_secs(180),
+        Duration::from_secs(20),
         false,
         true,
     )
@@ -1032,7 +1059,7 @@ where
     let route_label = if using_mirror {
         format!("加速镜像 · {base_route}")
     } else {
-        base_route
+        base_route.clone()
     };
 
     on_progress(DownloadProgressEvent {
@@ -1046,126 +1073,340 @@ where
     let mut expected_sha = asset.sha256_digest.clone();
     if let Some(ref sum_url) = checksums_url {
         if (!using_mirror || expected_sha.is_none()) && is_allowed_official_url(sum_url) {
-            if let Ok(res) = client
-                .get(sum_url)
-                .timeout(Duration::from_secs(if expected_sha.is_some() { 8 } else { 20 }))
-                .send()
-                .await
-            {
-                if res.status().is_success() {
-                    if let Ok(text) = res.text().await {
-                        let target_lower = asset.name.to_ascii_lowercase();
-                        for line in text.lines() {
-                            let parts: Vec<&str> = line.split_whitespace().collect();
-                            if parts.len() >= 2
-                                && parts[0].len() == 64
-                                && parts[1]
-                                    .trim_start_matches('*')
-                                    .eq_ignore_ascii_case(&target_lower)
-                            {
-                                let sum_sha = parts[0].to_ascii_lowercase();
-                                if let Some(ref api_sha) = expected_sha {
-                                    if api_sha != &sum_sha {
-                                        return Err(
-                                            "官方 API 摘要与 SHA256SUMS.txt 不一致，已拦截下载！"
-                                                .to_string(),
-                                        );
-                                    }
-                                }
-                                expected_sha = Some(sum_sha);
-                                break;
+            let sum_budget = Duration::from_secs(if expected_sha.is_some() { 5 } else { 15 });
+            let fetch_sum = async {
+                let res = meta_client
+                    .get(sum_url)
+                    .header("Connection", "close")
+                    .send()
+                    .await
+                    .ok()?;
+                if !res.status().is_success() {
+                    return None;
+                }
+                res.text().await.ok()
+            };
+            if let Ok(Some(text)) = tokio::time::timeout(sum_budget, fetch_sum).await {
+                let target_lower = asset.name.to_ascii_lowercase();
+                for line in text.lines() {
+                    let parts: Vec<&str> = line.split_whitespace().collect();
+                    if parts.len() >= 2
+                        && parts[0].len() == 64
+                        && parts[1]
+                            .trim_start_matches('*')
+                            .eq_ignore_ascii_case(&target_lower)
+                    {
+                        let sum_sha = parts[0].to_ascii_lowercase();
+                        if let Some(ref api_sha) = expected_sha {
+                            if api_sha != &sum_sha {
+                                return Err(
+                                    "官方 API 摘要与 SHA256SUMS.txt 不一致，已拦截下载！"
+                                        .to_string(),
+                                );
                             }
                         }
+                        expected_sha = Some(sum_sha);
+                        break;
                     }
                 }
             }
         }
     }
+    if is_download_cancelled(gen) {
+        return Err("已取消更新下载".to_string());
+    }
+
     let expected_sha = expected_sha
         .ok_or_else(|| "未能获取官方 SHA-256 校验值，为保障安全已拒绝下载".to_string())?;
 
     let dir = resolve_updates_dir()?;
     let target_file = dir.join(&asset.name);
     let part_file = dir.join(format!("{}.part", asset.name));
-    let _ = fs::remove_file(&part_file);
 
-    let res = client
-        .get(&dl_url)
-        .send()
-        .await
-        .map_err(|e| format!("下载更新包失败（{route_label}）：{e}"))?;
-    if !res.status().is_success() {
-        return Err(format!("下载更新包返回异常状态 HTTP {}", res.status().as_u16()));
+    // Fast path: reuse an already downloaded & cryptographically verified installer in cache.
+    if target_file.is_file() {
+        if let Ok(existing_sha) = compute_file_sha256(&target_file) {
+            if existing_sha == expected_sha {
+                let existing_size = fs::metadata(&target_file)
+                    .map(|m| m.len())
+                    .unwrap_or(asset.size_bytes);
+                on_progress(DownloadProgressEvent {
+                    stage: "verifying".to_string(),
+                    downloaded_bytes: existing_size,
+                    total_bytes: existing_size.max(asset.size_bytes),
+                    percent: 100.0,
+                    speed_bytes_per_sec: 0,
+                });
+                return Ok(VerifiedDownload {
+                    version,
+                    file_name: asset.name,
+                    file_path: target_file.display().to_string(),
+                    sha256_hex: existing_sha,
+                    size_bytes: existing_size,
+                    route_label: format!("{route_label}（复用本地已校验缓存）"),
+                });
+            }
+        }
     }
 
-    let total_bytes = res
-        .content_length()
-        .filter(|&n| n > 0)
-        .unwrap_or(asset.size_bytes);
-    let started = std::time::Instant::now();
-    let mut last_emit = std::time::Instant::now();
-    on_progress(DownloadProgressEvent {
-        stage: "downloading".to_string(),
-        downloaded_bytes: 0,
-        total_bytes,
-        percent: 0.0,
-        speed_bytes_per_sec: 0,
-    });
-
-    let mut out = File::create(&part_file).map_err(|e| format!("创建临时文件失败：{e}"))?;
-    let mut hasher = Sha256::new();
     let mut received: u64 = 0;
-    let mut stream = res.bytes_stream();
-    while let Some(chunk) = stream.next().await {
-        let bytes = chunk.map_err(|e| {
-            let _ = fs::remove_file(&part_file);
-            format!("下载流中断：{e}")
-        })?;
-        received += bytes.len() as u64;
-        if received > MAX_ASSET_BYTES {
-            let _ = fs::remove_file(&part_file);
-            return Err("下载体积超过 250 MB 安全上限，已中止".to_string());
-        }
-        out.write_all(&bytes).map_err(|e| {
-            let _ = fs::remove_file(&part_file);
-            format!("写入安装包失败：{e}")
-        })?;
-        hasher.update(&bytes);
+    let mut final_total: u64 = asset.size_bytes;
+    let mut last_err = String::new();
+    let mut completed = false;
 
-        if last_emit.elapsed() >= Duration::from_millis(90) || (total_bytes > 0 && received >= total_bytes) {
-            let elapsed_sec = started.elapsed().as_secs_f64().max(0.05);
-            let speed = (received as f64 / elapsed_sec) as u64;
-            let pct = if total_bytes > 0 {
-                ((received as f64 / total_bytes as f64) * 100.0).min(100.0)
+    for attempt in 1..=DOWNLOAD_MAX_ATTEMPTS {
+        if is_download_cancelled(gen) {
+            return Err("已取消更新下载（已保留断点进度，下次点击可续传）".to_string());
+        }
+
+        let mut existing_len = fs::metadata(&part_file).map(|m| m.len()).unwrap_or(0);
+        if asset.size_bytes > 0 && existing_len > asset.size_bytes {
+            let _ = fs::remove_file(&part_file);
+            existing_len = 0;
+        }
+        // Previous attempt already wrote the full size; jump straight to SHA-256 verification.
+        if asset.size_bytes > 0 && existing_len == asset.size_bytes {
+            received = existing_len;
+            final_total = asset.size_bytes;
+            completed = true;
+            break;
+        }
+
+        let init_pct = if asset.size_bytes > 0 {
+            ((existing_len as f64 / asset.size_bytes as f64) * 100.0).min(99.9)
+        } else {
+            0.0
+        };
+        on_progress(DownloadProgressEvent {
+            stage: "connecting".to_string(),
+            downloaded_bytes: existing_len,
+            total_bytes: asset.size_bytes,
+            percent: (init_pct * 10.0).round() / 10.0,
+            speed_bytes_per_sec: 0,
+        });
+
+        // Fresh client per attempt avoids reusing a dead/stalled proxy keep-alive socket after interruption.
+        let (dl_client, _) = build_configured_client(
+            proxy_mode.as_deref().unwrap_or("system"),
+            proxy_url.as_deref(),
+            Duration::from_secs(300),
+            false,
+            true,
+        )
+        .await?;
+
+        let mut req_builder = dl_client
+            .get(&dl_url)
+            .header("Accept-Encoding", "identity")
+            .header("Connection", "close");
+        if existing_len > 0 {
+            req_builder = req_builder.header("Range", format!("bytes={existing_len}-"));
+        }
+
+        let send_res = tokio::time::timeout(
+            Duration::from_secs(DOWNLOAD_CONNECT_TIMEOUT_SECS),
+            req_builder.send(),
+        )
+        .await;
+
+        let res = match send_res {
+            Ok(Ok(r)) => r,
+            Ok(Err(e)) => {
+                last_err = format!("连接下载节点失败（第 {attempt}/{DOWNLOAD_MAX_ATTEMPTS} 次，{route_label}）：{e}");
+                if attempt < DOWNLOAD_MAX_ATTEMPTS && !is_download_cancelled(gen) {
+                    tokio::time::sleep(Duration::from_millis(1000 * attempt as u64)).await;
+                    continue;
+                }
+                break;
+            }
+            Err(_) => {
+                last_err = format!(
+                    "连接下载节点超时（>{DOWNLOAD_CONNECT_TIMEOUT_SECS}s，第 {attempt}/{DOWNLOAD_MAX_ATTEMPTS} 次，{route_label}），请检查代理或配置加速镜像"
+                );
+                if attempt < DOWNLOAD_MAX_ATTEMPTS && !is_download_cancelled(gen) {
+                    tokio::time::sleep(Duration::from_millis(1000 * attempt as u64)).await;
+                    continue;
+                }
+                break;
+            }
+        };
+
+        let status = res.status();
+        if status.as_u16() == 416 {
+            let _ = fs::remove_file(&part_file);
+            last_err = "断点范围已失效，正在从头重新下载".to_string();
+            continue;
+        }
+        if !status.is_success() {
+            last_err = format!("下载更新包返回异常状态 HTTP {}", status.as_u16());
+            if attempt < DOWNLOAD_MAX_ATTEMPTS && !is_download_cancelled(gen) {
+                tokio::time::sleep(Duration::from_millis(1000 * attempt as u64)).await;
+                continue;
+            }
+            break;
+        }
+
+        let is_partial = status.as_u16() == 206 && existing_len > 0;
+        let total_bytes = if is_partial {
+            res.headers()
+                .get(reqwest::header::CONTENT_RANGE)
+                .and_then(|v| v.to_str().ok())
+                .and_then(parse_content_range_total)
+                .or_else(|| res.content_length().filter(|&n| n > 0).map(|n| existing_len + n))
+                .unwrap_or(asset.size_bytes)
+        } else {
+            res.content_length()
+                .filter(|&n| n > 0)
+                .unwrap_or(asset.size_bytes)
+        };
+        final_total = total_bytes;
+
+        let mut out = if is_partial {
+            received = existing_len;
+            OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&part_file)
+                .map_err(|e| format!("续传打开临时文件失败：{e}"))?
+        } else {
+            received = 0;
+            File::create(&part_file).map_err(|e| format!("创建临时文件失败：{e}"))?
+        };
+
+        let attempt_start_bytes = received;
+        let started = std::time::Instant::now();
+        let mut last_emit = std::time::Instant::now();
+        on_progress(DownloadProgressEvent {
+            stage: "downloading".to_string(),
+            downloaded_bytes: received,
+            total_bytes,
+            percent: if total_bytes > 0 {
+                (((received as f64 / total_bytes as f64) * 100.0).min(100.0) * 10.0).round() / 10.0
             } else {
                 0.0
-            };
-            on_progress(DownloadProgressEvent {
-                stage: "downloading".to_string(),
-                downloaded_bytes: received,
-                total_bytes,
-                percent: (pct * 10.0).round() / 10.0,
-                speed_bytes_per_sec: speed,
-            });
-            last_emit = std::time::Instant::now();
+            },
+            speed_bytes_per_sec: 0,
+        });
+
+        let mut stream = res.bytes_stream();
+        let mut stream_failed = false;
+
+        loop {
+            if is_download_cancelled(gen) {
+                let _ = out.flush();
+                drop(out);
+                return Err("已取消更新下载（已保留断点进度，下次点击可续传）".to_string());
+            }
+
+            let next_item = tokio::time::timeout(
+                Duration::from_secs(DOWNLOAD_CHUNK_IDLE_TIMEOUT_SECS),
+                stream.next(),
+            )
+            .await;
+
+            match next_item {
+                Ok(Some(Ok(bytes))) => {
+                    received += bytes.len() as u64;
+                    if received > MAX_ASSET_BYTES {
+                        drop(out);
+                        let _ = fs::remove_file(&part_file);
+                        return Err("下载体积超过 250 MB 安全上限，已中止".to_string());
+                    }
+                    if let Err(e) = out.write_all(&bytes) {
+                        drop(out);
+                        return Err(format!("写入安装包失败：{e}"));
+                    }
+
+                    if last_emit.elapsed() >= Duration::from_millis(90)
+                        || (total_bytes > 0 && received >= total_bytes)
+                    {
+                        let elapsed_sec = started.elapsed().as_secs_f64().max(0.05);
+                        let session_delta = received.saturating_sub(attempt_start_bytes);
+                        let speed = (session_delta as f64 / elapsed_sec) as u64;
+                        let pct = if total_bytes > 0 {
+                            ((received as f64 / total_bytes as f64) * 100.0).min(100.0)
+                        } else {
+                            0.0
+                        };
+                        on_progress(DownloadProgressEvent {
+                            stage: "downloading".to_string(),
+                            downloaded_bytes: received,
+                            total_bytes,
+                            percent: (pct * 10.0).round() / 10.0,
+                            speed_bytes_per_sec: speed,
+                        });
+                        last_emit = std::time::Instant::now();
+                    }
+                }
+                Ok(Some(Err(e))) => {
+                    let _ = out.flush();
+                    drop(out);
+                    last_err = format!("下载流中断（已保留 {} 字节断点，第 {attempt}/{DOWNLOAD_MAX_ATTEMPTS} 次）：{e}", received);
+                    stream_failed = true;
+                    break;
+                }
+                Err(_) => {
+                    let _ = out.flush();
+                    drop(out);
+                    last_err = format!(
+                        "下载停滞超 {DOWNLOAD_CHUNK_IDLE_TIMEOUT_SECS}s 无数据（已保留 {} 字节断点，第 {attempt}/{DOWNLOAD_MAX_ATTEMPTS} 次）",
+                        received
+                    );
+                    stream_failed = true;
+                    break;
+                }
+                Ok(None) => {
+                    let _ = out.flush();
+                    drop(out);
+                    break;
+                }
+            }
         }
+
+        if stream_failed {
+            if attempt < DOWNLOAD_MAX_ATTEMPTS && !is_download_cancelled(gen) {
+                tokio::time::sleep(Duration::from_millis(1200)).await;
+                continue;
+            }
+            break;
+        }
+
+        if total_bytes > 0 && received < total_bytes {
+            last_err = format!(
+                "连接提前结束（已收 {received} / {total_bytes} 字节，第 {attempt}/{DOWNLOAD_MAX_ATTEMPTS} 次）"
+            );
+            if attempt < DOWNLOAD_MAX_ATTEMPTS && !is_download_cancelled(gen) {
+                tokio::time::sleep(Duration::from_millis(1200)).await;
+                continue;
+            }
+            break;
+        }
+
+        completed = true;
+        break;
     }
-    out.flush().map_err(|e| format!("刷新磁盘缓存失败：{e}"))?;
-    drop(out);
+
+    if !completed {
+        return Err(if last_err.is_empty() {
+            format!("下载更新包失败（{route_label}），请重试或切换直连/镜像")
+        } else {
+            last_err
+        });
+    }
 
     on_progress(DownloadProgressEvent {
         stage: "verifying".to_string(),
         downloaded_bytes: received,
-        total_bytes: total_bytes.max(received),
+        total_bytes: final_total.max(received),
         percent: 100.0,
         speed_bytes_per_sec: 0,
     });
 
-    let actual_sha = hex::encode(hasher.finalize());
+    let actual_sha = compute_file_sha256(&part_file)?;
     if actual_sha != expected_sha {
         let _ = fs::remove_file(&part_file);
         return Err(format!(
-            "SHA-256 校验失败，已自动删除安装包！（期望 {}…，实际 {}…）",
+            "SHA-256 校验失败，已自动删除损坏缓存（请重新下载）！（期望 {}…，实际 {}…）",
             &expected_sha[..12],
             &actual_sha[..12]
         ));
@@ -1719,5 +1960,25 @@ mod tests {
         assert!(newer_ver.exists());
 
         let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn parses_content_range_and_tracks_download_cancellation_generations() {
+        assert_eq!(parse_content_range_total("bytes 1024-9716223/9716224"), Some(9_716_224));
+        assert_eq!(parse_content_range_total("bytes 0-0/*"), None);
+        assert_eq!(parse_content_range_total("invalid"), None);
+
+        let g1 = UPDATER_DL_SEQ.fetch_add(1, AtomicOrdering::SeqCst) + 1;
+        UPDATER_DL_CANCEL.store(false, AtomicOrdering::SeqCst);
+        assert!(!is_download_cancelled(g1));
+
+        updater_cancel_download();
+        assert!(is_download_cancelled(g1));
+
+        // Starting a new download generation supersedes g1 and clears cancel flag.
+        let g2 = UPDATER_DL_SEQ.fetch_add(1, AtomicOrdering::SeqCst) + 1;
+        UPDATER_DL_CANCEL.store(false, AtomicOrdering::SeqCst);
+        assert!(is_download_cancelled(g1));
+        assert!(!is_download_cancelled(g2));
     }
 }

@@ -1,13 +1,17 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Bookmark,
+  Clock,
   Code2,
   Download,
   FileCode2,
   Filter,
   FolderOpen,
+  GitCompareArrows,
   Layers,
+  ShieldCheck,
   Sparkles,
+  Terminal,
   Wand2,
 } from 'lucide-react';
 import {
@@ -17,6 +21,7 @@ import {
   type LogFilterResult,
   type LogHexSlice,
   type LogLineRow,
+  type RecentLogFileEntry,
 } from '../../services/nativeBridge';
 import {
   auditControlBytes,
@@ -27,10 +32,12 @@ import {
   runTextCleanPipeline,
   SEQUENCE_PRESETS,
   tokenizeNetworkConfigLine,
+  wildcardMatchLine,
   type ConfigTokenKind,
   type SortMode,
 } from '../../utils/logWorkbench';
 import { readFileTextSmart } from '../../utils/textEncoding';
+import { writeDiffHandoff, writeLintHandoff, writeTerminalScriptHandoff } from '../../utils/terminalHelpers';
 import { copyText } from '../../utils/format';
 import { Banner, CopyButton, PageHeader, Pill, StatBox } from '../../components/ui';
 import { FileDropZone } from '../../components/FileDropZone';
@@ -125,9 +132,11 @@ const HighlightedLine: React.FC<{ text: string; enabled: boolean }> = React.memo
 });
 
 export const LogWorkbenchPage: React.FC = () => {
-  const { toast } = useApp();
+  const { toast, navigate } = useApp();
   const native = isTauriNative();
   const [tab, setTab] = useState<WorkbenchTab>('log');
+  const tabRef = useRef<WorkbenchTab>('log');
+  tabRef.current = tab;
 
   // --- Tab 1: Large Log & Bookmark / Block Extractor ---
   const [nativePath, setNativePath] = useState('');
@@ -139,6 +148,8 @@ export const LogWorkbenchPage: React.FC = () => {
   const [nativeFilterRes, setNativeFilterRes] = useState<LogFilterResult | null>(null);
   const [nativeBusy, setNativeBusy] = useState(false);
   const [nativeErr, setNativeErr] = useState<string | null>(null);
+  const [nativeDragOver, setNativeDragOver] = useState(false);
+  const [recentLogs, setRecentLogs] = useState<RecentLogFileEntry[]>([]);
   const [jumpInput, setJumpInput] = useState('1');
 
   // In-memory / web / pasted text mode
@@ -146,6 +157,10 @@ export const LogWorkbenchPage: React.FC = () => {
   const [memLabel, setMemLabel] = useState('内置交换机配置样例（UTF-8）');
   const [syntaxHighlight, setSyntaxHighlight] = useState(true);
   const [logQuery, setLogQuery] = useState('');
+  const [logMatchMode, setLogMatchMode] = useState<'or' | 'and' | 'wildcard' | 'regex'>('or');
+  const [logContextLines, setLogContextLines] = useState<number>(0);
+  const [convertTargetCs, setConvertTargetCs] = useState<'utf-8' | 'utf-8-bom' | 'gb18030' | 'utf-16le'>('utf-8');
+  const [convertEol, setConvertEol] = useState<'lf' | 'crlf'>('lf');
   const [logCaseSensitive, setLogCaseSensitive] = useState(false);
   const [logInvert, setLogInvert] = useState(false);
   const [logViewMode, setLogViewMode] = useState<'lines' | 'blocks' | 'bookmarks'>('lines');
@@ -188,12 +203,13 @@ export const LogWorkbenchPage: React.FC = () => {
   const [hexSelLen, setHexSelLen] = useState(8);
 
   // Native large-file operations
-  const openNativeLog = async (overrideCharset?: string) => {
-    const p = nativePath.trim();
+  const openNativeLog = async (overrideCharset?: string, pathOverride?: string) => {
+    const p = (pathOverride ?? nativePath).trim();
     if (!p) {
       toast('请先填写本地文件路径');
       return;
     }
+    if (pathOverride) setNativePath(pathOverride);
     const cs = overrideCharset ?? charsetOpt;
     setNativeBusy(true);
     setNativeErr(null);
@@ -250,6 +266,8 @@ export const LogWorkbenchPage: React.FC = () => {
         forcedCharset: charsetOpt === 'auto' ? undefined : charsetOpt,
         caseSensitive: logCaseSensitive,
         invertMatch: logInvert,
+        matchMode: logMatchMode,
+        contextLines: logContextLines,
         maxPreview: 1000,
       });
       setNativeFilterRes(res);
@@ -271,6 +289,8 @@ export const LogWorkbenchPage: React.FC = () => {
         forcedCharset: charsetOpt === 'auto' ? undefined : charsetOpt,
         caseSensitive: logCaseSensitive,
         invertMatch: logInvert,
+        matchMode: logMatchMode,
+        contextLines: logContextLines,
         includeLineNumbers: true,
       });
       toast(`已流式导出 ${res.matchedLines.toLocaleString()} 行至 ${res.outputPath}`);
@@ -281,12 +301,32 @@ export const LogWorkbenchPage: React.FC = () => {
     }
   };
 
-  const loadNativeHex = async (offsetOverride?: number) => {
-    const p = (nativeMeta?.path || nativePath).trim();
+  const convertNativeEncoding = async () => {
+    if (!nativeMeta) return;
+    setNativeBusy(true);
+    setNativeErr(null);
+    try {
+      const res = await nativeBridge.logConvertEncoding({
+        path: nativeMeta.path,
+        sourceCharset: charsetOpt === 'auto' ? undefined : charsetOpt,
+        targetCharset: convertTargetCs,
+        lineEnding: convertEol,
+      });
+      toast(`已流式转码 ${res.linesConverted.toLocaleString()} 行（${res.sourceCharset} → ${res.targetCharset}），保存至 ${res.outputPath}`);
+    } catch (e) {
+      setNativeErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setNativeBusy(false);
+    }
+  };
+
+  const loadNativeHex = async (offsetOverride?: number, pathOverride?: string) => {
+    const p = (pathOverride ?? nativeMeta?.path ?? nativePath).trim();
     if (!p) {
       toast('请先在上方或「大日志」页签指定本地文件路径');
       return;
     }
+    if (pathOverride) setNativePath(pathOverride);
     const off = offsetOverride ?? Math.max(0, Number.parseInt(hexOffsetInput, 10) || 0);
     setNativeBusy(true);
     try {
@@ -301,6 +341,58 @@ export const LogWorkbenchPage: React.FC = () => {
       setNativeBusy(false);
     }
   };
+
+  const openNativeRef = useRef(openNativeLog);
+  openNativeRef.current = openNativeLog;
+  const loadNativeHexRef = useRef(loadNativeHex);
+  loadNativeHexRef.current = loadNativeHex;
+
+  // Desktop: fetch recent terminal logs + attach Tauri v2 OS file drag-drop listener (zero RAM copy for multi-GB files)
+  useEffect(() => {
+    if (!native) return;
+    let disposed = false;
+    let unlisten: (() => void) | null = null;
+    void nativeBridge
+      .logListRecentLogs()
+      .then((list) => {
+        if (!disposed) setRecentLogs(list);
+      })
+      .catch(() => {});
+
+    void import('@tauri-apps/api/webview')
+      .then(({ getCurrentWebview }) => {
+        if (disposed) return null;
+        return getCurrentWebview().onDragDropEvent((ev) => {
+          if (disposed) return;
+          if (ev.payload.type === 'enter' || ev.payload.type === 'over') {
+            setNativeDragOver(true);
+          } else if (ev.payload.type === 'leave') {
+            setNativeDragOver(false);
+          } else if (ev.payload.type === 'drop') {
+            setNativeDragOver(false);
+            const first = ev.payload.paths?.[0];
+            if (!first) return;
+            if (tabRef.current === 'hex') {
+              void loadNativeHexRef.current(0, first);
+            } else {
+              setTab('log');
+              void openNativeRef.current(undefined, first);
+            }
+          }
+        });
+      })
+      .then((fn) => {
+        if (!fn) return;
+        if (disposed) fn();
+        else unlisten = fn;
+      })
+      .catch(() => {});
+
+    return () => {
+      disposed = true;
+      if (unlisten) unlisten();
+    };
+  }, [native]);
 
   const handleDropTextFile = async (files: File[]) => {
     const f = files[0];
@@ -336,18 +428,66 @@ export const LogWorkbenchPage: React.FC = () => {
     }
     const q = logQuery.trim();
     if (q) {
+      let memRegex: RegExp | null = null;
+      if (logMatchMode === 'regex') {
+        try {
+          memRegex = new RegExp(q, logCaseSensitive ? '' : 'i');
+        } catch {
+          return [];
+        }
+      }
       const terms = q
         .split('|')
         .map((s) => (logCaseSensitive ? s.trim() : s.trim().toLowerCase()))
         .filter(Boolean);
-      rows = rows.filter((r) => {
+      const matchedIdx = new Set<number>();
+      rows.forEach((r, idx) => {
         const hay = logCaseSensitive ? r.text : r.text.toLowerCase();
-        const hit = terms.some((t) => hay.includes(t));
-        return logInvert ? !hit : hit;
+        const hit =
+          logMatchMode === 'regex' && memRegex
+            ? memRegex.test(r.text)
+            : logMatchMode === 'and'
+              ? terms.every((t) => hay.includes(t))
+              : logMatchMode === 'wildcard'
+                ? terms.some((t) => wildcardMatchLine(t, hay))
+                : terms.some((t) => hay.includes(t));
+        if (logInvert ? !hit : hit) {
+          const lo = Math.max(0, idx - logContextLines);
+          const hi = Math.min(rows.length - 1, idx + logContextLines);
+          for (let j = lo; j <= hi; j++) matchedIdx.add(j);
+        }
       });
+      rows = rows.filter((_, idx) => matchedIdx.has(idx));
     }
     return rows;
-  }, [nativeMeta, nativeFilterRes, nativeLines, memAllLines, logQuery, logCaseSensitive, logInvert, logViewMode, bookmarks]);
+  }, [nativeMeta, nativeFilterRes, nativeLines, memAllLines, logQuery, logMatchMode, logContextLines, logCaseSensitive, logInvert, logViewMode, bookmarks]);
+
+  const sendTextToTerminal = (text: string, label: string) => {
+    if (!text.trim()) {
+      toast('当前无有效脚本可送入终端');
+      return;
+    }
+    writeTerminalScriptHandoff(text, label);
+    navigate('/tools/terminal');
+  };
+
+  const sendTextToLint = (text: string, label: string) => {
+    if (!text.trim()) {
+      toast('当前无有效配置文本可送入体检');
+      return;
+    }
+    writeLintHandoff(text, label);
+    navigate('/tools/config-lint');
+  };
+
+  const sendTextToDiff = (text: string, label: string) => {
+    if (!text.trim()) {
+      toast('当前无有效配置文本可送入对比');
+      return;
+    }
+    writeDiffHandoff('before', text, label);
+    navigate('/tools/config-diff');
+  };
 
   const extractedBlocks = useMemo(
     () => extractConfigBlocks(memText, logQuery || 'interface', logCaseSensitive),
@@ -453,11 +593,21 @@ export const LogWorkbenchPage: React.FC = () => {
       {tab === 'log' && (
         <div className="stack">
           {native && (
-            <div className="card">
+            <div
+              className="card"
+              style={
+                nativeDragOver
+                  ? {
+                      borderColor: 'var(--accent)',
+                      boxShadow: '0 0 0 2px color-mix(in srgb, var(--accent) 28%, transparent)',
+                    }
+                  : undefined
+              }
+            >
               <div className="row-wrap" style={{ justifyContent: 'space-between', gap: 8, marginBottom: 8 }}>
                 <strong style={{ fontSize: 13 }}>
                   <FolderOpen size={14} style={{ verticalAlign: -2, marginRight: 6 }} />
-                  Rust 流式大文件直读（支持数 GB 交换机/防火墙日志，恒定低内存）
+                  Rust 流式大文件直读（支持直接拖入任意大小本地文件，恒定低内存秒开）
                 </strong>
                 {nativeMeta && (
                   <Pill tone="accent" mono>
@@ -465,13 +615,18 @@ export const LogWorkbenchPage: React.FC = () => {
                   </Pill>
                 )}
               </div>
+              {nativeDragOver && (
+                <div style={{ marginBottom: 8 }}>
+                  <Banner tone="accent">松开鼠标即可通过 Rust 原生引擎零内存直读该文件（支持数 GB 交换机/防火墙日志）</Banner>
+                </div>
+              )}
               <div className="row-wrap" style={{ gap: 8 }}>
                 <input
                   className="input mono"
                   style={{ flex: '1 1 340px' }}
                   value={nativePath}
                   onChange={(e) => setNativePath(e.target.value)}
-                  placeholder="输入或粘贴本地大文件绝对路径（如 /var/log/firewall.log 或 D:\logs\switch.txt）"
+                  placeholder="直接拖入系统文件，或粘贴绝对路径（如 /var/log/firewall.log、D:\logs\switch.txt）"
                   onKeyDown={(e) => {
                     if (e.key === 'Enter') void openNativeLog();
                   }}
@@ -512,6 +667,56 @@ export const LogWorkbenchPage: React.FC = () => {
                   </button>
                 )}
               </div>
+              {nativeMeta && (
+                <div className="row-wrap" style={{ gap: 6, marginTop: 8, paddingTop: 8, borderTop: '1px solid var(--border)' }}>
+                  <span style={{ fontSize: 12, color: 'var(--muted)' }}>流式编码转换另存：</span>
+                  <select
+                    className="select select-sm"
+                    value={convertTargetCs}
+                    onChange={(e) => setConvertTargetCs(e.target.value as 'utf-8' | 'utf-8-bom' | 'gb18030' | 'utf-16le')}
+                  >
+                    <option value="utf-8">转为 UTF-8</option>
+                    <option value="utf-8-bom">转为 UTF-8 BOM</option>
+                    <option value="gb18030">转为 GBK / GB18030</option>
+                    <option value="utf-16le">转为 UTF-16 LE</option>
+                  </select>
+                  <select
+                    className="select select-sm"
+                    value={convertEol}
+                    onChange={(e) => setConvertEol(e.target.value as 'lf' | 'crlf')}
+                  >
+                    <option value="lf">LF (Unix)</option>
+                    <option value="crlf">CRLF (Windows)</option>
+                  </select>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={nativeBusy}
+                    onClick={() => void convertNativeEncoding()}
+                  >
+                    <Download size={12} /> 转码另存文件
+                  </button>
+                </div>
+              )}
+              {recentLogs.length > 0 && (
+                <div className="chip-strip" style={{ marginTop: 8 }}>
+                  <span className="chip-strip-label">
+                    <Clock size={12} style={{ verticalAlign: -2, marginRight: 3 }} />
+                    近期终端日志：
+                  </span>
+                  {recentLogs.slice(0, 6).map((f) => (
+                    <button
+                      key={f.path}
+                      type="button"
+                      className={`chip mono${nativeMeta?.path === f.path ? ' active' : ''}`}
+                      onClick={() => void openNativeLog(undefined, f.path)}
+                      title={`${f.path} (${fmtSize(f.sizeBytes)})`}
+                    >
+                      {f.fileName} · {fmtSize(f.sizeBytes)}
+                    </button>
+                  ))}
+                </div>
+              )}
               {nativeErr && (
                 <div style={{ marginTop: 8 }}>
                   <Banner tone="err">{nativeErr}</Banner>
@@ -575,9 +780,38 @@ export const LogWorkbenchPage: React.FC = () => {
                   onKeyDown={(e) => {
                     if (e.key === 'Enter' && nativeMeta) void runNativeFilter();
                   }}
-                  placeholder="多关键字用 | 分隔，例如：vlan 100 | shutdown | ERR | down"
+                  placeholder={
+                    logMatchMode === 'regex'
+                      ? '完整正则表达式，如：Gi0/0/\\d+.*(down|err-disable)'
+                      : logMatchMode === 'wildcard'
+                        ? '通配符匹配（支持 * ? ^ $，| 分隔），如：^interface* | Gi0/0/?*down$'
+                        : logMatchMode === 'and'
+                          ? '多词同时命中（用 | 分隔），如：ERR | Gi0/0/1'
+                          : '多关键字用 | 分隔，例如：vlan 100 | shutdown | ERR | down'
+                  }
                 />
               </div>
+              <select
+                className="select select-sm"
+                value={logMatchMode}
+                onChange={(e) => setLogMatchMode(e.target.value as 'or' | 'and' | 'wildcard' | 'regex')}
+                title="匹配逻辑：任一词 OR / 全部词 AND / 通配符 *?^$ / 完整正则 Regex"
+              >
+                <option value="or">任一词 (OR)</option>
+                <option value="and">全部词 (AND)</option>
+                <option value="wildcard">通配符 (*?^$)</option>
+                <option value="regex">完整正则 (Regex)</option>
+              </select>
+              <select
+                className="select select-sm"
+                value={logContextLines}
+                onChange={(e) => setLogContextLines(Number(e.target.value))}
+                title="命中行前后上下文行数（类似 grep -C）"
+              >
+                <option value={0}>无上下文</option>
+                <option value={2}>上下文 ±2 行</option>
+                <option value={5}>上下文 ±5 行</option>
+              </select>
               <label className="row" style={{ gap: 4, fontSize: 12, cursor: 'pointer' }}>
                 <input type="checkbox" checked={logInvert} onChange={(e) => setLogInvert(e.target.checked)} />
                 反向剔除
@@ -717,6 +951,45 @@ export const LogWorkbenchPage: React.FC = () => {
                   }}
                 >
                   <Code2 size={13} /> 送入 Hex
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => {
+                    const txt =
+                      logViewMode === 'blocks'
+                        ? extractedBlocks.map((b) => b.content).join('\n#\n')
+                        : displayedLines.map((r) => r.text).join('\n');
+                    sendTextToLint(txt, nativeMeta ? nativeMeta.fileName : memLabel);
+                  }}
+                >
+                  <ShieldCheck size={13} /> 送入体检 Lint
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => {
+                    const txt =
+                      logViewMode === 'blocks'
+                        ? extractedBlocks.map((b) => b.content).join('\n#\n')
+                        : displayedLines.map((r) => r.text).join('\n');
+                    sendTextToDiff(txt, nativeMeta ? nativeMeta.fileName : memLabel);
+                  }}
+                >
+                  <GitCompareArrows size={13} /> 送入对比 Diff
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => {
+                    const txt =
+                      logViewMode === 'blocks'
+                        ? extractedBlocks.map((b) => b.content).join('\n#\n')
+                        : displayedLines.map((r) => r.text).join('\n');
+                    sendTextToTerminal(txt, nativeMeta ? nativeMeta.fileName : memLabel);
+                  }}
+                >
+                  <Terminal size={13} /> 送入终端慢发
                 </button>
               </div>
             </div>
@@ -951,7 +1224,7 @@ export const LogWorkbenchPage: React.FC = () => {
                   <label className="label" style={{ margin: 0 }}>
                     实时语法高亮预览（共生成 {genResult.itemCount} 段）
                   </label>
-                  <div className="row" style={{ gap: 6 }}>
+                  <div className="row-wrap" style={{ gap: 6 }}>
                     <CopyButton text={genResult.output} label="复制脚本" />
                     <button
                       type="button"
@@ -965,6 +1238,27 @@ export const LogWorkbenchPage: React.FC = () => {
                       }}
                     >
                       <FileCode2 size={13} /> 送入查看器
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => sendTextToLint(genResult.output, `批量配置生成（${genResult.itemCount} 段）`)}
+                    >
+                      <ShieldCheck size={13} /> 体检 Lint
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => sendTextToDiff(genResult.output, `批量配置生成（${genResult.itemCount} 段）`)}
+                    >
+                      <GitCompareArrows size={13} /> 对比 Diff
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-primary"
+                      onClick={() => sendTextToTerminal(genResult.output, `批量配置生成（${genResult.itemCount} 段）`)}
+                    >
+                      <Terminal size={13} /> 送入终端慢发
                     </button>
                   </div>
                 </div>
@@ -1221,9 +1515,16 @@ export const LogWorkbenchPage: React.FC = () => {
               </div>
             )}
 
-            <div className="grid-2" style={{ alignItems: 'start' }}>
+            <div
+              style={{
+                display: 'grid',
+                gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 420px), 1fr))',
+                gap: 14,
+                alignItems: 'start',
+              }}
+            >
               {/* Hex + ASCII Grid */}
-              <div>
+              <div style={{ minWidth: 0 }}>
                 <div className="row-wrap" style={{ justifyContent: 'space-between', marginBottom: 6, gap: 6 }}>
                   <span style={{ fontSize: 12, fontWeight: 700 }}>
                     Hex + ASCII 视图（点击任意字节设置编码预览起点；红/橙底为控制字符）
@@ -1247,11 +1548,12 @@ export const LogWorkbenchPage: React.FC = () => {
                   style={{
                     maxHeight: 340,
                     overflowY: 'auto',
+                    overflowX: 'auto',
                     background: 'var(--bg-elev)',
                     borderRadius: 8,
                     border: '1px solid var(--border)',
                     padding: '8px 10px',
-                    fontSize: 11.6,
+                    fontSize: 11.2,
                     lineHeight: 1.65,
                   }}
                 >
@@ -1260,7 +1562,7 @@ export const LogWorkbenchPage: React.FC = () => {
                     const slice = activeHexBytes.slice(base, base + 16);
                     const absBase = (hexNativeSlice?.offset ?? 0) + base;
                     return (
-                      <div key={base} style={{ display: 'flex', gap: 10, whiteSpace: 'pre' }}>
+                      <div key={base} style={{ display: 'flex', gap: 8, whiteSpace: 'pre', width: 'max-content' }}>
                         <span style={{ color: 'var(--muted)', userSelect: 'none' }}>
                           {absBase.toString(16).padStart(6, '0')}
                         </span>
@@ -1275,9 +1577,9 @@ export const LogWorkbenchPage: React.FC = () => {
                                 onClick={() => setHexSelStart(off)}
                                 style={{
                                   cursor: 'pointer',
-                                  padding: '0 2px',
+                                  padding: '0 1.5px',
                                   borderRadius: 3,
-                                  marginRight: i === 7 ? 6 : 1,
+                                  marginRight: i === 7 ? 5 : 1,
                                   background: inSel
                                     ? 'var(--accent)'
                                     : b === 0x00 || b === 0x1b
@@ -1321,9 +1623,29 @@ export const LogWorkbenchPage: React.FC = () => {
               </div>
 
               {/* UltraEdit 2026 Encoding Preview Inspector */}
-              <div className="card card-tight">
-                <div className="row" style={{ justifyContent: 'space-between', padding: '10px 14px', borderBottom: '1px solid var(--border)' }}>
-                  <strong style={{ fontSize: 13 }}>实时编码预览（UE 2026 风格）</strong>
+              <div className="card card-tight" style={{ minWidth: 0 }}>
+                <div className="row-wrap" style={{ justifyContent: 'space-between', padding: '10px 14px', borderBottom: '1px solid var(--border)', gap: 6 }}>
+                  <div className="row" style={{ gap: 6 }}>
+                    <strong style={{ fontSize: 13 }}>实时编码预览（UE 2026 风格）</strong>
+                    <Pill
+                      tone={
+                        hexPreview.detectedEncoding === 'utf-8' || hexPreview.detectedEncoding === 'gb18030'
+                          ? 'ok'
+                          : hexPreview.detectedEncoding === 'ascii'
+                            ? 'accent'
+                            : 'warn'
+                      }
+                      sq
+                    >
+                      {hexPreview.detectedEncoding === 'utf-8'
+                        ? '识别：UTF-8'
+                        : hexPreview.detectedEncoding === 'gb18030'
+                          ? '识别：GBK'
+                          : hexPreview.detectedEncoding === 'ascii'
+                            ? '纯 ASCII'
+                            : '二进制 / 截断'}
+                    </Pill>
+                  </div>
                   <div className="row" style={{ gap: 6 }}>
                     <Pill tone="accent" mono>
                       偏移 {hexPreview.offset} · {hexPreview.length} B
@@ -1344,11 +1666,57 @@ export const LogWorkbenchPage: React.FC = () => {
                 </div>
                 <table className="np-table">
                   <tbody>
+                    <tr>
+                      <td style={{ width: 150, color: 'var(--muted)', fontSize: 12 }}>Hex 字节</td>
+                      <td className="mono" style={{ fontSize: 12, wordBreak: 'break-all' }}>{hexPreview.hexSpaced || '—'}</td>
+                    </tr>
+                    <tr>
+                      <td style={{ color: 'var(--muted)', fontSize: 12 }}>
+                        <div className="row" style={{ gap: 5 }}>
+                          <span>UTF-8 解码</span>
+                          {hexPreview.detectedEncoding === 'utf-8' && <Pill tone="ok" sq>匹配</Pill>}
+                          {!hexPreview.utf8Valid && <Pill tone="warn" sq>非 UTF-8</Pill>}
+                        </div>
+                      </td>
+                      <td
+                        className="mono"
+                        style={{
+                          fontSize: 12,
+                          wordBreak: 'break-all',
+                          fontWeight: hexPreview.detectedEncoding === 'utf-8' ? 700 : undefined,
+                          color: !hexPreview.utf8Valid ? 'var(--muted)' : undefined,
+                        }}
+                      >
+                        {hexPreview.utf8 || '—'}
+                      </td>
+                    </tr>
+                    <tr>
+                      <td style={{ color: 'var(--muted)', fontSize: 12 }}>
+                        <div className="row" style={{ gap: 5 }}>
+                          <span>GBK / GB18030</span>
+                          {hexPreview.detectedEncoding === 'gb18030' && <Pill tone="ok" sq>匹配</Pill>}
+                          {hexPreview.detectedEncoding === 'utf-8' && <Pill tone="neutral" sq>对照</Pill>}
+                        </div>
+                      </td>
+                      <td
+                        className="mono"
+                        style={{
+                          fontSize: 12,
+                          wordBreak: 'break-all',
+                          fontWeight: hexPreview.detectedEncoding === 'gb18030' ? 700 : undefined,
+                          color: hexPreview.detectedEncoding === 'utf-8' || !hexPreview.gbkValid ? 'var(--muted)' : undefined,
+                        }}
+                      >
+                        {hexPreview.gbk || '—'}
+                        {hexPreview.detectedEncoding === 'utf-8' && (
+                          <div style={{ fontSize: 11, color: 'var(--muted)', fontFamily: 'var(--font-sans)', marginTop: 2 }}>
+                            当前选区为合法 UTF-8 字节，按 GBK 强解会出现乱码（供排查跨编码日志乱码对照）
+                          </div>
+                        )}
+                      </td>
+                    </tr>
                     {[
-                      ['Hex 字节', hexPreview.hexSpaced || '—'],
-                      ['UTF-8 解码', hexPreview.utf8 || '—'],
-                      ['GBK / GB18030', hexPreview.gbk || '—'],
-                      ['ASCII', hexPreview.ascii || '—'],
+                      ['ASCII（仅 0x20–0x7E）', hexPreview.ascii || '—'],
                       ['UInt8 / Int8', hexPreview.uint8 !== null ? `${hexPreview.uint8} / ${hexPreview.int8}` : '—'],
                       ['UInt16 (BE / LE)', hexPreview.uint16BE !== null ? `${hexPreview.uint16BE} / ${hexPreview.uint16LE}` : '—'],
                       ['UInt32 (BE / LE)', hexPreview.uint32BE !== null ? `${hexPreview.uint32BE} / ${hexPreview.uint32LE}` : '—'],
@@ -1356,7 +1724,7 @@ export const LogWorkbenchPage: React.FC = () => {
                       ['MAC (前 6 字节)', hexPreview.mac ?? '需 ≥ 6 字节'],
                     ].map(([k, val]) => (
                       <tr key={k}>
-                        <td style={{ width: 145, color: 'var(--muted)', fontSize: 12 }}>{k}</td>
+                        <td style={{ width: 150, color: 'var(--muted)', fontSize: 12 }}>{k}</td>
                         <td className="mono" style={{ fontSize: 12, wordBreak: 'break-all' }}>
                           {val}
                         </td>

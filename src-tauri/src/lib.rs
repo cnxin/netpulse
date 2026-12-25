@@ -1,8 +1,10 @@
+use std::sync::atomic::{AtomicBool, Ordering};
 use netpulse_core::clock::{self, NtpProbeResult};
 use netpulse_core::log_reader::{
-    self, LogExportRequest, LogExportResult, LogFileMeta, LogFilterRequest, LogFilterResult,
-    LogHexSlice, LogLinesPage,
+    self, LogConvertRequest, LogConvertResult, LogExportRequest, LogExportResult, LogFileMeta,
+    LogFilterRequest, LogFilterResult, LogHexSlice, LogLinesPage, RecentLogFileEntry,
 };
+use netpulse_core::vault::{self, VaultEntry, VaultEntrySummary, VaultStatus};
 use netpulse_core::net::{
     batch_ops::{self, BatchExecEvent, BatchExecRequest, BatchExecSummary},
     bench::{
@@ -23,9 +25,9 @@ use netpulse_core::net::{
     routes_ports::{self, RoutesAndPortsResult},
     scanner::{self, LanScanResult, PortScanResult},
     shark::{
-        self, SharkEnvInfo, SharkFollowStreamResult, SharkImportResult, SharkInterface,
-        SharkLocalStartRequest, SharkPacketDetail, SharkSaveResult, SharkSshStartRequest,
-        SharkStreamEvent,
+        self, SharkEnvInfo, SharkFollowStreamResult, SharkImportResult, SharkInjectResult,
+        SharkInterface, SharkLocalStartRequest, SharkPacketDetail, SharkReplayRequest,
+        SharkSaveResult, SharkSendPacketRequest, SharkSshStartRequest, SharkStreamEvent,
     },
     snmp::{self, SnmpDeviceSummary, SnmpQueryResult, SnmpTargetConfig},
     socket_debug::{self, SocketExchangeRequest, SocketExchangeResult},
@@ -45,6 +47,29 @@ use netpulse_core::updater::{
 };
 use serde::Serialize;
 use tauri::ipc::Channel;
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+use tauri::{
+    menu::{Menu, MenuItem},
+    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+    Manager, UserAttentionType, WindowEvent,
+};
+
+static CLOSE_TO_TRAY: AtomicBool = AtomicBool::new(false);
+static FORCE_QUIT: AtomicBool = AtomicBool::new(false);
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+struct TrayUiState {
+    status_item: MenuItem<tauri::Wry>,
+}
+
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn show_and_focus_main_window(app: &tauri::AppHandle) {
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.unminimize();
+        let _ = win.show();
+        let _ = win.set_focus();
+    }
+}
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -394,8 +419,13 @@ async fn native_term_sftp_download_to_local(
 }
 
 #[tauri::command]
-async fn native_ping(host: String, timeout_ms: Option<u64>) -> Result<PingResult, String> {
-    ping::native_ping(host, timeout_ms).await
+async fn native_ping(
+    host: String,
+    timeout_ms: Option<u64>,
+    payload_bytes: Option<u16>,
+    ttl: Option<u8>,
+) -> Result<PingResult, String> {
+    ping::native_ping_with_options(host, timeout_ms, payload_bytes, ttl).await
 }
 
 #[tauri::command]
@@ -804,6 +834,25 @@ fn native_shark_open_export_dir() -> Result<String, String> {
 }
 
 #[tauri::command]
+async fn native_shark_send_packet(req: SharkSendPacketRequest) -> Result<SharkInjectResult, String> {
+    tauri::async_runtime::spawn_blocking(move || shark::native_shark_send_packet(req))
+        .await
+        .map_err(|e| format!("发包任务异常：{e}"))?
+}
+
+#[tauri::command]
+async fn native_shark_replay_pcap(req: SharkReplayRequest) -> Result<SharkInjectResult, String> {
+    tauri::async_runtime::spawn_blocking(move || shark::native_shark_replay_pcap(req))
+        .await
+        .map_err(|e| format!("回放任务异常：{e}"))?
+}
+
+#[tauri::command]
+fn native_shark_replay_cancel() {
+    shark::native_shark_replay_cancel();
+}
+
+#[tauri::command]
 async fn updater_check(
     proxy_mode: Option<String>,
     proxy_url: Option<String>,
@@ -854,6 +903,11 @@ async fn updater_apply_and_restart(
 #[tauri::command]
 fn updater_open_cache_dir() -> Result<String, String> {
     updater::updater_open_cache_dir()
+}
+
+#[tauri::command]
+fn updater_cancel_download() {
+    updater::updater_cancel_download();
 }
 
 #[tauri::command]
@@ -915,6 +969,207 @@ async fn native_log_read_hex(
         .map_err(|e| format!("任务执行失败: {}", e))?
 }
 
+#[tauri::command]
+async fn native_log_list_recent_logs() -> Vec<RecentLogFileEntry> {
+    tauri::async_runtime::spawn_blocking(log_reader::native_log_list_recent_logs)
+        .await
+        .unwrap_or_default()
+}
+
+#[tauri::command]
+async fn native_log_convert_encoding(req: LogConvertRequest) -> Result<LogConvertResult, String> {
+    tauri::async_runtime::spawn_blocking(move || log_reader::native_log_convert_encoding(req))
+        .await
+        .map_err(|e| format!("任务执行失败: {}", e))?
+}
+
+// --- Local Encrypted Credential Vault (Argon2id + AES-256-GCM) ---
+
+#[tauri::command]
+async fn native_vault_status() -> VaultStatus {
+    tauri::async_runtime::spawn_blocking(vault::native_vault_status)
+        .await
+        .unwrap_or(VaultStatus {
+            initialized: false,
+            unlocked: false,
+            entry_count: 0,
+            auto_lock_mins: 15,
+            remaining_idle_secs: None,
+            vault_path: String::new(),
+        })
+}
+
+#[tauri::command]
+async fn native_vault_init(
+    master_password: String,
+    auto_lock_mins: Option<u32>,
+) -> Result<VaultStatus, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        vault::native_vault_init(master_password, auto_lock_mins)
+    })
+    .await
+    .map_err(|e| format!("凭据库任务异常: {e}"))?
+}
+
+#[tauri::command]
+async fn native_vault_unlock(master_password: String) -> Result<VaultStatus, String> {
+    tauri::async_runtime::spawn_blocking(move || vault::native_vault_unlock(master_password))
+        .await
+        .map_err(|e| format!("凭据库解锁异常: {e}"))?
+}
+
+#[tauri::command]
+fn native_vault_lock() -> VaultStatus {
+    vault::native_vault_lock()
+}
+
+#[tauri::command]
+async fn native_vault_set_auto_lock(mins: u32) -> Result<VaultStatus, String> {
+    tauri::async_runtime::spawn_blocking(move || vault::native_vault_set_auto_lock(mins))
+        .await
+        .map_err(|e| format!("更新锁库超时异常: {e}"))?
+}
+
+#[tauri::command]
+fn native_vault_list_entries() -> Result<Vec<VaultEntrySummary>, String> {
+    vault::native_vault_list_entries()
+}
+
+#[tauri::command]
+fn native_vault_get_entry(id: String) -> Result<VaultEntry, String> {
+    vault::native_vault_get_entry(id)
+}
+
+#[tauri::command]
+async fn native_vault_upsert_entry(entry: VaultEntry) -> Result<VaultEntrySummary, String> {
+    tauri::async_runtime::spawn_blocking(move || vault::native_vault_upsert_entry(entry))
+        .await
+        .map_err(|e| format!("保存凭据异常: {e}"))?
+}
+
+#[tauri::command]
+async fn native_vault_delete_entry(id: String) -> Result<VaultStatus, String> {
+    tauri::async_runtime::spawn_blocking(move || vault::native_vault_delete_entry(id))
+        .await
+        .map_err(|e| format!("删除凭据异常: {e}"))?
+}
+
+#[tauri::command]
+async fn native_vault_change_password(
+    old_password: String,
+    new_password: String,
+) -> Result<VaultStatus, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        vault::native_vault_change_password(old_password, new_password)
+    })
+    .await
+    .map_err(|e| format!("修改主密码异常: {e}"))?
+}
+
+#[tauri::command]
+async fn native_vault_export_encrypted() -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(vault::native_vault_export_encrypted)
+        .await
+        .map_err(|e| format!("导出加密包异常: {e}"))?
+}
+
+#[tauri::command]
+async fn native_vault_import_encrypted(
+    envelope_json: String,
+    import_password: String,
+    merge: bool,
+) -> Result<VaultStatus, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        vault::native_vault_import_encrypted(envelope_json, import_password, merge)
+    })
+    .await
+    .map_err(|e| format!("导入加密包异常: {e}"))?
+}
+
+// --- Desktop System Tray & Native OS Notifications ---
+
+#[tauri::command]
+fn native_tray_set_close_behavior(minimize_to_tray: bool) {
+    CLOSE_TO_TRAY.store(minimize_to_tray, Ordering::SeqCst);
+}
+
+#[tauri::command]
+#[allow(unused_variables)]
+fn native_tray_update_status(
+    app: tauri::AppHandle,
+    tooltip: String,
+    monitor_summary: String,
+    has_alert: bool,
+) {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        if let Some(tray) = app.tray_by_id("netpulse-tray") {
+            let _ = tray.set_tooltip(Some(tooltip));
+        }
+        if let Some(state) = app.try_state::<TrayUiState>() {
+            let _ = state.status_item.set_text(monitor_summary);
+        }
+    }
+}
+
+#[tauri::command]
+#[allow(unused_variables)]
+async fn native_send_os_notification(
+    app: tauri::AppHandle,
+    title: String,
+    body: String,
+    urgent: bool,
+) -> Result<(), String> {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        if let Some(win) = app.get_webview_window("main") {
+            let attn = if urgent {
+                UserAttentionType::Critical
+            } else {
+                UserAttentionType::Informational
+            };
+            let _ = win.request_user_attention(Some(attn));
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let t = title.clone();
+            let b = body.clone();
+            let _ = tauri::async_runtime::spawn_blocking(move || {
+                let _ = std::process::Command::new("osascript")
+                    .args([
+                        "-e",
+                        "on run argv",
+                        "-e",
+                        "display notification (item 2 of argv) with title (item 1 of argv)",
+                        "-e",
+                        "end run",
+                        "--",
+                        &t,
+                        &b,
+                    ])
+                    .output();
+            })
+            .await;
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let t = title.clone();
+            let b = body.clone();
+            let _ = tauri::async_runtime::spawn_blocking(move || {
+                let mut cmd = std::process::Command::new("notify-send");
+                cmd.arg("--app-name=NetPulse");
+                if urgent {
+                    cmd.args(["-u", "critical"]);
+                }
+                cmd.args([&t, &b]);
+                let _ = cmd.output();
+            })
+            .await;
+        }
+    }
+    Ok(())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let args: Vec<String> = std::env::args().collect();
@@ -923,7 +1178,57 @@ pub fn run() {
         let _ = updater::cleanup_stale_artifacts(None, env!("CARGO_PKG_VERSION"));
     });
 
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    let builder = builder
+        .setup(|app| {
+            let show_item =
+                MenuItem::with_id(app, "tray_show", "显示 NetPulse 主窗口", true, None::<&str>)?;
+            let status_item =
+                MenuItem::with_id(app, "tray_status", "后台监控：待机", false, None::<&str>)?;
+            let quit_item =
+                MenuItem::with_id(app, "tray_quit", "退出 NetPulse", true, None::<&str>)?;
+            let menu = Menu::with_items(app, &[&show_item, &status_item, &quit_item])?;
+
+            let mut tray_builder = TrayIconBuilder::with_id("netpulse-tray")
+                .menu(&menu)
+                .tooltip("NetPulse v3.0 — 就绪")
+                .show_menu_on_left_click(false)
+                .on_menu_event(|app_handle, event| match event.id().as_ref() {
+                    "tray_show" => show_and_focus_main_window(app_handle),
+                    "tray_quit" => {
+                        FORCE_QUIT.store(true, Ordering::SeqCst);
+                        app_handle.exit(0);
+                    }
+                    _ => {}
+                })
+                .on_tray_icon_event(|tray, event| {
+                    if let TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    } = event
+                    {
+                        show_and_focus_main_window(tray.app_handle());
+                    }
+                });
+            if let Some(icon) = app.default_window_icon().cloned() {
+                tray_builder = tray_builder.icon(icon);
+            }
+            let _ = tray_builder.build(app);
+            app.manage(TrayUiState { status_item });
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                if CLOSE_TO_TRAY.load(Ordering::SeqCst) && !FORCE_QUIT.load(Ordering::SeqCst) {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+            }
+        });
+
+    builder
         .invoke_handler(tauri::generate_handler![
             get_runtime_info,
             native_ntp_probe,
@@ -1033,8 +1338,12 @@ pub fn run() {
             native_shark_export_pcapng_base64,
             native_shark_save_pcapng_file,
             native_shark_open_export_dir,
+            native_shark_send_packet,
+            native_shark_replay_pcap,
+            native_shark_replay_cancel,
             updater_check,
             updater_download_and_verify,
+            updater_cancel_download,
             updater_apply_and_restart,
             updater_open_cache_dir,
             updater_cleanup_cache,
@@ -1043,6 +1352,23 @@ pub fn run() {
             native_log_filter,
             native_log_export_filtered,
             native_log_read_hex,
+            native_log_list_recent_logs,
+            native_log_convert_encoding,
+            native_vault_status,
+            native_vault_init,
+            native_vault_unlock,
+            native_vault_lock,
+            native_vault_set_auto_lock,
+            native_vault_list_entries,
+            native_vault_get_entry,
+            native_vault_upsert_entry,
+            native_vault_delete_entry,
+            native_vault_change_password,
+            native_vault_export_encrypted,
+            native_vault_import_encrypted,
+            native_tray_set_close_behavior,
+            native_tray_update_status,
+            native_send_os_notification,
         ])
         .run(tauri::generate_context!())
         .expect("error while running NetPulse v3.0 Tauri application");

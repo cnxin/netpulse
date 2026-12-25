@@ -6,6 +6,7 @@ import {
   RefreshCw,
   RotateCw,
   ShieldCheck,
+  Square,
   Trash2,
   Upload,
 } from 'lucide-react';
@@ -54,6 +55,7 @@ export const SettingsPage: React.FC = () => {
   );
   const [proxyUrl, setProxyUrl] = useState(() => readStorage('np_v3_proxy_url', 'http://127.0.0.1:7890'));
   const [mirrorPrefix, setMirrorPrefix] = useState(() => readStorage('np_v3_mirror_prefix', ''));
+  const [closeToTray, setCloseToTray] = useState<boolean>(() => readStorage<boolean>('np_v3_close_to_tray', false));
   const [channel, setChannel] = useState<UpdateChannel>(() =>
     readStorage<UpdateChannel>('np_v3_update_channel', 'auto'),
   );
@@ -141,6 +143,15 @@ export const SettingsPage: React.FC = () => {
     } finally {
       setDownloading(false);
       setDlProgress(null);
+    }
+  };
+
+  const handleCancelDownload = async () => {
+    try {
+      await nativeBridge.updaterCancelDownload();
+      toast('正在取消下载（已保留断点进度，可随时继续）');
+    } catch {
+      // ignore
     }
   };
 
@@ -256,7 +267,7 @@ export const SettingsPage: React.FC = () => {
             当前：{theme === 'light' ? '浅色' : '深色'}（点击切换）
           </button>
         </div>
-        <div className="row-wrap" style={{ justifyContent: 'space-between', padding: '8px 0' }}>
+        <div className="row-wrap" style={{ justifyContent: 'space-between', padding: '8px 0', borderBottom: native && !isMobileOs ? '1px solid var(--border)' : undefined }}>
           <div>
             <div style={{ fontWeight: 600, fontSize: 13.5 }}>全局隐私脱敏</div>
             <div style={{ fontSize: 12, color: 'var(--muted)' }}>隐藏公网 IP、归属地等敏感字段，适合截屏与演示</div>
@@ -265,6 +276,27 @@ export const SettingsPage: React.FC = () => {
             {privacy ? '已开启脱敏' : '未开启'}
           </button>
         </div>
+        {native && !isMobileOs && (
+          <div className="row-wrap" style={{ justifyContent: 'space-between', padding: '8px 0' }}>
+            <div>
+              <div style={{ fontWeight: 600, fontSize: 13.5 }}>关闭窗口时最小化到系统托盘</div>
+              <div style={{ fontSize: 12, color: 'var(--muted)' }}>开启后点击右上角关闭将隐藏至托盘常驻，后台掉线监控与告警持续运行（右键托盘可彻底退出）</div>
+            </div>
+            <button
+              type="button"
+              className={`btn btn-sm${closeToTray ? ' btn-primary' : ''}`}
+              onClick={() => {
+                const next = !closeToTray;
+                setCloseToTray(next);
+                writeStorage('np_v3_close_to_tray', next);
+                void nativeBridge.traySetCloseBehavior(next).catch(() => {});
+                toast(next ? '已开启：关闭窗口时最小化到系统托盘' : '已关闭：关闭窗口时直接退出应用');
+              }}
+            >
+              {closeToTray ? '已开启托盘驻留' : '未开启（直接退出）'}
+            </button>
+          </div>
+        )}
       </div>
 
       <div className="card">
@@ -393,9 +425,13 @@ export const SettingsPage: React.FC = () => {
                       <span style={{ fontWeight: 600 }}>
                         {dlProgress.stage === 'checksum'
                           ? '正在获取官方 SHA-256 摘要…'
-                          : dlProgress.stage === 'verifying'
-                            ? '下载完成，正在核验 SHA-256 完整性…'
-                            : '正在下载更新包…'}
+                          : dlProgress.stage === 'connecting'
+                            ? dlProgress.downloadedBytes > 0
+                              ? '正在断点续传连接下载节点…'
+                              : '正在连接下载节点…'
+                            : dlProgress.stage === 'verifying'
+                              ? '下载完成，正在核验 SHA-256 完整性…'
+                              : '正在下载更新包…'}
                       </span>
                       <span className="mono" style={{ color: 'var(--muted)' }}>
                         {dlProgress.totalBytes > 0
@@ -471,6 +507,16 @@ export const SettingsPage: React.FC = () => {
                         >
                           <Download size={14} />
                           {downloading ? '下载并校验 SHA-256 中…' : isAndroid ? '应用内预校验 SHA-256' : '下载并校验 SHA-256'}
+                        </button>
+                      )}
+                      {downloading && (
+                        <button
+                          type="button"
+                          className="btn btn-danger"
+                          onClick={() => void handleCancelDownload()}
+                        >
+                          <Square size={14} />
+                          取消下载
                         </button>
                       )}
                       <a href={checkInfo.releaseUrl} target="_blank" rel="noreferrer" className="btn">

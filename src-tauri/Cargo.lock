@@ -2671,7 +2671,7 @@ dependencies = [
 
 [[package]]
 name = "netpulse"
-version = "3.0.0-alpha.20"
+version = "3.0.0-alpha.21"
 dependencies = [
  "netpulse-core",
  "serde",
@@ -2682,9 +2682,11 @@ dependencies = [
 
 [[package]]
 name = "netpulse-core"
-version = "3.0.0-alpha.20"
+version = "3.0.0-alpha.21"
 dependencies = [
  "aes 0.8.4",
+ "argon2",
+ "base64 0.22.1",
  "cfb-mode",
  "encoding_rs",
  "futures-util",
@@ -2695,7 +2697,9 @@ dependencies = [
  "libloading 0.8.9",
  "md-5",
  "portable-pty",
+ "regex",
  "reqwest 0.12.28",
+ "ring",
  "russh",
  "russh-sftp",
  "rustls",
@@ -3169,6 +3173,7 @@ version = "0.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "aab41826031698d6ffcd9cff78ef56ef998e39dc7e5067cdfebe373842d4723b"
 dependencies = [
+ "getrandom 0.4.4",
  "phc",
 ]
 
@@ -3205,6 +3210,7 @@ checksum = "44dc769b75f93afdddd8c7fa12d685292ddeff1e66f7f0f3a234cf1818afe892"
 dependencies = [
  "base64ct",
  "ctutils",
+ "getrandom 0.4.4",
 ]
 
 [[package]]

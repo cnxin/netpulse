@@ -34,7 +34,21 @@ export interface DiffHandoffPayload {
   ts: number;
 }
 
+export interface LintHandoffPayload {
+  text: string;
+  label: string;
+  ts: number;
+}
+
+export interface TermScriptHandoffPayload {
+  script: string;
+  label: string;
+  ts: number;
+}
+
 export const DIFF_HANDOFF_KEY = 'np_v3_diff_handoff_v1';
+export const LINT_HANDOFF_KEY = 'np_v3_lint_handoff_v1';
+export const TERM_SCRIPT_HANDOFF_KEY = 'np_v3_term_script_handoff_v1';
 export const STORAGE_ASSETS_KEY = 'np_v3_device_assets_v1';
 export const STORAGE_SNAPSHOTS_KEY = 'np_v3_config_snapshots_v1';
 
@@ -459,6 +473,54 @@ export function consumeDiffHandoff(): DiffHandoffPayload | null {
     sessionStorage.removeItem(DIFF_HANDOFF_KEY);
     const parsed = JSON.parse(raw) as DiffHandoffPayload;
     if (parsed && (parsed.side === 'before' || parsed.side === 'after') && typeof parsed.text === 'string') {
+      return parsed;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function writeLintHandoff(text: string, label: string): void {
+  try {
+    const payload: LintHandoffPayload = { text, label, ts: Date.now() };
+    sessionStorage.setItem(LINT_HANDOFF_KEY, JSON.stringify(payload));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function consumeLintHandoff(): LintHandoffPayload | null {
+  try {
+    const raw = sessionStorage.getItem(LINT_HANDOFF_KEY);
+    if (!raw) return null;
+    sessionStorage.removeItem(LINT_HANDOFF_KEY);
+    const parsed = JSON.parse(raw) as LintHandoffPayload;
+    if (parsed && typeof parsed.text === 'string') {
+      return parsed;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+export function writeTerminalScriptHandoff(script: string, label: string): void {
+  try {
+    const payload: TermScriptHandoffPayload = { script, label, ts: Date.now() };
+    sessionStorage.setItem(TERM_SCRIPT_HANDOFF_KEY, JSON.stringify(payload));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+export function consumeTerminalScriptHandoff(): TermScriptHandoffPayload | null {
+  try {
+    const raw = sessionStorage.getItem(TERM_SCRIPT_HANDOFF_KEY);
+    if (!raw) return null;
+    sessionStorage.removeItem(TERM_SCRIPT_HANDOFF_KEY);
+    const parsed = JSON.parse(raw) as TermScriptHandoffPayload;
+    if (parsed && typeof parsed.script === 'string') {
       return parsed;
     }
     return null;

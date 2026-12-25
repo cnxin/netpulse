@@ -2,6 +2,7 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useR
 import { arrayMove } from '@dnd-kit/sortable';
 import { toast as sonnerToast } from 'sonner';
 import { WEB_TOOLS, findModule, findTool, type ModuleId, type WebToolMeta } from '../data/tools';
+import { playPingCue, speakPingAnnouncement } from '../utils/audioCue';
 import { readStorage, writeStorage } from '../utils/format';
 import { detectPublicIp, lookupIpGeo, type PublicIpInfo } from '../utils/network';
 import {
@@ -129,6 +130,9 @@ function createWorkspaceTab(id: string, path: string, query = '', moduleFilter?:
 export interface MonitorConfig {
   intervalSec: number;
   failThreshold: number;
+  audioAlert: boolean;
+  voiceAlert: boolean;
+  desktopNotify: boolean;
   webhookEnabled: boolean;
   webhookChannel: 'feishu' | 'dingtalk' | 'wecom' | 'generic';
   webhookUrl: string;
@@ -165,6 +169,9 @@ const DEFAULT_MONITOR_TARGETS: MonitorTargetInput[] = [
 const DEFAULT_MONITOR_CFG: MonitorConfig = {
   intervalSec: 15,
   failThreshold: 2,
+  audioAlert: true,
+  voiceAlert: false,
+  desktopNotify: true,
   webhookEnabled: false,
   webhookChannel: 'feishu',
   webhookUrl: '',
@@ -533,11 +540,27 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setMonitorStates(nextMap);
       if (newLogs.length > 0) {
         setMonitorAlerts((prev) => [...newLogs, ...prev].slice(0, 100));
+        if (cfg.audioAlert) {
+          const hasDown = newLogs.some((item) => item.level === 'down');
+          playPingCue(hasDown ? 'down' : 'recover');
+        }
+        if (cfg.voiceAlert) {
+          const first = newLogs[0];
+          speakPingAnnouncement(
+            first.level === 'down' ? `${first.targetName} 已掉线` : `${first.targetName} 已恢复在线`,
+          );
+        }
         for (const item of newLogs) {
           if (item.level === 'down') {
             sonnerToast.error(`掉线告警：${item.targetName}`, { description: item.message, duration: 6000 });
+            if (cfg.desktopNotify) {
+              void nativeBridge.sendOsNotification(`NetPulse 掉线告警：${item.targetName}`, item.message, true).catch(() => {});
+            }
           } else {
             sonnerToast.success(`恢复在线：${item.targetName}`, { description: item.message });
+            if (cfg.desktopNotify) {
+              void nativeBridge.sendOsNotification(`NetPulse 恢复通知：${item.targetName}`, item.message, false).catch(() => {});
+            }
           }
         }
       }
@@ -554,6 +577,28 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }, Math.max(5, monitorConfig.intervalSec) * 1000);
     return () => window.clearInterval(id);
   }, [monitorRunning, monitorConfig.intervalSec, runMonitorOnce]);
+
+  // Sync desktop tray close behavior on boot + keep tray status & tooltip live with background monitor
+  useEffect(() => {
+    if (!isTauriNative()) return;
+    const saved = readStorage<boolean>('np_v3_close_to_tray', false);
+    void nativeBridge.traySetCloseBehavior(saved).catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    if (!isTauriNative()) return;
+    const okCount = monitorTargets.filter((t) => monitorStates[t.id]?.lastOk === true).length;
+    const downCount = monitorTargets.filter((t) => monitorStates[t.id]?.lastOk === false).length;
+    const summary = monitorRunning
+      ? downCount > 0
+        ? `后台监控：告警 (${downCount} 异常 / ${okCount} 在线)`
+        : `后台监控：运行中 (${okCount}/${monitorTargets.length} 在线)`
+      : '后台监控：待机';
+    const tooltip = monitorRunning
+      ? `NetPulse v3.0 — ${summary}`
+      : 'NetPulse v3.0 — 就绪';
+    void nativeBridge.trayUpdateStatus(tooltip, summary, downCount > 0).catch(() => {});
+  }, [monitorRunning, monitorTargets, monitorStates]);
 
   const startMonitor = useCallback(() => setMonitorRunning(true), []);
   const stopMonitor = useCallback(() => setMonitorRunning(false), []);

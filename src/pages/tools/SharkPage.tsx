@@ -14,6 +14,7 @@ import {
   Play,
   Plus,
   RefreshCw,
+  Send,
   Server,
   Sparkles,
   Square,
@@ -35,6 +36,7 @@ import {
 import {
   analyzeSharkColasoft,
   analyzeStreamTimeline,
+  formatSharkDiagnosisHtml,
   formatSharkDiagnosisMarkdown,
   matchesSharkFilter,
   summarizeSharkPackets,
@@ -45,6 +47,7 @@ import {
   buildPcapFileBytes,
   DEFAULT_PACKET_CONFIG,
   PACKET_BUILDER_PRESETS,
+  parseRawHexToPacketConfig,
   type PacketBuilderConfig,
   type PacketBuilderKind,
 } from '../../utils/packetBuilder';
@@ -165,6 +168,11 @@ export const SharkPage: React.FC = () => {
   const [interfaces, setInterfaces] = useState<SharkInterface[]>([]);
   const [mode, setMode] = useState<CaptureMode>(() => (native ? 'local' : 'builder'));
   const [builderCfg, setBuilderCfg] = useState<PacketBuilderConfig>(DEFAULT_PACKET_CONFIG);
+  const [injectCount, setInjectCount] = useState(1);
+  const [injectIntervalMs, setInjectIntervalMs] = useState(100);
+  const [replaySpeed, setReplaySpeed] = useState(1);
+  const [replayLoops, setReplayLoops] = useState(1);
+  const [replaying, setReplaying] = useState(false);
   const localDetailsRef = useRef<Record<number, SharkPacketDetail>>({});
 
   // Local capture form
@@ -727,6 +735,74 @@ export const SharkPage: React.FC = () => {
     toast(`已导出标准 .pcap 文件（${pcapBytes.length} bytes），可直接用 Wireshark / 科来打开`);
   };
 
+  const sendBuiltPacketOnNic = async () => {
+    if (!native) {
+      toast('底层网卡真发包需要桌面客户端（Npcap / BPF / libpcap）');
+      return;
+    }
+    if (!selectedIface) {
+      toast('请先在「本机网卡」中选择或刷新可用发包网卡');
+      return;
+    }
+    if (builtPacket.error) {
+      toast(builtPacket.error);
+      return;
+    }
+    setReplaying(true);
+    setError(null);
+    try {
+      const res = await nativeBridge.sharkSendPacket({
+        interface: selectedIface,
+        rawHex: builtPacket.rawHex,
+        count: Math.max(1, Math.min(500, injectCount)),
+        intervalMs: Math.max(0, Math.min(5000, injectIntervalMs)),
+      });
+      toast(res.message);
+      setStatusMsg(res.message);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setReplaying(false);
+    }
+  };
+
+  const startReplayPcap = async (onlyFiltered: boolean) => {
+    if (!native) {
+      toast('PCAP 真实回放需要桌面客户端（Npcap / BPF / libpcap）');
+      return;
+    }
+    if (!selectedIface) {
+      toast('请先在「本机网卡」页签选择目标回放网卡');
+      return;
+    }
+    setReplaying(true);
+    setError(null);
+    try {
+      const nos = onlyFiltered && displayFilter.trim() ? filteredPackets.map((p) => p.no) : undefined;
+      const res = await nativeBridge.sharkReplayPcap({
+        interface: selectedIface,
+        packetNos: nos,
+        speedMultiplier: replaySpeed,
+        loopCount: Math.max(1, Math.min(10, replayLoops)),
+      });
+      toast(res.message);
+      setStatusMsg(res.message);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setReplaying(false);
+    }
+  };
+
+  const cancelReplay = async () => {
+    try {
+      await nativeBridge.sharkReplayCancel();
+      toast('已请求中止发包 / 回放');
+    } catch {
+      // ignore
+    }
+  };
+
   const loadDemoCapture = () => {
     const demo = buildColasoftDemoCapture();
     localDetailsRef.current = { ...demo.details };
@@ -1222,27 +1298,100 @@ export const SharkPage: React.FC = () => {
         )}
 
         {mode === 'offline' && (
-          <div className="row-wrap" style={{ justifyContent: 'space-between', gap: 10 }}>
-            <div style={{ fontSize: 13, color: 'var(--muted)' }}>
-              {native
-                ? '直接导入 Wireshark / tcpdump / 交换机镜像导出的标准 .pcap 或 .pcapng 文件，离线拆解全量字段并追踪 TCP 流。'
-                : '桌面端支持直接导入任意 .pcap / .pcapng；当前 Web 预览可一键加载内置科来故障演示抓包，完整体验专家体检、通信矩阵与流时序分析。'}
-            </div>
-            <div className="row" style={{ gap: 6 }}>
-              <button type="button" className="btn btn-sm" onClick={loadDemoCapture} disabled={capturing}>
-                <Sparkles size={14} /> 加载科来故障演示
-              </button>
-              {native && (
-                <button
-                  type="button"
-                  className="btn btn-primary btn-sm"
-                  onClick={() => fileInputRef.current?.click()}
-                  disabled={capturing}
-                >
-                  <FolderOpen size={14} /> 选择 .pcap / .pcapng 文件
+          <div className="stack" style={{ gap: 10 }}>
+            <div className="row-wrap" style={{ justifyContent: 'space-between', gap: 10 }}>
+              <div style={{ fontSize: 13, color: 'var(--muted)' }}>
+                {native
+                  ? '直接导入 Wireshark / tcpdump / 交换机镜像导出的标准 .pcap 或 .pcapng 文件，离线拆解全量字段并支持科来风格回放（Packet Player）。'
+                  : '桌面端支持直接导入任意 .pcap / .pcapng 并网卡回放；当前 Web 预览可一键加载内置科来故障演示抓包，完整体验专家体检、通信矩阵与流时序分析。'}
+              </div>
+              <div className="row" style={{ gap: 6 }}>
+                <button type="button" className="btn btn-sm" onClick={loadDemoCapture} disabled={capturing}>
+                  <Sparkles size={14} /> 加载科来故障演示
                 </button>
-              )}
+                {native && (
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    onClick={() => fileInputRef.current?.click()}
+                    disabled={capturing}
+                  >
+                    <FolderOpen size={14} /> 选择 .pcap / .pcapng 文件
+                  </button>
+                )}
+              </div>
             </div>
+
+            {native && packets.length > 0 && (
+              <div
+                className="row-wrap"
+                style={{
+                  gap: 8,
+                  paddingTop: 10,
+                  borderTop: '1px solid var(--border)',
+                  alignItems: 'center',
+                }}
+              >
+                <span style={{ fontSize: 12, fontWeight: 700 }}>PCAP 流量回放（Packet Player）：</span>
+                <select
+                  className="select select-sm"
+                  style={{ maxWidth: 230 }}
+                  value={selectedIface}
+                  onChange={(e) => setSelectedIface(e.target.value)}
+                  disabled={replaying || interfaces.length === 0}
+                >
+                  {interfaces.length === 0 ? (
+                    <option value="">无可用网卡</option>
+                  ) : (
+                    interfaces.map((iface) => (
+                      <option key={iface.name} value={iface.name}>
+                        {iface.description && iface.description !== iface.name
+                          ? `${iface.description} (${iface.name})`
+                          : iface.name}
+                      </option>
+                    ))
+                  )}
+                </select>
+                <select
+                  className="select select-sm"
+                  value={replaySpeed}
+                  onChange={(e) => setReplaySpeed(Number(e.target.value))}
+                  disabled={replaying}
+                >
+                  <option value={0.5}>0.5x 慢速</option>
+                  <option value={1}>1x 原速</option>
+                  <option value={2}>2x 倍速</option>
+                  <option value={5}>5x 加速</option>
+                  <option value={0}>极速灌流</option>
+                </select>
+                <select
+                  className="select select-sm"
+                  value={replayLoops}
+                  onChange={(e) => setReplayLoops(Number(e.target.value))}
+                  disabled={replaying}
+                >
+                  <option value={1}>循环 1 次</option>
+                  <option value={2}>循环 2 次</option>
+                  <option value={3}>循环 3 次</option>
+                  <option value={5}>循环 5 次</option>
+                  <option value={10}>循环 10 次</option>
+                </select>
+                {!replaying ? (
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    disabled={!selectedIface || !envInfo?.localCaptureAvailable}
+                    onClick={() => void startReplayPcap(Boolean(displayFilter.trim()))}
+                  >
+                    <Send size={13} /> {displayFilter.trim() ? `回放筛选包 (${filteredPackets.length})` : `回放全部 (${packets.length})`}
+                  </button>
+                ) : (
+                  <button type="button" className="btn btn-danger btn-sm" onClick={() => void cancelReplay()}>
+                    <Square size={13} /> 停止回放
+                  </button>
+                )}
+              </div>
+            )}
           </div>
         )}
 
@@ -1477,7 +1626,60 @@ export const SharkPage: React.FC = () => {
               <span className="mono" style={{ fontSize: 11.5, color: 'var(--muted)' }}>
                 摘要预览：{builtPacket.summary.protocol} · {builtPacket.summary.info}
               </span>
-              <div className="row-wrap" style={{ gap: 6 }}>
+              <div className="row-wrap" style={{ gap: 6, alignItems: 'center' }}>
+                {native && (
+                  <>
+                    <select
+                      className="select select-sm"
+                      style={{ maxWidth: 185 }}
+                      value={selectedIface}
+                      onChange={(e) => setSelectedIface(e.target.value)}
+                      disabled={replaying || interfaces.length === 0}
+                    >
+                      {interfaces.length === 0 ? (
+                        <option value="">无可用发包网卡</option>
+                      ) : (
+                        interfaces.map((iface) => (
+                          <option key={iface.name} value={iface.name}>
+                            {iface.description && iface.description !== iface.name
+                              ? `${iface.description} (${iface.name})`
+                              : iface.name}
+                          </option>
+                        ))
+                      )}
+                    </select>
+                    <input
+                      className="input mono"
+                      type="number"
+                      style={{ width: 64 }}
+                      value={injectCount}
+                      onChange={(e) => setInjectCount(Math.max(1, Math.min(500, Number(e.target.value) || 1)))}
+                      title="发送帧数 (1-500)"
+                    />
+                    <input
+                      className="input mono"
+                      type="number"
+                      style={{ width: 72 }}
+                      value={injectIntervalMs}
+                      onChange={(e) => setInjectIntervalMs(Math.max(0, Math.min(5000, Number(e.target.value) || 0)))}
+                      title="帧间隔 (ms)"
+                    />
+                    {!replaying ? (
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        disabled={Boolean(builtPacket.error) || !selectedIface || !envInfo?.localCaptureAvailable}
+                        onClick={() => void sendBuiltPacketOnNic()}
+                      >
+                        <Send size={13} /> 真实网卡发包
+                      </button>
+                    ) : (
+                      <button type="button" className="btn btn-danger btn-sm" onClick={() => void cancelReplay()}>
+                        <Square size={13} /> 停止发包
+                      </button>
+                    )}
+                  </>
+                )}
                 <button
                   type="button"
                   className="btn btn-sm"
@@ -1633,7 +1835,24 @@ export const SharkPage: React.FC = () => {
                     toast('已复制科来风格中文抓包诊断报告（Markdown）');
                   }}
                 >
-                  <Copy size={12} /> 复制体检报告
+                  <Copy size={12} /> 复制 Markdown 报告
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-primary"
+                  onClick={() => {
+                    const html = formatSharkDiagnosisHtml(colasoft, sourceLabel || 'NetPulse Shark 抓包会话');
+                    const blob = new Blob([html], { type: 'text/html;charset=utf-8' });
+                    const url = URL.createObjectURL(blob);
+                    const a = document.createElement('a');
+                    a.href = url;
+                    a.download = `netpulse-shark-report-${new Date().toISOString().slice(0, 10)}.html`;
+                    a.click();
+                    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+                    toast('已导出可汇报离线 HTML 图文诊断报告');
+                  }}
+                >
+                  <Download size={12} /> 导出 HTML 报告
                 </button>
               </div>
             </div>
@@ -2034,24 +2253,44 @@ export const SharkPage: React.FC = () => {
               <Layers size={14} style={{ color: 'var(--accent)' }} />
               <span>协议分层树 {detail ? `· Frame #${detail.summary.no}` : ''}</span>
             </div>
-            {detail?.summary.streamKey && (
-              <div className="row" style={{ gap: 6 }}>
+            <div className="row" style={{ gap: 6 }}>
+              {detail?.rawHex && (
                 <button
                   type="button"
                   className="btn btn-sm"
-                  onClick={() => setDisplayFilter(`stream == ${detail.summary.streamKey}`)}
+                  onClick={() => {
+                    const cloned = parseRawHexToPacketConfig(detail.rawHex);
+                    if (!cloned) {
+                      toast('当前帧非标准以太网 IPv4 / ARP / TCP / UDP / ICMP 报文，无法自动映射至构造器');
+                      return;
+                    }
+                    setBuilderCfg(cloned);
+                    setMode('builder');
+                    toast(`已将 Frame #${detail.summary.no} 克隆至报文构造器，可修改字段并自动重算校验和`);
+                  }}
                 >
-                  仅看本流
+                  克隆至构造器
                 </button>
-                <button
-                  type="button"
-                  className="btn btn-primary btn-sm"
-                  onClick={() => void openFollowStream(detail.summary.streamKey!)}
-                >
-                  追踪 {detail.summary.streamKey.startsWith('udp|') ? 'UDP' : 'TCP'} 流
-                </button>
-              </div>
-            )}
+              )}
+              {detail?.summary.streamKey && (
+                <>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => setDisplayFilter(`stream == ${detail.summary.streamKey}`)}
+                  >
+                    仅看本流
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    onClick={() => void openFollowStream(detail.summary.streamKey!)}
+                  >
+                    追踪 {detail.summary.streamKey.startsWith('udp|') ? 'UDP' : 'TCP'} 流
+                  </button>
+                </>
+              )}
+            </div>
           </div>
 
           {!detail ? (
@@ -2349,13 +2588,93 @@ export const SharkPage: React.FC = () => {
                   <div className="stack" style={{ gap: 8, whiteSpace: 'normal' }}>
                     <div className="row-wrap" style={{ gap: 8 }}>
                       <Pill tone="accent" sq>总跨度 {followTimeline.durationMs.toFixed(1)} ms</Pill>
+                      {followTimeline.handshakeRttMs !== null && (
+                        <Pill tone="ok" sq>握手 RTT {followTimeline.handshakeRttMs.toFixed(1)} ms</Pill>
+                      )}
+                      <Pill sq>网络段均间隔 {followTimeline.avgNetworkGapMs.toFixed(1)} ms</Pill>
+                      <Pill tone={followTimeline.avgAppTurnaroundMs >= 100 ? 'warn' : 'accent'} sq>
+                        服务端响应均耗时 {followTimeline.avgAppTurnaroundMs.toFixed(1)} ms
+                      </Pill>
                       <Pill tone={followTimeline.maxGapMs >= 200 ? 'err' : followTimeline.maxGapMs >= 80 ? 'warn' : 'ok'} sq>
-                        最大间隔 {followTimeline.maxGapMs.toFixed(1)} ms
+                        最大停顿 {followTimeline.maxGapMs.toFixed(1)} ms
                         {followTimeline.maxGapPacketNo ? ` (#${followTimeline.maxGapPacketNo})` : ''}
                       </Pill>
-                      <Pill sq>平均包间隔 {followTimeline.avgGapMs.toFixed(1)} ms</Pill>
                       {followTimeline.anomalyCount > 0 && <Pill tone="err" sq>{followTimeline.anomalyCount} 异常包</Pill>}
                     </div>
+
+                    {/* Colasoft-style Client <-> Server SVG Sequence Ladder Diagram */}
+                    {(() => {
+                      const shown = followTimeline.points.slice(0, 40);
+                      const rowH = 34;
+                      const padTop = 30;
+                      const svgH = padTop + shown.length * rowH + 14;
+                      const xLeft = 116;
+                      const xRight = 484;
+                      const totalAttr = followTimeline.avgNetworkGapMs + followTimeline.avgAppTurnaroundMs;
+                      const netPct = totalAttr > 0 ? Math.round((followTimeline.avgNetworkGapMs / totalAttr) * 100) : 50;
+                      const appPct = 100 - netPct;
+                      return (
+                        <div style={{ background: 'var(--surface)', border: '1px solid var(--border)', borderRadius: 8, padding: 10 }}>
+                          <div className="row-wrap" style={{ justifyContent: 'space-between', marginBottom: 6, fontSize: 11.5 }}>
+                            <strong>TCP / 会话交互时序梯形图（前 {shown.length} 帧）</strong>
+                            <span style={{ color: 'var(--muted)' }}>
+                              延迟归因参考：网络传输 {netPct}% · 服务端处理 {appPct}%
+                            </span>
+                          </div>
+                          <div style={{ display: 'flex', height: 7, borderRadius: 4, overflow: 'hidden', marginBottom: 8, background: 'var(--border)' }}>
+                            <div style={{ width: `${netPct}%`, background: 'var(--accent)' }} title={`网络传输均值 ${followTimeline.avgNetworkGapMs}ms`} />
+                            <div style={{ width: `${appPct}%`, background: 'var(--warn)' }} title={`服务端响应均值 ${followTimeline.avgAppTurnaroundMs}ms`} />
+                          </div>
+                          <svg
+                            viewBox={`0 0 600 ${svgH}`}
+                            style={{ width: '100%', height: Math.min(360, svgH), display: 'block' }}
+                            role="img"
+                            aria-label="TCP 交互时序梯形图"
+                          >
+                            <text x={xLeft} y={16} textAnchor="middle" fontSize="11" fontWeight="700" fill="var(--ink)">
+                              {followTimeline.endpointA}
+                            </text>
+                            <text x={xRight} y={16} textAnchor="middle" fontSize="11" fontWeight="700" fill="var(--ink)">
+                              {followTimeline.endpointB}
+                            </text>
+                            <line x1={xLeft} y1={24} x2={xLeft} y2={svgH - 6} stroke="var(--border)" strokeWidth={1.5} strokeDasharray="4 3" />
+                            <line x1={xRight} y1={24} x2={xRight} y2={svgH - 6} stroke="var(--border)" strokeWidth={1.5} strokeDasharray="4 3" />
+                            {shown.map((pt, idx) => {
+                              const y = padTop + idx * rowH + 18;
+                              const isA2B = pt.direction === 'a2b';
+                              const x1 = isA2B ? xLeft + 4 : xRight - 4;
+                              const x2 = isA2B ? xRight - 6 : xLeft + 6;
+                              const stroke = pt.expert
+                                ? 'var(--err)'
+                                : pt.deltaMs >= 100
+                                  ? 'var(--warn)'
+                                  : isA2B
+                                    ? 'var(--accent)'
+                                    : 'var(--ok)';
+                              const arrowPts = isA2B
+                                ? `${x2},${y} ${x2 - 7},${y - 4} ${x2 - 7},${y + 4}`
+                                : `${x2},${y} ${x2 + 7},${y - 4} ${x2 + 7},${y + 4}`;
+                              const shortInfo = pt.info.length > 48 ? `${pt.info.slice(0, 46)}…` : pt.info;
+                              return (
+                                <g key={pt.no}>
+                                  <text x={8} y={y + 3} fontSize="10" fill="var(--muted)">
+                                    #{pt.no} +{pt.relSec.toFixed(3)}s
+                                  </text>
+                                  <line x1={x1} y1={y} x2={x2} y2={y} stroke={stroke} strokeWidth={pt.expert ? 2.2 : 1.5} />
+                                  <polygon points={arrowPts} fill={stroke} />
+                                  <text x={(xLeft + xRight) / 2} y={y - 5} textAnchor="middle" fontSize="10" fill={stroke}>
+                                    {shortInfo}
+                                  </text>
+                                  <text x={592} y={y + 3} textAnchor="end" fontSize="10" fill={pt.deltaMs >= 100 ? 'var(--err)' : 'var(--muted)'}>
+                                    Δ{pt.deltaMs.toFixed(1)}ms
+                                  </text>
+                                </g>
+                              );
+                            })}
+                          </svg>
+                        </div>
+                      );
+                    })()}
                     {followTimeline.points.slice(0, 120).map((pt) => {
                       const barPct =
                         followTimeline.maxGapMs > 0

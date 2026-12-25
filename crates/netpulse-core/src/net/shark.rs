@@ -2975,6 +2975,7 @@ mod dyn_pcap {
     ) -> c_int;
     type FnClose = unsafe extern "C" fn(*mut c_void);
     type FnGetErr = unsafe extern "C" fn(*mut c_void) -> *const c_char;
+    type FnSendPacket = unsafe extern "C" fn(*mut c_void, *const c_uchar, c_int) -> c_int;
 
     struct LoadedPcap {
         _lib: libloading::Library,
@@ -2992,6 +2993,7 @@ mod dyn_pcap {
         next_ex: FnNextEx,
         close: FnClose,
         geterr: FnGetErr,
+        sendpacket: Option<FnSendPacket>,
     }
 
     unsafe impl Send for LoadedPcap {}
@@ -3149,6 +3151,10 @@ mod dyn_pcap {
                         let f_next_ex = *next_ex;
                         let f_close = *close;
                         let f_geterr = *geterr;
+                        let f_sendpacket = lib
+                            .get::<FnSendPacket>(b"pcap_sendpacket\0")
+                            .ok()
+                            .map(|f| *f);
 
                         return Some(LoadedPcap {
                             _lib: lib,
@@ -3166,6 +3172,7 @@ mod dyn_pcap {
                             next_ex: f_next_ex,
                             close: f_close,
                             geterr: f_geterr,
+                            sendpacket: f_sendpacket,
                         });
                     }
                 }
@@ -3412,6 +3419,63 @@ mod dyn_pcap {
         });
 
         Ok(())
+    }
+
+    pub(super) fn send_frames(
+        iface: &str,
+        frames: &[(Vec<u8>, u64)],
+        cancel: &AtomicBool,
+    ) -> Result<(usize, u64, bool), String> {
+        let p = load_pcap().ok_or_else(|| {
+            "未检测到 Npcap / libpcap 驱动，无法向底层网卡注入数据包".to_string()
+        })?;
+        let send_fn = p.sendpacket.ok_or_else(|| {
+            "当前加载的 libpcap 库未导出 pcap_sendpacket 符号，无法发包".to_string()
+        })?;
+        let c_iface = CString::new(iface).map_err(|_| "网卡名称包含非法空字节".to_string())?;
+        let mut errbuf = [0 as c_char; 512];
+        let handle = unsafe { (p.open_live)(c_iface.as_ptr(), 65535, 0, 100, errbuf.as_mut_ptr()) };
+        if handle.is_null() {
+            let msg = unsafe { CStr::from_ptr(errbuf.as_ptr()).to_string_lossy().into_owned() };
+            return Err(format!("打开网卡 {iface} 进行发包失败：{msg}（需管理员 / BPF 写权限 / CAP_NET_RAW）"));
+        }
+
+        let mut sent_count = 0usize;
+        let mut sent_bytes = 0u64;
+        let mut cancelled = false;
+
+        for (raw, delay_ms) in frames {
+            if cancel.load(Ordering::Relaxed) {
+                cancelled = true;
+                break;
+            }
+            if *delay_ms > 0 {
+                let mut remain = *delay_ms;
+                while remain > 0 {
+                    if cancel.load(Ordering::Relaxed) {
+                        cancelled = true;
+                        break;
+                    }
+                    let step = remain.min(25);
+                    std::thread::sleep(Duration::from_millis(step));
+                    remain -= step;
+                }
+                if cancelled {
+                    break;
+                }
+            }
+            let rc = unsafe { send_fn(handle, raw.as_ptr(), raw.len() as c_int) };
+            if rc != 0 {
+                let err = unsafe { CStr::from_ptr((p.geterr)(handle)).to_string_lossy().into_owned() };
+                unsafe { (p.close)(handle) };
+                return Err(format!("第 {} 帧发包失败：{err}", sent_count + 1));
+            }
+            sent_count += 1;
+            sent_bytes += raw.len() as u64;
+        }
+
+        unsafe { (p.close)(handle) };
+        Ok((sent_count, sent_bytes, cancelled))
     }
 }
 
@@ -3848,6 +3912,43 @@ pub fn native_shark_follow_stream(stream_key: String) -> Result<SharkFollowStrea
     })
 }
 
+pub fn native_shark_inspect_file(path: String) -> Result<SharkImportResult, String> {
+    let pb = std::path::PathBuf::from(path.trim());
+    let bytes = std::fs::read(&pb).map_err(|e| format!("读取抓包文件失败: {e}"))?;
+    let (format, frames) = parse_capture_bytes(&bytes)?;
+    let truncated = frames.len() >= MAX_SHARK_PACKETS;
+    let mut tracker = TcpFlowTracker::default();
+    let mut first_ts_ms: Option<u64> = None;
+    let mut summaries = Vec::with_capacity(frames.len());
+    for (idx, f) in frames.into_iter().enumerate() {
+        let no = (idx as u32) + 1;
+        let first_ts = *first_ts_ms.get_or_insert(f.ts_ms);
+        let rel_sec = if f.ts_ms >= first_ts {
+            (f.ts_ms - first_ts) as f64 / 1000.0
+        } else {
+            0.0
+        };
+        let (summary, _, _) = dissect_frame(
+            no,
+            f.ts_ms,
+            rel_sec,
+            f.link_type,
+            f.orig_len,
+            &f.data,
+            Some(&mut tracker),
+            false,
+        );
+        summaries.push(summary);
+    }
+    let total_buffered = summaries.len();
+    Ok(SharkImportResult {
+        format,
+        packets: summaries,
+        total_buffered,
+        truncated,
+    })
+}
+
 pub fn native_shark_import_base64(
     content_base64: String,
     source_name: Option<String>,
@@ -4021,6 +4122,182 @@ pub fn native_shark_open_export_dir() -> Result<String, String> {
         let _ = std::process::Command::new("xdg-open").arg(&dir).spawn();
     }
     Ok(path_str)
+}
+
+// =============================================================================
+// Colasoft Packet Builder Injection & Packet Player (PCAP Replay)
+// =============================================================================
+
+static SHARK_REPLAY_CANCEL: AtomicBool = AtomicBool::new(false);
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SharkSendPacketRequest {
+    pub interface: String,
+    pub raw_hex: String,
+    pub count: Option<u32>,
+    pub interval_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SharkReplayRequest {
+    pub interface: String,
+    pub packet_nos: Option<Vec<u64>>,
+    pub speed_multiplier: Option<f64>,
+    pub loop_count: Option<u32>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SharkInjectResult {
+    pub sent_packets: usize,
+    pub sent_bytes: u64,
+    pub elapsed_ms: u64,
+    pub cancelled: bool,
+    pub message: String,
+}
+
+pub fn parse_raw_hex_frame(raw_hex: &str) -> Result<Vec<u8>, String> {
+    let clean: String = raw_hex
+        .chars()
+        .filter(|c| !c.is_whitespace() && *c != ':' && *c != '-')
+        .collect();
+    if clean.is_empty() || !clean.len().is_multiple_of(2) {
+        return Err("原始报文 Hex 长度必须为偶数且非空".to_string());
+    }
+    let bytes = hex::decode(&clean).map_err(|_| "原始报文包含非法十六进制字符".to_string())?;
+    if bytes.len() < 14 {
+        return Err(format!("以太网帧长度至少 14 字节（当前 {} 字节）", bytes.len()));
+    }
+    if bytes.len() > 1518 {
+        return Err(format!("单帧长度超出标准以太网上限 1518 字节（当前 {} 字节）", bytes.len()));
+    }
+    Ok(bytes)
+}
+
+pub fn native_shark_replay_cancel() {
+    SHARK_REPLAY_CANCEL.store(true, Ordering::Relaxed);
+}
+
+pub fn native_shark_send_packet(req: SharkSendPacketRequest) -> Result<SharkInjectResult, String> {
+    let iface = req.interface.trim();
+    if iface.is_empty() {
+        return Err("请选择目标发包网卡".to_string());
+    }
+    let frame = parse_raw_hex_frame(&req.raw_hex)?;
+    let count = req.count.unwrap_or(1).clamp(1, 500) as usize;
+    let interval_ms = req.interval_ms.unwrap_or(100).min(5_000);
+    SHARK_REPLAY_CANCEL.store(false, Ordering::Relaxed);
+
+    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+    {
+        let t0 = Instant::now();
+        let mut plan = Vec::with_capacity(count);
+        for i in 0..count {
+            plan.push((frame.clone(), if i == 0 { 0 } else { interval_ms }));
+        }
+        let (sent_packets, sent_bytes, cancelled) =
+            dyn_pcap::send_frames(iface, &plan, &SHARK_REPLAY_CANCEL)?;
+        let elapsed_ms = t0.elapsed().as_millis() as u64;
+        Ok(SharkInjectResult {
+            sent_packets,
+            sent_bytes,
+            elapsed_ms,
+            cancelled,
+            message: if cancelled {
+                format!("已取消发包：成功发送 {sent_packets}/{count} 帧 ({sent_bytes} B)")
+            } else {
+                format!("已通过 {iface} 发送 {sent_packets} 帧 ({sent_bytes} B，耗时 {elapsed_ms} ms)")
+            },
+        })
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+    {
+        let _ = (frame, count, interval_ms);
+        Err("当前移动平台不支持底层 L2 网卡发包，请使用桌面端（Windows Npcap / macOS BPF / Linux libpcap）".to_string())
+    }
+}
+
+pub fn native_shark_replay_pcap(req: SharkReplayRequest) -> Result<SharkInjectResult, String> {
+    let iface = req.interface.trim();
+    if iface.is_empty() {
+        return Err("请选择目标回放网卡".to_string());
+    }
+    let speed = req.speed_multiplier.unwrap_or(1.0);
+    let loops = req.loop_count.unwrap_or(1).clamp(1, 10) as usize;
+    SHARK_REPLAY_CANCEL.store(false, Ordering::Relaxed);
+
+    let selected: Vec<(Vec<u8>, f64)> = {
+        let guard = shark_state()
+            .lock()
+            .map_err(|_| "抓包缓冲区锁异常".to_string())?;
+        let filter_set: Option<HashSet<u64>> = req
+            .packet_nos
+            .as_ref()
+            .filter(|v| !v.is_empty())
+            .map(|v| v.iter().copied().collect());
+        guard
+            .packets
+            .iter()
+            .filter(|p| {
+                filter_set
+                    .as_ref()
+                    .map(|s| s.contains(&(p.summary.no as u64)))
+                    .unwrap_or(true)
+            })
+            .filter(|p| p.raw.len() >= 14 && p.raw.len() <= 1518)
+            .take(10_000)
+            .map(|p| (p.raw.clone(), p.summary.rel_sec))
+            .collect()
+    };
+
+    if selected.is_empty() {
+        return Err("当前抓包缓冲区无符合标准以太网长度 (14–1518 B) 的可回放数据包".to_string());
+    }
+
+    #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
+    {
+        let t0 = Instant::now();
+        let mut plan: Vec<(Vec<u8>, u64)> = Vec::with_capacity(selected.len() * loops);
+        for l_idx in 0..loops {
+            let mut prev_sec: Option<f64> = None;
+            for (raw, rel_sec) in &selected {
+                let delay_ms = if speed <= 0.0 {
+                    0
+                } else if let Some(prev) = prev_sec {
+                    let raw_gap = ((*rel_sec - prev).max(0.0) * 1000.0) / speed.clamp(0.1, 100.0);
+                    (raw_gap.round() as u64).min(2_000)
+                } else if l_idx > 0 {
+                    100
+                } else {
+                    0
+                };
+                prev_sec = Some(*rel_sec);
+                plan.push((raw.clone(), delay_ms));
+            }
+        }
+        let total_planned = plan.len();
+        let (sent_packets, sent_bytes, cancelled) =
+            dyn_pcap::send_frames(iface, &plan, &SHARK_REPLAY_CANCEL)?;
+        let elapsed_ms = t0.elapsed().as_millis() as u64;
+        Ok(SharkInjectResult {
+            sent_packets,
+            sent_bytes,
+            elapsed_ms,
+            cancelled,
+            message: if cancelled {
+                format!("回放已中止：已发送 {sent_packets}/{total_planned} 帧 ({sent_bytes} B)")
+            } else {
+                format!("PCAP 回放完成：共经 {iface} 重放 {sent_packets} 帧 ({sent_bytes} B，{loops} 轮，耗时 {elapsed_ms} ms)")
+            },
+        })
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+    {
+        let _ = (speed, loops, selected);
+        Err("当前移动平台不支持底层 PCAP 流量回放，请使用桌面客户端".to_string())
+    }
 }
 
 // =============================================================================
@@ -4234,5 +4511,15 @@ mod tests {
         assert!(validate_remote_bpf("port 80; rm -rf /").is_err());
         assert!(validate_remote_bpf("port 80 $(whoami)").is_err());
         assert!(validate_remote_bpf("port 80 ' && id").is_err());
+    }
+
+    #[test]
+    fn validates_raw_hex_frame_for_packet_injection() {
+        let valid_60 = "ff:ff:ff:ff:ff:ff 08:35:71:2e:49:13 08 06 ".to_string() + &"00".repeat(46);
+        let parsed = parse_raw_hex_frame(&valid_60).unwrap();
+        assert_eq!(parsed.len(), 60);
+        assert!(parse_raw_hex_frame("00112233").is_err());
+        assert!(parse_raw_hex_frame("zz1122334455667788990011223344").is_err());
+        assert!(parse_raw_hex_frame(&"aa".repeat(1519)).is_err());
     }
 }

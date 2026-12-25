@@ -91,6 +91,47 @@ function parseHexBytes(rawHex: string): number[] {
   return out;
 }
 
+function protoRowTint(proto: string, expert: string | null): string | undefined {
+  if (expert === 'rst' || expert === 'dns_error' || expert === 'icmp_unreach') {
+    return 'color-mix(in srgb, var(--err) 10%, transparent)';
+  }
+  if (expert) {
+    return 'color-mix(in srgb, var(--warn) 11%, transparent)';
+  }
+  const p = proto.toUpperCase();
+  if (p.startsWith('TLS') || p === 'HTTPS' || p === 'QUIC') {
+    return 'color-mix(in srgb, #8b5cf6 6%, transparent)';
+  }
+  if (p === 'DNS' || p === 'MDNS' || p === 'DHCP') {
+    return 'color-mix(in srgb, var(--ok) 6%, transparent)';
+  }
+  if (p === 'HTTP' || p === 'SSH' || p === 'LLDP') {
+    return 'color-mix(in srgb, var(--accent) 6%, transparent)';
+  }
+  if (p === 'ARP' || p === 'ICMP' || p === 'ICMPV6') {
+    return 'color-mix(in srgb, var(--warn) 6%, transparent)';
+  }
+  if (p === 'UDP') {
+    return 'color-mix(in srgb, #0ea5e9 5%, transparent)';
+  }
+  return undefined;
+}
+
+interface SharkConversationRow {
+  key: string;
+  streamKey: string | null;
+  endpointA: string;
+  endpointB: string;
+  protocol: string;
+  packets: number;
+  bytes: number;
+  anomalies: number;
+  firstNo: number;
+  firstSec: number;
+  lastSec: number;
+  summary: string;
+}
+
 function fmtBytesShort(n: number): string {
   if (n >= 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(2)} MB`;
   if (n >= 1024) return `${(n / 1024).toFixed(1)} KB`;
@@ -138,6 +179,8 @@ export const SharkPage: React.FC = () => {
 
   // Display filter & selection
   const [displayFilter, setDisplayFilter] = useState('');
+  const [tableView, setTableView] = useState<'packets' | 'conversations'>('packets');
+  const [lastExportPath, setLastExportPath] = useState<string | null>(null);
   const [selectedNo, setSelectedNo] = useState<number | null>(null);
   const [detail, setDetail] = useState<SharkPacketDetail | null>(null);
   const [expandedLayers, setExpandedLayers] = useState<Record<number, boolean>>({ 1: true, 2: true, 3: true, 4: true });
@@ -211,12 +254,64 @@ export const SharkPage: React.FC = () => {
 
   const stats = useMemo(() => summarizeSharkPackets(filteredPackets), [filteredPackets]);
 
+  const conversations = useMemo<SharkConversationRow[]>(() => {
+    const map = new Map<string, SharkConversationRow>();
+    const protoRank = (p: string) => {
+      const u = p.toUpperCase();
+      if (u.startsWith('TLS') || u === 'HTTP' || u === 'DNS' || u === 'DHCP' || u === 'SSH' || u === 'LLDP' || u === 'SNMP') return 3;
+      if (u === 'QUIC' || u === 'ICMP' || u === 'ICMPV6' || u === 'ARP') return 2;
+      return 1;
+    };
+    for (const p of filteredPackets) {
+      const epSrc = p.srcPort !== null ? `${p.src}:${p.srcPort}` : p.src;
+      const epDst = p.dstPort !== null ? `${p.dst}:${p.dstPort}` : p.dst;
+      const key =
+        p.streamKey ??
+        `${p.protocol}|${epSrc <= epDst ? `${epSrc}|${epDst}` : `${epDst}|${epSrc}`}`;
+      const existing = map.get(key);
+      if (!existing) {
+        map.set(key, {
+          key,
+          streamKey: p.streamKey,
+          endpointA: epSrc,
+          endpointB: epDst,
+          protocol: p.protocol,
+          packets: 1,
+          bytes: p.length,
+          anomalies: p.expert ? 1 : 0,
+          firstNo: p.no,
+          firstSec: p.relSec,
+          lastSec: p.relSec,
+          summary: p.tlsSni
+            ? `SNI: ${p.tlsSni}`
+            : p.dnsQuery
+              ? `DNS: ${p.dnsQuery}`
+              : p.info,
+        });
+      } else {
+        existing.packets += 1;
+        existing.bytes += p.length;
+        if (p.expert) existing.anomalies += 1;
+        if (p.relSec > existing.lastSec) existing.lastSec = p.relSec;
+        if (protoRank(p.protocol) > protoRank(existing.protocol)) {
+          existing.protocol = p.protocol;
+        }
+        if (p.tlsSni && !existing.summary.startsWith('SNI:')) {
+          existing.summary = `SNI: ${p.tlsSni}`;
+        } else if (p.dnsQuery && !existing.summary.startsWith('SNI:') && !existing.summary.startsWith('DNS:')) {
+          existing.summary = `DNS: ${p.dnsQuery}`;
+        }
+      }
+    }
+    return Array.from(map.values()).sort((a, b) => b.bytes - a.bytes);
+  }, [filteredPackets]);
+
   const packetColumns = useMemo<ColumnDef<SharkPacketSummary>[]>(
     () => [
       {
         accessorKey: 'no',
         header: '#',
-        cell: ({ getValue }) => <span className="mono">{getValue<number>()}</span>,
+        cell: ({ getValue }) => <span className="mono" style={{ color: 'var(--muted)' }}>{getValue<number>()}</span>,
       },
       {
         accessorKey: 'relSec',
@@ -227,13 +322,29 @@ export const SharkPage: React.FC = () => {
         id: 'src',
         accessorFn: (p) => (p.srcPort !== null ? `${p.src}:${p.srcPort}` : p.src),
         header: '源地址',
-        cell: ({ getValue }) => <span className="mono">{getValue<string>()}</span>,
+        cell: ({ row }) => {
+          const p = row.original;
+          return (
+            <span className="mono">
+              <span>{p.src}</span>
+              {p.srcPort !== null && <span style={{ color: 'var(--muted)' }}>:{p.srcPort}</span>}
+            </span>
+          );
+        },
       },
       {
         id: 'dst',
         accessorFn: (p) => (p.dstPort !== null ? `${p.dst}:${p.dstPort}` : p.dst),
         header: '目的地址',
-        cell: ({ getValue }) => <span className="mono">{getValue<string>()}</span>,
+        cell: ({ row }) => {
+          const p = row.original;
+          return (
+            <span className="mono">
+              <span>{p.dst}</span>
+              {p.dstPort !== null && <span style={{ color: 'var(--muted)' }}>:{p.dstPort}</span>}
+            </span>
+          );
+        },
       },
       {
         accessorKey: 'protocol',
@@ -282,6 +393,88 @@ export const SharkPage: React.FC = () => {
         },
       },
     ],
+    [],
+  );
+
+  const convColumns = useMemo<ColumnDef<SharkConversationRow>[]>(
+    () => [
+      {
+        accessorKey: 'protocol',
+        header: '协议',
+        cell: ({ row }) => (
+          <Pill tone={protoTone(row.original.protocol, row.original.anomalies > 0 ? 'retransmission' : null)} sq>
+            {row.original.protocol}
+          </Pill>
+        ),
+      },
+      {
+        accessorKey: 'endpointA',
+        header: '端点 A',
+        cell: ({ getValue }) => <span className="mono">{getValue<string>()}</span>,
+      },
+      {
+        accessorKey: 'endpointB',
+        header: '端点 B',
+        cell: ({ getValue }) => <span className="mono">{getValue<string>()}</span>,
+      },
+      {
+        accessorKey: 'packets',
+        header: '包数',
+        cell: ({ getValue }) => <span className="mono" style={{ fontWeight: 700 }}>{getValue<number>()}</span>,
+      },
+      {
+        accessorKey: 'bytes',
+        header: '总流量',
+        cell: ({ getValue }) => <span className="mono">{fmtBytesShort(getValue<number>())}</span>,
+      },
+      {
+        accessorKey: 'anomalies',
+        header: '异常',
+        cell: ({ getValue }) => {
+          const n = getValue<number>();
+          return n > 0 ? <Pill tone="err" sq>{n}</Pill> : <span className="mono" style={{ color: 'var(--muted)' }}>0</span>;
+        },
+      },
+      {
+        accessorKey: 'summary',
+        header: '摘要 / 操作',
+        enableSorting: false,
+        cell: ({ row }) => {
+          const c = row.original;
+          return (
+            <div className="row" style={{ justifyContent: 'space-between', gap: 8 }}>
+              <span className="mono" style={{ maxWidth: 280, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: 'var(--muted)' }}>
+                {c.summary}
+              </span>
+              <div className="row" style={{ gap: 5, flexShrink: 0 }} onClick={(e) => e.stopPropagation()}>
+                {c.streamKey && (
+                  <>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => {
+                        setDisplayFilter(`stream == ${c.streamKey}`);
+                        setTableView('packets');
+                      }}
+                    >
+                      查看明细
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-primary btn-sm"
+                      onClick={() => void openFollowStream(c.streamKey!)}
+                    >
+                      追踪流
+                    </button>
+                  </>
+                )}
+              </div>
+            </div>
+          );
+        },
+      },
+    ],
+    // eslint-disable-next-line react-hooks/exhaustive-deps
     [],
   );
 
@@ -451,7 +644,54 @@ export const SharkPage: React.FC = () => {
       const nos = onlyFiltered && displayFilter.trim() ? filteredPackets.map((p) => p.no) : undefined;
       const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
       const res = await nativeBridge.sharkSavePcapngFile(`netpulse-shark-${stamp}.pcapng`, nos);
+      setLastExportPath(res.savedPath);
       toast(`已保存 ${res.packetCount} 个包至 ${res.savedPath}（可直接用 Wireshark 打开）`);
+    } catch (e) {
+      toast(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const exportCsv = () => {
+    if (filteredPackets.length === 0) {
+      toast('当前没有可导出的数据包');
+      return;
+    }
+    const esc = (v: unknown) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+    const rows = ['序号,相对时间(s),源地址,源端口,目的地址,目的端口,协议,长度,专家告警,TLS_SNI,DNS域名,摘要'];
+    for (const p of filteredPackets) {
+      rows.push(
+        [
+          p.no,
+          p.relSec.toFixed(6),
+          p.src,
+          p.srcPort ?? '',
+          p.dst,
+          p.dstPort ?? '',
+          p.protocol,
+          p.length,
+          expertLabel(p.expert) ?? '',
+          p.tlsSni ?? '',
+          p.dnsQuery ?? '',
+          p.info,
+        ]
+          .map(esc)
+          .join(','),
+      );
+    }
+    const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, '-');
+    const blob = new Blob([`\uFEFF${rows.join('\n')}`], { type: 'text/csv;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `netpulse-shark-${stamp}.csv`;
+    a.click();
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    toast(`已导出 ${filteredPackets.length} 条抓包摘要 CSV`);
+  };
+
+  const openExportDir = async () => {
+    try {
+      await nativeBridge.sharkOpenExportDir();
     } catch (e) {
       toast(e instanceof Error ? e.message : String(e));
     }
@@ -988,7 +1228,7 @@ export const SharkPage: React.FC = () => {
         )}
       </div>
 
-      {/* Pane 1: Packet List */}
+      {/* Pane 1: Packet List / Conversations View with Always-Visible Export Toolbar */}
       <FileDropZone
         className="card"
         style={{ padding: 0, overflow: 'hidden' }}
@@ -998,33 +1238,137 @@ export const SharkPage: React.FC = () => {
         }}
         hint="松手导入 .pcap / .pcapng 抓包文件进行离线协议拆解（≤ 64 MB）"
       >
-        <NpDataTable
-          data={filteredPackets}
-          columns={packetColumns}
-          tableClassName="table"
-          scrollRef={listBoxRef}
-          maxHeight={300}
-          pageSize={50}
-          pageSizeOptions={[25, 50, 100, 250]}
-          autoResetPageIndex={!capturing}
-          onRowClick={(p) => void selectPacket(p.no)}
-          getRowStyle={(p) => {
-            const isSel = selectedNo === p.no;
-            const bg = isSel
-              ? 'color-mix(in srgb, var(--accent) 18%, transparent)'
-              : p.expert === 'rst' || p.expert === 'dns_error'
-                ? 'color-mix(in srgb, var(--err) 9%, transparent)'
-                : p.expert
-                  ? 'color-mix(in srgb, var(--warn) 10%, transparent)'
-                  : undefined;
-            return bg ? { background: bg, fontSize: 12.2 } : { fontSize: 12.2 };
+        <div
+          className="row-wrap"
+          style={{
+            justifyContent: 'space-between',
+            alignItems: 'center',
+            gap: 8,
+            padding: '10px 12px',
+            borderBottom: '1px solid var(--border)',
+            background: 'var(--surface)',
           }}
-          emptyText={
-            packets.length === 0
-              ? '暂无抓包数据。请选择本机网卡、连接 SSH 远端 tcpdump，或直接将 .pcap / .pcapng 文件拖放到此处。'
-              : '当前显示过滤条件下无匹配数据包。'
-          }
-        />
+        >
+          <div className="seg">
+            <button
+              type="button"
+              className={`seg-btn${tableView === 'packets' ? ' active' : ''}`}
+              onClick={() => setTableView('packets')}
+            >
+              数据包明细 ({filteredPackets.length})
+            </button>
+            <button
+              type="button"
+              className={`seg-btn${tableView === 'conversations' ? ' active' : ''}`}
+              onClick={() => setTableView('conversations')}
+            >
+              按会话聚合 ({conversations.length} 条流)
+            </button>
+          </div>
+
+          <div className="row-wrap" style={{ gap: 6 }}>
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              onClick={() => void exportPcapng(false)}
+              disabled={packets.length === 0}
+              title="保存标准 Wireshark .pcapng 文件到下载目录"
+            >
+              <Download size={13} /> 导出 PCAPNG
+            </button>
+            {displayFilter.trim() && (
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => void exportPcapng(true)}
+                disabled={filteredPackets.length === 0}
+              >
+                <Download size={13} /> 仅导筛选 ({filteredPackets.length})
+              </button>
+            )}
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={exportCsv}
+              disabled={filteredPackets.length === 0}
+              title="导出当前列表摘要为 CSV 表格（Excel 可直接打开）"
+            >
+              <Download size={13} /> 导出 CSV
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => void openExportDir()}
+              title="打开 .pcapng 默认导出目录"
+            >
+              <FolderOpen size={13} /> 打开导出目录
+            </button>
+          </div>
+        </div>
+
+        {lastExportPath && (
+          <div
+            className="row-wrap"
+            style={{
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              gap: 8,
+              padding: '7px 12px',
+              background: 'color-mix(in srgb, var(--ok) 10%, transparent)',
+              borderBottom: '1px solid var(--border)',
+              fontSize: 12,
+            }}
+          >
+            <span className="mono" style={{ color: 'var(--ink)', wordBreak: 'break-all' }}>
+              已导出：{lastExportPath}
+            </span>
+            <div className="row" style={{ gap: 6 }}>
+              <button type="button" className="btn btn-sm" onClick={() => void openExportDir()}>
+                打开所在文件夹
+              </button>
+              <button type="button" className="btn btn-sm" onClick={() => setLastExportPath(null)}>
+                <X size={12} />
+              </button>
+            </div>
+          </div>
+        )}
+
+        {tableView === 'packets' ? (
+          <NpDataTable
+            data={filteredPackets}
+            columns={packetColumns}
+            tableClassName="np-table shark-table"
+            scrollRef={listBoxRef}
+            maxHeight={340}
+            pageSize={50}
+            pageSizeOptions={[25, 50, 100, 250]}
+            autoResetPageIndex={!capturing}
+            onRowClick={(p) => void selectPacket(p.no)}
+            getRowStyle={(p) => {
+              const isSel = selectedNo === p.no;
+              const bg = isSel
+                ? 'color-mix(in srgb, var(--accent) 20%, transparent)'
+                : protoRowTint(p.protocol, p.expert);
+              return bg ? { background: bg, fontSize: 12.2 } : { fontSize: 12.2 };
+            }}
+            emptyText={
+              packets.length === 0
+                ? '暂无抓包数据。请选择本机网卡、连接 SSH 远端 tcpdump，或直接将 .pcap / .pcapng 文件拖放到此处。'
+                : '当前显示过滤条件下无匹配数据包。'
+            }
+          />
+        ) : (
+          <NpDataTable
+            data={conversations}
+            columns={convColumns}
+            tableClassName="np-table shark-table"
+            maxHeight={340}
+            pageSize={25}
+            pageSizeOptions={[25, 50, 100]}
+            onRowClick={(c) => void selectPacket(c.firstNo)}
+            emptyText="暂无会话流可聚合。"
+          />
+        )}
       </FileDropZone>
 
       {/* Pane 2 & Pane 3: Protocol Tree + Hex / ASCII Inspector */}

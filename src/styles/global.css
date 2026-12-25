@@ -824,14 +824,19 @@ button {
   width: 100%;
   overflow-x: auto;
 }
-table.np-table {
+table.np-table,
+table.table {
   width: 100%;
   border-collapse: collapse;
   font-size: 12.5px;
 }
-table.np-table th {
+table.np-table th,
+table.table th {
+  position: sticky;
+  top: 0;
+  z-index: 2;
   text-align: left;
-  font-size: 11px;
+  font-size: 11.5px;
   font-weight: 600;
   color: var(--muted);
   background: var(--surface-2);
@@ -839,17 +844,31 @@ table.np-table th {
   border-bottom: 1px solid var(--border);
   white-space: nowrap;
 }
-table.np-table td {
-  padding: 9px 12px;
+table.np-table td,
+table.table td {
+  padding: 8px 12px;
   border-bottom: 1px solid var(--border);
   color: var(--ink);
   vertical-align: middle;
 }
-table.np-table tr:last-child td {
+table.np-table tr:last-child td,
+table.table tr:last-child td {
   border-bottom: 0;
 }
-table.np-table tr:hover td {
+table.np-table tr:hover td,
+table.table tr:hover td {
   background: var(--row-hl);
+}
+table.shark-table th,
+table.shark-table td {
+  padding: 6px 12px;
+  border-right: 1px solid color-mix(in srgb, var(--border) 55%, transparent);
+  white-space: nowrap;
+}
+table.shark-table th:last-child,
+table.shark-table td:last-child {
+  border-right: 0;
+  width: 100%;
 }
 .num {
   text-align: right;

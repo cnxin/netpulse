@@ -795,6 +795,11 @@ fn native_shark_save_pcapng_file(
 }
 
 #[tauri::command]
+fn native_shark_open_export_dir() -> Result<String, String> {
+    shark::native_shark_open_export_dir()
+}
+
+#[tauri::command]
 async fn updater_check(
     proxy_mode: Option<String>,
     proxy_url: Option<String>,
@@ -968,6 +973,7 @@ pub fn run() {
             native_shark_import_base64,
             native_shark_export_pcapng_base64,
             native_shark_save_pcapng_file,
+            native_shark_open_export_dir,
             updater_check,
             updater_download_and_verify,
             updater_apply_and_restart,

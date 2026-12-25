@@ -1509,6 +1509,7 @@ export const nativeBridge = {
     invoke<string>('native_shark_export_pcapng_base64', { packetNos }),
   sharkSavePcapngFile: (suggestedName: string, packetNos?: number[]) =>
     invoke<SharkSaveResult>('native_shark_save_pcapng_file', { suggestedName, packetNos }),
+  sharkOpenExportDir: () => invoke<string>('native_shark_open_export_dir'),
   batchExecStream: (req: BatchExecRequest, onEvent: (ev: BatchExecEvent) => void) => {
     const channel = new Channel<BatchExecEvent>();
     channel.onmessage = onEvent;

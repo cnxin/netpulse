@@ -4004,6 +4004,25 @@ pub fn native_shark_save_pcapng_file(
     })
 }
 
+pub fn native_shark_open_export_dir() -> Result<String, String> {
+    let dir = default_captures_dir();
+    fs::create_dir_all(&dir).map_err(|e| format!("创建导出目录失败：{e}"))?;
+    let path_str = dir.to_string_lossy().into_owned();
+    #[cfg(target_os = "windows")]
+    {
+        let _ = std::process::Command::new("explorer.exe").arg(&dir).spawn();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = std::process::Command::new("open").arg(&dir).spawn();
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let _ = std::process::Command::new("xdg-open").arg(&dir).spawn();
+    }
+    Ok(path_str)
+}
+
 // =============================================================================
 // Unit Tests
 // =============================================================================

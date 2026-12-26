@@ -1230,7 +1230,7 @@ export const ProbePage: React.FC = () => {
 
           {kind !== 'traceroute' && execMode !== 'cli' && (
             <div className="row" style={{ gap: 6 }}>
-              <Tooltip content="千月风格机房声效提醒：通/断/丢包发声播报，插拔光纤与重启设备无需盯屏">
+              <Tooltip content="机房声效提醒：通 / 断 / 丢包自动提示，插拔光纤或重启设备无需盯屏">
                 <button
                   type="button"
                   className={`btn btn-sm${audioMode !== 'off' ? ' btn-primary' : ''}`}

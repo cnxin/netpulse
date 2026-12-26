@@ -569,9 +569,9 @@ export const LogWorkbenchPage: React.FC = () => {
     <div className="stack">
       <PageHeader
         title="配置与大日志工作台"
-        subtitle="融合 EverEdit / UltraEdit 精髓：Rust 流式秒开大日志、书签与配置块抽取、多厂商语法高亮、列序列批量生成、文本清洗与 Hex 实时编码预览"
+        subtitle="大文件流式查看与过滤、书签与配置块抽取、多厂商语法高亮、批量配置生成、文本清洗与 Hex 编码查看"
         back
-        badge={<Pill tone="ok">{native ? 'Rust 原生引擎' : '纯离线'}</Pill>}
+        badge={<Pill tone="ok">{native ? '本地流式' : '离线模式'}</Pill>}
       />
 
       <div className="seg" style={{ flexWrap: 'wrap' }}>
@@ -607,7 +607,7 @@ export const LogWorkbenchPage: React.FC = () => {
               <div className="row-wrap" style={{ justifyContent: 'space-between', gap: 8, marginBottom: 8 }}>
                 <strong style={{ fontSize: 13 }}>
                   <FolderOpen size={14} style={{ verticalAlign: -2, marginRight: 6 }} />
-                  Rust 流式大文件直读（支持直接拖入任意大小本地文件，恒定低内存秒开）
+                  本地大文件直读（支持直接拖入本地文件，流式分页加载）
                 </strong>
                 {nativeMeta && (
                   <Pill tone="accent" mono>
@@ -617,7 +617,7 @@ export const LogWorkbenchPage: React.FC = () => {
               </div>
               {nativeDragOver && (
                 <div style={{ marginBottom: 8 }}>
-                  <Banner tone="accent">松开鼠标即可通过 Rust 原生引擎零内存直读该文件（支持数 GB 交换机/防火墙日志）</Banner>
+                  <Banner tone="accent">松开鼠标即可流式读取该文件（支持 GB 级交换机 / 防火墙日志）</Banner>
                 </div>
               )}
               <div className="row-wrap" style={{ gap: 8 }}>
@@ -652,7 +652,7 @@ export const LogWorkbenchPage: React.FC = () => {
                   disabled={nativeBusy}
                   onClick={() => void openNativeLog()}
                 >
-                  秒开索引
+                  打开文件
                 </button>
                 {nativeMeta && (
                   <button
@@ -1102,12 +1102,38 @@ export const LogWorkbenchPage: React.FC = () => {
       {/* ==================== TAB 2: COLUMN / SEQUENCE BATCH CONFIG GENERATOR ==================== */}
       {tab === 'gen' && (
         <div className="stack">
-          <div className="card">
-            <div className="row-wrap" style={{ justifyContent: 'space-between', gap: 8, marginBottom: 10 }}>
-              <div className="row-wrap" style={{ gap: 6 }}>
-                <span style={{ fontSize: 12, color: 'var(--muted)' }}>
-                  <Wand2 size={13} style={{ verticalAlign: -2, marginRight: 4 }} />
-                  网工批配预设：
+          <div className="card stack" style={{ gap: 14 }}>
+            {/* Top Mode & Presets Bar */}
+            <div
+              className="stack"
+              style={{ gap: 10, paddingBottom: 12, borderBottom: '1px solid var(--border)' }}
+            >
+              <div className="row-wrap" style={{ justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
+                <div className="seg" role="tablist" aria-label="批量生成模式">
+                  <button
+                    type="button"
+                    className={`seg-btn${genMode === 'range' ? ' active' : ''}`}
+                    onClick={() => setGenMode('range')}
+                  >
+                    序号递增（列模式）
+                  </button>
+                  <button
+                    type="button"
+                    className={`seg-btn${genMode === 'table' ? ' active' : ''}`}
+                    onClick={() => setGenMode('table')}
+                  >
+                    Excel 多列套模板
+                  </button>
+                </div>
+                <Pill tone="accent" sq mono>
+                  已生成 {genResult.itemCount} 段
+                </Pill>
+              </div>
+
+              <div className="row-wrap" style={{ gap: 6, alignItems: 'center' }}>
+                <span style={{ fontSize: 12, color: 'var(--muted)', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                  <Wand2 size={13} />
+                  常用预设：
                 </span>
                 {SEQUENCE_PRESETS.map((p) => (
                   <button
@@ -1132,61 +1158,56 @@ export const LogWorkbenchPage: React.FC = () => {
                   </button>
                 ))}
               </div>
-              <div className="row" style={{ gap: 6 }}>
-                <button
-                  type="button"
-                  className={`btn btn-sm${genMode === 'range' ? ' btn-primary' : ''}`}
-                  onClick={() => setGenMode('range')}
-                >
-                  序号递增（列模式）
-                </button>
-                <button
-                  type="button"
-                  className={`btn btn-sm${genMode === 'table' ? ' btn-primary' : ''}`}
-                  onClick={() => setGenMode('table')}
-                >
-                  Excel 多列套模板
-                </button>
-              </div>
             </div>
 
+            {/* Structured 4x2 Parameter Grid or Table Input */}
             {genMode === 'range' ? (
-              <div className="row-wrap" style={{ gap: 10, marginBottom: 10 }}>
-                <label className="row" style={{ gap: 5, fontSize: 12 }}>
-                  起始 <code>{'{i}'}</code>
-                  <input className="input mono" type="number" style={{ width: 68 }} value={genStart} onChange={(e) => setGenStart(Number(e.target.value))} />
-                </label>
-                <label className="row" style={{ gap: 5, fontSize: 12 }}>
-                  步长
-                  <input className="input mono" type="number" style={{ width: 60 }} value={genStep} onChange={(e) => setGenStep(Number(e.target.value))} />
-                </label>
-                <label className="row" style={{ gap: 5, fontSize: 12 }}>
-                  数量
-                  <input className="input mono" type="number" style={{ width: 68 }} value={genCount} onChange={(e) => setGenCount(Number(e.target.value))} />
-                </label>
-                <label className="row" style={{ gap: 5, fontSize: 12 }}>
-                  补零宽 <code>{'{i0}'}</code>
-                  <input className="input mono" type="number" style={{ width: 54 }} value={genPad} onChange={(e) => setGenPad(Number(e.target.value))} />
-                </label>
-                <label className="row" style={{ gap: 5, fontSize: 12 }}>
-                  起始 VLAN <code>{'{vlan}'}</code>
-                  <input className="input mono" type="number" style={{ width: 72 }} value={genStartVlan} onChange={(e) => setGenStartVlan(Number(e.target.value))} />
-                </label>
-                <label className="row" style={{ gap: 5, fontSize: 12 }}>
-                  VLAN 步长
-                  <input className="input mono" type="number" style={{ width: 58 }} value={genVlanStep} onChange={(e) => setGenVlanStep(Number(e.target.value))} />
-                </label>
-                <label className="row" style={{ gap: 5, fontSize: 12 }}>
-                  起始 <code>{'{ip}'}</code>
-                  <input className="input mono" style={{ width: 120 }} value={genStartIp} onChange={(e) => setGenStartIp(e.target.value)} />
-                </label>
-                <label className="row" style={{ gap: 5, fontSize: 12 }}>
-                  IP 步长
-                  <input className="input mono" type="number" style={{ width: 72 }} value={genIpStep} onChange={(e) => setGenIpStep(Number(e.target.value))} />
-                </label>
+              <div
+                style={{
+                  background: 'var(--surface-2)',
+                  border: '1px solid var(--border)',
+                  borderRadius: 10,
+                  padding: 12,
+                  display: 'grid',
+                  gridTemplateColumns: 'repeat(auto-fit, minmax(175px, 1fr))',
+                  gap: 10,
+                }}
+              >
+                <div>
+                  <label className="label">起始 <code>{'{i}'}</code></label>
+                  <input className="input input-sm mono" style={{ width: '100%' }} type="number" value={genStart} onChange={(e) => setGenStart(Number(e.target.value))} />
+                </div>
+                <div>
+                  <label className="label">序号步长</label>
+                  <input className="input input-sm mono" style={{ width: '100%' }} type="number" value={genStep} onChange={(e) => setGenStep(Number(e.target.value))} />
+                </div>
+                <div>
+                  <label className="label">生成数量</label>
+                  <input className="input input-sm mono" style={{ width: '100%' }} type="number" value={genCount} onChange={(e) => setGenCount(Number(e.target.value))} />
+                </div>
+                <div>
+                  <label className="label">补零位宽 <code>{'{i0}'}</code></label>
+                  <input className="input input-sm mono" style={{ width: '100%' }} type="number" value={genPad} onChange={(e) => setGenPad(Number(e.target.value))} />
+                </div>
+                <div>
+                  <label className="label">起始 VLAN <code>{'{vlan}'}</code></label>
+                  <input className="input input-sm mono" style={{ width: '100%' }} type="number" value={genStartVlan} onChange={(e) => setGenStartVlan(Number(e.target.value))} />
+                </div>
+                <div>
+                  <label className="label">VLAN 步长</label>
+                  <input className="input input-sm mono" style={{ width: '100%' }} type="number" value={genVlanStep} onChange={(e) => setGenVlanStep(Number(e.target.value))} />
+                </div>
+                <div>
+                  <label className="label">起始 IP <code>{'{ip}'}</code></label>
+                  <input className="input input-sm mono" style={{ width: '100%' }} value={genStartIp} onChange={(e) => setGenStartIp(e.target.value)} />
+                </div>
+                <div>
+                  <label className="label">IP 步长</label>
+                  <input className="input input-sm mono" style={{ width: '100%' }} type="number" value={genIpStep} onChange={(e) => setGenIpStep(Number(e.target.value))} />
+                </div>
               </div>
             ) : (
-              <div style={{ marginBottom: 10 }}>
+              <div>
                 <label className="label">粘贴 Excel / TSV / CSV / 空格分列数据（依次映射为 {'{c1}'}, {'{c2}'}, {'{c3}'}...）</label>
                 <textarea
                   className="textarea mono"
@@ -1197,75 +1218,37 @@ export const LogWorkbenchPage: React.FC = () => {
               </div>
             )}
 
-            <div className="grid-2">
-              <div>
-                <label className="label">
-                  配置模板（变量：<code>{'{i}'}</code> <code>{'{i0}'}</code> <code>{'{hex}'}</code>{' '}
-                  {genMode === 'range' ? (
-                    <>
-                      <code>{'{vlan}'}</code> <code>{'{ip}'}</code>
-                    </>
-                  ) : (
-                    <>
-                      <code>{'{c1}'}</code> <code>{'{c2}'}</code> <code>{'{c3}'}</code>
-                    </>
-                  )}
-                  ）
-                </label>
+            {/* Strictly Aligned Dual-Pane Editor & Preview */}
+            <div className="grid-2" style={{ gap: 14, alignItems: 'stretch' }}>
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 8, minWidth: 0 }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, minHeight: 32 }}>
+                  <label className="label" style={{ margin: 0 }}>配置模板</label>
+                  <span className="mono" style={{ fontSize: 11.5, color: 'var(--muted)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                    变量：{genMode === 'range' ? '{i} {i0} {hex} {vlan} {ip}' : '{i} {i0} {c1} {c2} {c3}'}
+                  </span>
+                </div>
                 <textarea
                   className="textarea mono"
-                  style={{ minHeight: 260 }}
+                  style={{ height: 340, minHeight: 340, margin: 0, resize: 'vertical' }}
                   value={genTemplate}
                   onChange={(e) => setGenTemplate(e.target.value)}
                 />
               </div>
-              <div>
-                <div className="row-wrap" style={{ justifyContent: 'space-between', marginBottom: 6, gap: 6 }}>
+
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 8, minWidth: 0 }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, minHeight: 32 }}>
                   <label className="label" style={{ margin: 0 }}>
-                    实时语法高亮预览（共生成 {genResult.itemCount} 段）
+                    实时预览（共 {genResult.itemCount} 段）
                   </label>
-                  <div className="row-wrap" style={{ gap: 6 }}>
-                    <CopyButton text={genResult.output} label="复制脚本" />
-                    <button
-                      type="button"
-                      className="btn btn-sm"
-                      onClick={() => {
-                        setMemText(genResult.output);
-                        setMemLabel(`批量生成脚本（${genResult.itemCount} 段）`);
-                        setNativeMeta(null);
-                        setTab('log');
-                        toast('已送入「大日志与书签过滤」视图');
-                      }}
-                    >
-                      <FileCode2 size={13} /> 送入查看器
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-sm"
-                      onClick={() => sendTextToLint(genResult.output, `批量配置生成（${genResult.itemCount} 段）`)}
-                    >
-                      <ShieldCheck size={13} /> 体检 Lint
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-sm"
-                      onClick={() => sendTextToDiff(genResult.output, `批量配置生成（${genResult.itemCount} 段）`)}
-                    >
-                      <GitCompareArrows size={13} /> 对比 Diff
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-sm btn-primary"
-                      onClick={() => sendTextToTerminal(genResult.output, `批量配置生成（${genResult.itemCount} 段）`)}
-                    >
-                      <Terminal size={13} /> 送入终端慢发
-                    </button>
-                  </div>
+                  <CopyButton text={genResult.output} label="复制脚本" />
                 </div>
                 {genResult.error ? (
                   <Banner tone="err">{genResult.error}</Banner>
                 ) : (
-                  <pre className="code-block" style={{ minHeight: 260, maxHeight: 380, overflowY: 'auto' }}>
+                  <pre
+                    className="code-block"
+                    style={{ height: 340, minHeight: 340, maxHeight: 340, overflowY: 'auto', margin: 0 }}
+                  >
                     {genResult.output.split('\n').map((line, i) => (
                       <div key={i}>
                         <HighlightedLine text={line} enabled />
@@ -1273,6 +1256,58 @@ export const LogWorkbenchPage: React.FC = () => {
                     ))}
                   </pre>
                 )}
+              </div>
+            </div>
+
+            {/* Unified Single-Row Output Handoff Toolbar */}
+            <div
+              className="row-wrap"
+              style={{
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                gap: 8,
+                paddingTop: 10,
+                borderTop: '1px solid var(--border)',
+              }}
+            >
+              <span style={{ fontSize: 12, color: 'var(--muted)' }}>
+                输出联动：可直接将生成脚本送入查看器、规范体检、差异对比或运维终端
+              </span>
+              <div className="row-wrap" style={{ gap: 6 }}>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => {
+                    setMemText(genResult.output);
+                    setMemLabel(`批量生成脚本（${genResult.itemCount} 段）`);
+                    setNativeMeta(null);
+                    setTab('log');
+                    toast('已送入「大日志与书签过滤」视图');
+                  }}
+                >
+                  <FileCode2 size={13} /> 送入查看器
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => sendTextToLint(genResult.output, `批量配置生成（${genResult.itemCount} 段）`)}
+                >
+                  <ShieldCheck size={13} /> 体检 Lint
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => sendTextToDiff(genResult.output, `批量配置生成（${genResult.itemCount} 段）`)}
+                >
+                  <GitCompareArrows size={13} /> 对比 Diff
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-primary"
+                  onClick={() => sendTextToTerminal(genResult.output, `批量配置生成（${genResult.itemCount} 段）`)}
+                >
+                  <Terminal size={13} /> 送入终端慢发
+                </button>
               </div>
             </div>
           </div>
@@ -1441,7 +1476,7 @@ export const LogWorkbenchPage: React.FC = () => {
             <div className="row-wrap" style={{ justifyContent: 'space-between', gap: 8, marginBottom: 8 }}>
               <strong style={{ fontSize: 13 }}>
                 <Code2 size={14} style={{ verticalAlign: -2, marginRight: 6 }} />
-                数据来源与偏移定位（支持任意大小本地文件按偏移量零内存直读）
+                数据来源与偏移定位（支持按字节偏移直接读取本地大文件）
               </strong>
               {hexNativeSlice && (
                 <Pill tone="accent" mono>
@@ -1626,7 +1661,7 @@ export const LogWorkbenchPage: React.FC = () => {
               <div className="card card-tight" style={{ minWidth: 0 }}>
                 <div className="row-wrap" style={{ justifyContent: 'space-between', padding: '10px 14px', borderBottom: '1px solid var(--border)', gap: 6 }}>
                   <div className="row" style={{ gap: 6 }}>
-                    <strong style={{ fontSize: 13 }}>实时编码预览（UE 2026 风格）</strong>
+                    <strong style={{ fontSize: 13 }}>实时编码预览</strong>
                     <Pill
                       tone={
                         hexPreview.detectedEncoding === 'utf-8' || hexPreview.detectedEncoding === 'gb18030'

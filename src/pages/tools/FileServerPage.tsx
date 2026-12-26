@@ -247,7 +247,7 @@ export const FileServerPage: React.FC = () => {
               />
             </div>
             <div>
-              <label className="label">TFTP UDP 端口（标准 69 / 免权 6969）</label>
+              <label className="label">TFTP UDP 端口（标准 69 / 非特权 6969）</label>
               <input
                 className="input mono"
                 type="number"

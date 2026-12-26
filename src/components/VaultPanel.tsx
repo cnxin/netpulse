@@ -356,7 +356,7 @@ export const VaultPanel: React.FC = () => {
   if (!native) {
     return (
       <Banner tone="warn">
-        本地 Argon2id + AES-256-GCM 加密凭据保险箱仅在 NetPulse 原生客户端提供，确保密钥派生与加密落盘完全在本地 Rust 进程内完成。
+        本地加密凭据保险箱仅在客户端提供，所有密钥派生与加解密均在本地完成。
       </Banner>
     );
   }
@@ -491,7 +491,7 @@ export const VaultPanel: React.FC = () => {
       {/* Rotate Master Password Panel */}
       {status?.unlocked && showRotate && (
         <div className="card">
-          <strong style={{ fontSize: 13.5, display: 'block', marginBottom: 8 }}>无损修改主密码（生成新随机盐并原子重加密）</strong>
+          <strong style={{ fontSize: 13.5, display: 'block', marginBottom: 8 }}>修改主密码（重新加密本地凭据库）</strong>
           <div className="row-wrap" style={{ gap: 8 }}>
             <input type="password" className="input" style={{ flex: '1 1 180px' }} value={oldPwd} onChange={(e) => setOldPwd(e.target.value)} placeholder="原主密码" />
             <input type="password" className="input" style={{ flex: '1 1 180px' }} value={newPwd} onChange={(e) => setNewPwd(e.target.value)} placeholder="新主密码（≥6位）" />

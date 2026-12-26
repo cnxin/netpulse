@@ -195,7 +195,7 @@ export function formatMtrMarkdownReport(params: {
     `- **探测时间**：${now} · 共 ${round} 轮 · ${hops.length} 跳${engine ? ` · ${engine}` : ''}`,
   ];
   if (diagnosis) {
-    lines.push(`- **智能诊断**：${diagnosis.headline} — ${diagnosis.detail}`);
+    lines.push(`- **诊断结论**：${diagnosis.headline} — ${diagnosis.detail}`);
   }
   lines.push('');
   lines.push('| # | 节点 IP | 归属地 / ASN | 丢包% | 已发 | 最近 | 平均 | 最快 | 最慢 | P95 | 抖动 |');

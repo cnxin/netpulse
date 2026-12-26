@@ -2,6 +2,19 @@
 
 本文件记录 **NetPulse** 每个版本的变更内容；GitHub Actions 在检测到版本升级时会自动生成对应标签的 GitHub Release 与全平台产物及校验文件。
 
+## v3.0.0-alpha.22 — 2026-12-27
+
+### 全局容器布局修复、批配与世界时间视觉对齐、法兰克福时区修正与全站文案精简
+- **全局 `.stack` 布局引擎修复与套娃卡片去重投影（`global.css` + `SettingsPage`）**：
+  - 将 `.stack` 从块级 `margin-top` 正式升级为标准 `display: flex; flex-direction: column; gap: 14px; min-width: 0;`，彻底解决设置页「应用内更新」内层版本卡片与上方输入行紧贴重叠的问题，并使全站 40 余处自定义 `gap` 生效；同时全局增加 `.card .card { box-shadow: none; }` 消除嵌套卡片双重阴影。
+- **重构「批量配置生成」页面排版（`LogWorkbenchPage`）**：
+  - 顶部模式切换与常用预设分层整理；8 项序号 / VLAN / IP 参数升级为 4×2 规整等宽网格；左右「配置模板」与「实时预览」严格顶底对齐（等高单行标题栏 + 一致高度编辑/预览框），将联动输出按钮收拢至底栏单行工具条。
+- **修复「世界时间」卡片基线对齐与法兰克福时区错误（`CutoverClockPage` + `ClockContext` + `tui.rs`）**：
+  - 城市卡片固定为四层单行布局（左侧 IANA 时区 + 右侧 `UTC±HH:MM` 强制不换行），同行所有大号等宽时间严格对齐同一水平基线，放宽跨区换算输入框防止文字裁切；
+  - 将非标准 IANA 标识 `Europe/Frankfurt` 修正为 `Europe/Berlin`（`UTC+01:00`），并自动迁移本地历史缓存中的旧条目，同步修正 TUI 提示示例。
+- **全站文案去 AI 味与底层行话清理（`mtr.rs` + `mtrAnalysis.ts` + 前端全站 + CLI）**：
+  - 替换 MTR 探测引擎内部术语（`Win32 IcmpSendEcho (免权并发)` → `ICMP 并发探测`）及工作台、Shark、设置页、保险箱、CLI 帮助中的竞品名与开发行话，整体文案更克制专业。
+
 ## v3.0.0-alpha.21 — 2026-12-25
 
 ### 自更新防卡死与断点续传、加密凭据保险箱、桌面托盘通知、Shark 科来时序/发包/回放、大日志正则转码与 CLI/TUI 全面补齐

@@ -48,8 +48,7 @@ export const WORLD_TZ_PRESETS: TimeZonePreset[] = [
   { tz: 'Asia/Kolkata', label: '孟买 / 新德里', region: 'Asia' },
   { tz: 'Asia/Dubai', label: '迪拜', region: 'Middle East' },
   { tz: 'Europe/London', label: '伦敦', region: 'Europe' },
-  { tz: 'Europe/Frankfurt', label: '法兰克福', region: 'Europe' },
-  { tz: 'Europe/Berlin', label: '柏林', region: 'Europe' },
+  { tz: 'Europe/Berlin', label: '法兰克福 / 柏林', region: 'Europe' },
   { tz: 'Europe/Paris', label: '巴黎', region: 'Europe' },
   { tz: 'Europe/Amsterdam', label: '阿姆斯特丹', region: 'Europe' },
   { tz: 'Europe/Zurich', label: '苏黎世', region: 'Europe' },
@@ -105,8 +104,14 @@ export function parseFixedUtcOffsetMinutes(spec: string): number | null {
   return sign * (h * 60 + min);
 }
 
-export function isValidTimeZoneSpec(spec: string): boolean {
+function normalizeTimeZoneAlias(spec: string): string {
   const s = spec.trim();
+  if (s.toLowerCase() === 'europe/frankfurt') return 'Europe/Berlin';
+  return s;
+}
+
+export function isValidTimeZoneSpec(spec: string): boolean {
+  const s = normalizeTimeZoneAlias(spec);
   if (!s) return false;
   if (s.toUpperCase() === 'UTC' || s.toUpperCase() === 'GMT') return true;
   if (parseFixedUtcOffsetMinutes(s) !== null) return true;
@@ -119,13 +124,14 @@ export function isValidTimeZoneSpec(spec: string): boolean {
 }
 
 export function getOffsetMinutesAt(utcMs: number, tzSpec: string): number {
-  const fixed = parseFixedUtcOffsetMinutes(tzSpec);
+  const norm = normalizeTimeZoneAlias(tzSpec);
+  const fixed = parseFixedUtcOffsetMinutes(norm);
   if (fixed !== null) return fixed;
-  if (tzSpec.toUpperCase() === 'UTC' || tzSpec.toUpperCase() === 'GMT') return 0;
+  if (norm.toUpperCase() === 'UTC' || norm.toUpperCase() === 'GMT') return 0;
   try {
     const d = new Date(utcMs);
     const parts = new Intl.DateTimeFormat('en-US', {
-      timeZone: tzSpec,
+      timeZone: norm,
       year: 'numeric',
       month: '2-digit',
       day: '2-digit',
@@ -304,7 +310,7 @@ function buildDefaultWorldClocks(primaryTz: string): WorldClockItem[] {
     { id: 'sg', tz: 'Asia/Singapore', label: '新加坡' },
     { id: 'tyo', tz: 'Asia/Tokyo', label: '东京' },
     { id: 'lon', tz: 'Europe/London', label: '伦敦' },
-    { id: 'fra', tz: 'Europe/Frankfurt', label: '法兰克福' },
+    { id: 'fra', tz: 'Europe/Berlin', label: '法兰克福' },
     { id: 'nyc', tz: 'America/New_York', label: '纽约' },
   ];
   return candidates.filter((c) => c.tz !== primaryTz).slice(0, 6);
@@ -393,13 +399,18 @@ export const ClockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       worldClocks: buildDefaultWorldClocks(systemTz),
     };
     const raw = readStorage<Partial<SavedClockPrefs>>(STORAGE_CLOCK_PREFS, def);
+    const normPrimary = raw.primaryTz ? normalizeTimeZoneAlias(raw.primaryTz) : '';
+    const migratedClocks =
+      Array.isArray(raw.worldClocks) && raw.worldClocks.length > 0
+        ? raw.worldClocks.map((item) => ({ ...item, tz: normalizeTimeZoneAlias(item.tz) }))
+        : def.worldClocks;
     return {
-      primaryTz: raw.primaryTz && isValidTimeZoneSpec(raw.primaryTz) ? raw.primaryTz : def.primaryTz,
+      primaryTz: normPrimary && isValidTimeZoneSpec(normPrimary) ? normPrimary : def.primaryTz,
       use12h: Boolean(raw.use12h),
       showMs: Boolean(raw.showMs),
       soundEnabled: raw.soundEnabled !== false,
       ntpServer: typeof raw.ntpServer === 'string' && raw.ntpServer.trim() ? raw.ntpServer : def.ntpServer,
-      worldClocks: Array.isArray(raw.worldClocks) && raw.worldClocks.length > 0 ? raw.worldClocks : def.worldClocks,
+      worldClocks: migratedClocks,
     };
   }, [systemTz]);
 

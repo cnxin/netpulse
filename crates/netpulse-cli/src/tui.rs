@@ -1391,8 +1391,8 @@ impl TuiApp {
                 KeyCode::Char('a') | KeyCode::Char('A') => {
                     self.open_input(
                         InputPurpose::AddWorldTz,
-                        "添加世界时钟（IANA 或 UTC±偏移，可用 =备注，如 Europe/Frankfurt=法兰克福POP）",
-                        "Europe/Frankfurt=法兰克福POP".to_string(),
+                        "添加世界时钟（IANA 或 UTC±偏移，可用 =备注，如 Europe/Berlin=法兰克福POP）",
+                        "Europe/Berlin=法兰克福POP".to_string(),
                     );
                 }
                 KeyCode::Char('d') | KeyCode::Char('D') => {

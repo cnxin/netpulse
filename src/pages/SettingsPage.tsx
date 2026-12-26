@@ -272,7 +272,7 @@ export const SettingsPage: React.FC = () => {
         ? 'macOS 采用 ditto 解压、自动清除隔离属性并原地原子替换 NetPulse.app 重启（失败自动回滚）。'
         : os === 'linux'
           ? 'Linux 便携版支持原地原子替换重启，系统 .deb 安装版自动复验 SHA-256 并给出 apt 安装命令。'
-          : 'Windows 采用单 exe 原地原子重命名替换（参考 Arke），无需 PowerShell 且不带 Mark of the Web，失败原地回滚。';
+          : 'Windows 支持单文件自动替换与重启（无需外部脚本，异常自动回滚）。';
 
   const applyBtnLabel = os === 'macos'
     ? '立即替换 NetPulse.app 并重启'
@@ -419,7 +419,7 @@ export const SettingsPage: React.FC = () => {
             {error && <Banner tone="err">{error}</Banner>}
 
             {checkInfo && (
-              <div className="card" style={{ background: 'var(--surface-2)', margin: 0 }}>
+              <div className="card" style={{ background: 'var(--surface-2)', boxShadow: 'none' }}>
                 <div className="row-wrap" style={{ justifyContent: 'space-between', marginBottom: 8 }}>
                   <div className="row-wrap" style={{ gap: 8 }}>
                     <strong>
@@ -665,7 +665,7 @@ export const SettingsPage: React.FC = () => {
           <div>
             <div className="row" style={{ gap: 8 }}>
               <span style={{ fontWeight: 700, fontSize: 15 }}>工作台配置备份与恢复</span>
-              <Pill tone="ok">零凭证脱敏</Pill>
+              <Pill tone="ok">已剔除凭据</Pill>
             </div>
             <div style={{ fontSize: 12, color: 'var(--muted)', marginTop: 3 }}>
               跨设备换机一键迁移首页固定工具、设备台账、终端无密码档案/快捷按钮/高亮规则与监控目标；支持直接拖入备份 JSON，严格递归过滤任何密码、私钥、口令与 Webhook 密钥。
@@ -735,7 +735,7 @@ export const SettingsPage: React.FC = () => {
             <div style={{ fontWeight: 700, fontSize: 14 }}>关于 NetPulse</div>
             <div style={{ fontSize: 12, color: 'var(--muted)', marginTop: 3 }}>
               {native
-                ? `版本 v${runtime?.appVersion ?? WEB_VERSION.replace(/^v/, '')} · ${runtime ? `${runtime.os}/${runtime.arch}` : '桌面/移动客户端'} · 本地内核 Tauri v2 + Rust · MIT 开源协议`
+                ? `版本 v${runtime?.appVersion ?? WEB_VERSION.replace(/^v/, '')} · ${runtime ? `${runtime.os}/${runtime.arch}` : '桌面/移动客户端'} · MIT 开源协议`
                 : `版本 ${WEB_VERSION} · 纯静态 Web 模式 · MIT 开源协议`}
             </div>
           </div>

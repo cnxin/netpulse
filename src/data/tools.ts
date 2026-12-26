@@ -1,7 +1,7 @@
 export const RELEASES_URL = 'https://github.com/cnxin/netpulse/releases/latest';
 export const REPO_URL = 'https://github.com/cnxin/netpulse';
-export const WEB_VERSION = 'v3.0.0-alpha.21';
-export const CLIENT_VERSION = 'v3.0.0-alpha.21';
+export const WEB_VERSION = 'v3.0.0-alpha.22';
+export const CLIENT_VERSION = 'v3.0.0-alpha.22';
 
 export type Tone = 'accent' | 'ok' | 'warn' | 'err' | 'violet';
 export type ModuleId = 'diag' | 'scan' | 'ops' | 'debug' | 'domain' | 'calc';
@@ -542,7 +542,7 @@ export const WEB_TOOLS: WebToolMeta[] = [
     id: 'shark',
     title: '网卡底层抓包仪 (NetPulse Shark)',
     shortTitle: 'Shark 抓包',
-    subtitle: 'Wireshark 三栏 + 科来式专家体检、通信热力矩阵、构造器真实网卡发包与 PCAP 流量回放（Packet Player）',
+    subtitle: '三栏协议解析、流量诊断体检、通信矩阵、流时序、报文构造发包与 PCAP 流量回放',
     module: 'debug',
     tone: 'accent',
     mode: 'native',
@@ -578,7 +578,7 @@ export const WEB_TOOLS: WebToolMeta[] = [
     id: 'log-workbench',
     title: '配置与大日志工作台',
     shortTitle: '大日志工作台',
-    subtitle: 'Rust 流式原生拖拽秒开大日志、OR/AND/通配符与上下文过滤、多厂商高亮、批配生成、Hex 编码识别与 Lint/Diff 联动',
+    subtitle: '流式大日志查看与过滤、多厂商语法高亮、批量配置生成、文本清洗、Hex 编码查看与 Lint/Diff 联动',
     module: 'ops',
     tone: 'accent',
     mode: 'hybrid',

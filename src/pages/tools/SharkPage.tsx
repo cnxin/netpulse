@@ -708,7 +708,7 @@ export const SharkPage: React.FC = () => {
     const fresh = buildPacketFrame(builderCfg, nextNo, relSec);
     localDetailsRef.current[nextNo] = fresh.detail;
     setPackets((prev) => [...prev, fresh.summary]);
-    setSourceLabel((prev) => prev || '科来风格报文构造器');
+    setSourceLabel((prev) => prev || '报文构造器');
     setSelectedNo(nextNo);
     setDetail(fresh.detail);
     const nextExp: Record<number, boolean> = {};
@@ -732,7 +732,7 @@ export const SharkPage: React.FC = () => {
     a.download = `netpulse-packet-${builderCfg.kind}.pcap`;
     a.click();
     URL.revokeObjectURL(url);
-    toast(`已导出标准 .pcap 文件（${pcapBytes.length} bytes），可直接用 Wireshark / 科来打开`);
+    toast(`已导出标准 .pcap 文件（${pcapBytes.length} bytes），可直接用 Wireshark 等抓包工具打开`);
   };
 
   const sendBuiltPacketOnNic = async () => {
@@ -807,8 +807,8 @@ export const SharkPage: React.FC = () => {
     const demo = buildColasoftDemoCapture();
     localDetailsRef.current = { ...demo.details };
     setPackets(demo.packets);
-    setSourceLabel('科来故障诊断演示样本 (13 包 · 含重传/零窗口/RST/DNS/ICMP)');
-    setStatusMsg('已加载 13 条多协议异常演示包，并自动展开「科来体检总览」');
+    setSourceLabel('多协议故障演示样本 (13 包 · 含重传/零窗口/RST/DNS/ICMP)');
+    setStatusMsg('已加载 13 条多协议异常演示包，并自动展开「流量体检」');
     setDisplayFilter('');
     setShowStats(true);
     setStatsTab('expert');
@@ -819,7 +819,7 @@ export const SharkPage: React.FC = () => {
       nextExp[idx] = true;
     });
     setExpandedLayers(nextExp);
-    toast('已载入科来多协议故障演示抓包');
+    toast('已载入多协议故障演示抓包样本');
   };
 
   const handleImportFile = (file: File) => {
@@ -924,7 +924,7 @@ export const SharkPage: React.FC = () => {
     <div className="stack" style={{ gap: 12 }}>
       <PageHeader
         title="网卡底层抓包仪与报文构造 (NetPulse Shark)"
-        subtitle="Wireshark 三栏 + 科来式专家体检/热力矩阵/流时序 + 科来风格报文构造器（自动计算校验和与 .pcap 导出）"
+        subtitle="三栏协议解析、流量诊断体检、通信矩阵、流时序分析与报文构造 / 回放"
         back
         badge={
           capturing ? (
@@ -952,7 +952,7 @@ export const SharkPage: React.FC = () => {
               onClick={loadDemoCapture}
               disabled={capturing}
             >
-              <Sparkles size={14} /> 科来故障演示
+              <Sparkles size={14} /> 载入演示样本
             </button>
             {native && (
               <>
@@ -990,7 +990,7 @@ export const SharkPage: React.FC = () => {
               onClick={() => setShowStats((v) => !v)}
               disabled={packets.length === 0}
             >
-              <Activity size={14} /> {showStats ? '收起体检总览' : `科来体检总览${packets.length > 0 ? ` (${colasoft.healthScore}分)` : ''}`}
+              <Activity size={14} /> {showStats ? '收起流量体检' : `流量体检${packets.length > 0 ? ` (${colasoft.healthScore}分)` : ''}`}
             </button>
             <button
               type="button"
@@ -1020,7 +1020,7 @@ export const SharkPage: React.FC = () => {
               className={`seg-btn${mode === 'ssh' ? ' active' : ''}`}
               onClick={() => setMode('ssh')}
             >
-              <Server size={13} /> SSH 远端 tcpdump（全端免驱）
+              <Server size={13} /> SSH 远端 tcpdump
             </button>
             <button
               type="button"
@@ -1034,7 +1034,7 @@ export const SharkPage: React.FC = () => {
               className={`seg-btn${mode === 'builder' ? ' active' : ''}`}
               onClick={() => setMode('builder')}
             >
-              <Wrench size={13} /> 报文构造 (科来 Packet Builder)
+              <Wrench size={13} /> 报文构造与发包
             </button>
           </div>
           <div className="row" style={{ gap: 6 }}>
@@ -1045,7 +1045,7 @@ export const SharkPage: React.FC = () => {
 
         {mode === 'local' && !native && (
           <Banner tone="warn">
-            本机网卡实时抓包需要桌面客户端（Npcap / libpcap）；在当前 Web 预览中，你可以直接使用「报文构造」或点击右上角「科来故障演示」体验全套三栏拆解与科来体检总览。
+            本机网卡实时抓包需要桌面客户端（Npcap / libpcap）；在当前 Web 预览中，你可以直接使用「报文构造与发包」或点击右上角「载入演示样本」体验三栏拆解与流量体检。
           </Banner>
         )}
 
@@ -1054,7 +1054,7 @@ export const SharkPage: React.FC = () => {
             {envInfo && !envInfo.localCaptureAvailable && (
               <Banner tone="warn">
                 <div className="row-wrap" style={{ justifyContent: 'space-between', gap: 8 }}>
-                  <span>{envInfo.installHint ?? '本机未检测到 libpcap / Npcap 驱动，可切换至「SSH 远端 tcpdump」免驱抓包。'}</span>
+                  <span>{envInfo.installHint ?? '本机未检测到 libpcap / Npcap 驱动，可切换至「SSH 远端 tcpdump」远程抓包。'}</span>
                   {envInfo.installUrl && (
                     <a
                       href={envInfo.installUrl}
@@ -1152,7 +1152,7 @@ export const SharkPage: React.FC = () => {
 
         {mode === 'ssh' && !native && (
           <Banner tone="warn">
-            SSH 远端 tcpdump 免驱抓包需要桌面客户端原生 SSH 引擎；当前 Web 预览可完整体验「报文构造」与「科来故障演示」。
+            SSH 远端 tcpdump 抓包需要桌面客户端支持；当前 Web 预览可直接使用「报文构造与发包」或「载入演示样本」。
           </Banner>
         )}
 
@@ -1302,12 +1302,12 @@ export const SharkPage: React.FC = () => {
             <div className="row-wrap" style={{ justifyContent: 'space-between', gap: 10 }}>
               <div style={{ fontSize: 13, color: 'var(--muted)' }}>
                 {native
-                  ? '直接导入 Wireshark / tcpdump / 交换机镜像导出的标准 .pcap 或 .pcapng 文件，离线拆解全量字段并支持科来风格回放（Packet Player）。'
-                  : '桌面端支持直接导入任意 .pcap / .pcapng 并网卡回放；当前 Web 预览可一键加载内置科来故障演示抓包，完整体验专家体检、通信矩阵与流时序分析。'}
+                  ? '直接导入 Wireshark / tcpdump / 交换机镜像导出的标准 .pcap 或 .pcapng 文件，离线拆解字段并支持网卡回放。'
+                  : '桌面端支持直接导入任意 .pcap / .pcapng 并网卡回放；当前 Web 预览可一键加载演示样本，体验流量体检、通信矩阵与流时序分析。'}
               </div>
               <div className="row" style={{ gap: 6 }}>
                 <button type="button" className="btn btn-sm" onClick={loadDemoCapture} disabled={capturing}>
-                  <Sparkles size={14} /> 加载科来故障演示
+                  <Sparkles size={14} /> 载入演示样本
                 </button>
                 {native && (
                   <button
@@ -1832,7 +1832,7 @@ export const SharkPage: React.FC = () => {
                   onClick={() => {
                     const md = formatSharkDiagnosisMarkdown(colasoft, sourceLabel || 'NetPulse Shark 抓包会话');
                     void copyText(md);
-                    toast('已复制科来风格中文抓包诊断报告（Markdown）');
+                    toast('已复制中文抓包诊断报告（Markdown）');
                   }}
                 >
                   <Copy size={12} /> 复制 Markdown 报告

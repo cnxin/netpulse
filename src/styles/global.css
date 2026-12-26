@@ -412,12 +412,21 @@ button {
   box-shadow: var(--shadow-card);
   padding: 16px;
 }
+.card .card {
+  box-shadow: none;
+}
 .card-tight {
   padding: 0;
   overflow: hidden;
 }
-.stack > * + * {
-  margin-top: 14px;
+.stack {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+.stack > * {
+  min-width: 0;
 }
 
 .hero-card {

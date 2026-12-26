@@ -497,7 +497,7 @@ export const BenchPage: React.FC = () => {
         subtitle="内置零依赖多流 TCP (1–16) / UDP 抖动丢包 / 阶梯 NDR 寻优，并支持托管一键下载官方 iperf3 与实时流式压测"
         badge={
           <Pill tone="ok">
-            {iperfCheck?.available ? '原生引擎 + iperf3 双引擎就绪' : '原生双端引擎开箱可用'}
+            {iperfCheck?.available ? '内置测速 + iperf3 就绪' : '内置测速就绪'}
           </Pill>
         }
         actions={

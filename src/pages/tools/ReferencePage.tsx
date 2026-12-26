@@ -110,7 +110,7 @@ export const ReferencePage: React.FC = () => {
 
   return (
     <div className="stack">
-      <PageHeader title="端口与协议速查" subtitle="离线秒搜常用 TCP/UDP 端口、HTTP 状态码与 RFC 保留网段，支持表头点击排序与分页" back badge={<Pill tone="ok">纯离线</Pill>} />
+      <PageHeader title="端口与协议速查" subtitle="离线检索常用 TCP/UDP 端口、HTTP 状态码与 RFC 保留网段，支持表头排序与分页" back badge={<Pill tone="ok">纯离线</Pill>} />
 
       <div className="row-wrap" style={{ justifyContent: 'space-between' }}>
         <div className="seg">

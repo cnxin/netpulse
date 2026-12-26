@@ -501,7 +501,7 @@ enum Commands {
         fail_below: Option<u8>,
     },
 
-    /// 离线 PCAP / PCAPNG 抓包科来式专家体检与流量摘要
+    /// 离线 PCAP / PCAPNG 抓包诊断体检与流量摘要
     Shark {
         #[command(subcommand)]
         action: SharkAction,

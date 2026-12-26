@@ -923,9 +923,9 @@ where
     let target_ip = resolve_target_ip(&clean_host, prefer_ipv6).await?;
     let target_ip_str = target_ip.to_string();
     let engine = if cfg!(target_os = "windows") && target_ip.is_ipv4() {
-        "Win32 IcmpSendEcho (免权并发)".to_string()
+        "ICMP 并发探测".to_string()
     } else {
-        "原生并发 TTL 引擎".to_string()
+        "ICMP TTL 并发探测".to_string()
     };
 
     on_event(MtrStreamEvent::Started {

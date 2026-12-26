@@ -980,12 +980,12 @@ export const CutoverClockPage: React.FC = () => {
           <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--ink-2)' }}>跨区换算：</span>
           <input
             className="input input-sm mono"
-            style={{ width: 175 }}
+            style={{ width: 215 }}
             value={previewSpec}
             onChange={(e) => setPreviewSpec(e.target.value)}
             placeholder="00:00 或 2026-12-24 02:00"
           />
-          <select className="select select-sm" style={{ width: 170 }} value={previewTz} onChange={(e) => setPreviewTz(e.target.value)}>
+          <select className="select select-sm" style={{ minWidth: 195 }} value={previewTz} onChange={(e) => setPreviewTz(e.target.value)}>
             <option value={clock.primaryTz}>主时钟 ({clock.primaryTz})</option>
             <option value="UTC">UTC</option>
             {WORLD_TZ_PRESETS.filter((p) => p.tz !== clock.primaryTz && p.tz !== 'UTC').map((p) => (
@@ -1002,7 +1002,7 @@ export const CutoverClockPage: React.FC = () => {
         </div>
 
         {/* World Clocks Grid */}
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))', gap: 10 }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(228px, 1fr))', gap: 10 }}>
           {clock.worldClocks.map((item) => {
             const p = formatClockInZone(effectiveWorldUtcMs, item.tz, clock.use12h);
             const diffMin = p.offsetMinutes - worldRefParts.offsetMinutes;
@@ -1024,39 +1024,98 @@ export const CutoverClockPage: React.FC = () => {
                   background: 'var(--surface-2)',
                   border: '1px solid var(--border)',
                   borderRadius: 12,
-                  padding: '11px 13px',
+                  padding: '12px 14px',
                   display: 'flex',
                   flexDirection: 'column',
-                  gap: 5,
+                  justifyContent: 'space-between',
+                  gap: 6,
+                  minWidth: 0,
                 }}
               >
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
-                  <div style={{ minWidth: 0 }}>
-                    <div style={{ fontWeight: 700, fontSize: 13.5, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                      {item.label}
-                    </div>
-                    <div className="mono" style={{ fontSize: 11, color: 'var(--muted)' }}>
-                      {item.tz} · {p.offsetLabel}
-                    </div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, minHeight: 26 }}>
+                  <div
+                    style={{
+                      fontWeight: 700,
+                      fontSize: 13.5,
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      whiteSpace: 'nowrap',
+                      minWidth: 0,
+                    }}
+                    title={item.label}
+                  >
+                    {item.label}
                   </div>
                   <button
                     type="button"
                     className="icon-btn"
-                    style={{ width: 26, height: 26 }}
+                    style={{ width: 26, height: 26, flexShrink: 0 }}
                     onClick={() => clock.removeWorldClock(item.id)}
                     title="移除该世界时钟"
                   >
                     <Trash2 size={13} />
                   </button>
                 </div>
-                <div className="mono" style={{ fontSize: 23, fontWeight: 800, fontVariantNumeric: 'tabular-nums' }}>
+
+                <div
+                  className="mono"
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 8,
+                    fontSize: 11,
+                    lineHeight: 1.3,
+                    minHeight: 16,
+                  }}
+                >
+                  <span
+                    style={{
+                      color: 'var(--muted)',
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      whiteSpace: 'nowrap',
+                      minWidth: 0,
+                    }}
+                    title={item.tz}
+                  >
+                    {item.tz}
+                  </span>
+                  <span style={{ color: 'var(--ink-2)', fontWeight: 600, whiteSpace: 'nowrap', flexShrink: 0 }}>
+                    {p.offsetLabel}
+                  </span>
+                </div>
+
+                <div
+                  className="mono"
+                  style={{
+                    fontSize: 24,
+                    fontWeight: 800,
+                    lineHeight: 1.2,
+                    fontVariantNumeric: 'tabular-nums',
+                    letterSpacing: '0.02em',
+                    padding: '2px 0',
+                    whiteSpace: 'nowrap',
+                  }}
+                >
                   {p.time}
                 </div>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: 11.5, color: 'var(--muted)' }}>
+
+                <div
+                  style={{
+                    display: 'flex',
+                    justifyContent: 'space-between',
+                    alignItems: 'center',
+                    gap: 6,
+                    fontSize: 11.5,
+                    color: 'var(--muted)',
+                    whiteSpace: 'nowrap',
+                  }}
+                >
                   <span className="mono">
                     {p.date} {p.weekday}
                   </span>
-                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
                     <span>
                       {dayRel} ({diffStr})
                     </span>

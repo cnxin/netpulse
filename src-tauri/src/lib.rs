@@ -47,11 +47,12 @@ use netpulse_core::updater::{
 };
 use serde::Serialize;
 use tauri::ipc::Channel;
+use tauri::Manager;
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 use tauri::{
     menu::{Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    Manager, UserAttentionType, WindowEvent,
+    UserAttentionType, WindowEvent,
 };
 
 static CLOSE_TO_TRAY: AtomicBool = AtomicBool::new(false);
@@ -1170,18 +1171,59 @@ async fn native_send_os_notification(
     Ok(())
 }
 
+#[tauri::command]
+fn native_open_external_url(url: String) -> Result<(), String> {
+    let trimmed = url.trim();
+    if !updater::is_safe_external_url(trimmed) {
+        return Err("仅允许在系统浏览器打开合法的 http/https/mailto 链接".to_string());
+    }
+    #[cfg(target_os = "windows")]
+    {
+        std::process::Command::new("explorer.exe")
+            .arg(trimmed)
+            .spawn()
+            .map_err(|e| format!("唤起系统浏览器失败：{e}"))?;
+        Ok(())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        std::process::Command::new("/usr/bin/open")
+            .arg(trimmed)
+            .spawn()
+            .map_err(|e| format!("唤起系统浏览器失败：{e}"))?;
+        Ok(())
+    }
+    #[cfg(target_os = "linux")]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(trimmed)
+            .spawn()
+            .map_err(|e| format!("唤起系统浏览器失败：{e}"))?;
+        Ok(())
+    }
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        Err("mobile_external_opener_required".to_string())
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let args: Vec<String> = std::env::args().collect();
     updater::handle_startup_args(&args);
-    std::thread::spawn(|| {
-        let _ = updater::cleanup_stale_artifacts(None, env!("CARGO_PKG_VERSION"));
-    });
 
-    let builder = tauri::Builder::default();
-    #[cfg(not(any(target_os = "android", target_os = "ios")))]
-    let builder = builder
-        .setup(|app| {
+    let builder = tauri::Builder::default().setup(|app| {
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        if let Ok(cache_dir) = app.path().app_cache_dir() {
+            updater::set_updates_dir_override(cache_dir.join("updates"));
+        }
+
+        std::thread::spawn(|| {
+            let _ = updater::cleanup_stale_artifacts(None, env!("CARGO_PKG_VERSION"));
+        });
+
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        {
             let show_item =
                 MenuItem::with_id(app, "tray_show", "显示 NetPulse 主窗口", true, None::<&str>)?;
             let status_item =
@@ -1217,16 +1259,23 @@ pub fn run() {
             }
             let _ = tray_builder.build(app);
             app.manage(TrayUiState { status_item });
-            Ok(())
-        })
-        .on_window_event(|window, event| {
-            if let WindowEvent::CloseRequested { api, .. } = event {
-                if CLOSE_TO_TRAY.load(Ordering::SeqCst) && !FORCE_QUIT.load(Ordering::SeqCst) {
-                    api.prevent_close();
-                    let _ = window.hide();
-                }
+        }
+
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        let _ = app;
+
+        Ok(())
+    });
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    let builder = builder.on_window_event(|window, event| {
+        if let WindowEvent::CloseRequested { api, .. } = event {
+            if CLOSE_TO_TRAY.load(Ordering::SeqCst) && !FORCE_QUIT.load(Ordering::SeqCst) {
+                api.prevent_close();
+                let _ = window.hide();
             }
-        });
+        }
+    });
 
     builder
         .invoke_handler(tauri::generate_handler![
@@ -1369,6 +1418,7 @@ pub fn run() {
             native_tray_set_close_behavior,
             native_tray_update_status,
             native_send_os_notification,
+            native_open_external_url,
         ])
         .run(tauri::generate_context!())
         .expect("error while running NetPulse v3.0 Tauri application");

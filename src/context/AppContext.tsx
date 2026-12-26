@@ -6,8 +6,10 @@ import { playPingCue, speakPingAnnouncement } from '../utils/audioCue';
 import { readStorage, writeStorage } from '../utils/format';
 import { detectPublicIp, lookupIpGeo, type PublicIpInfo } from '../utils/network';
 import {
+  isSafeExternalUrl,
   isTauriNative,
   nativeBridge,
+  openExternalUrl,
   type MonitorSampleResult,
   type MonitorTargetInput,
   type NativeSystemNetInfo,
@@ -932,6 +934,30 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       navigate('/', { root: true });
     }
   }, [goBackInternal, navigate]);
+
+  // Global native external-link interceptor: prevents Android WebView / desktop Tauri
+  // from loading external https:// links inside the app WebView or silently dropping APK downloads.
+  useEffect(() => {
+    if (!isTauriNative()) return;
+    const onDocClick = (ev: MouseEvent) => {
+      if (ev.defaultPrevented || ev.button !== 0 || ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey) {
+        return;
+      }
+      const target = ev.target as Element | null;
+      const anchor = target?.closest?.('a[href]') as HTMLAnchorElement | null;
+      if (!anchor) return;
+      const rawHref = anchor.getAttribute('href')?.trim() ?? '';
+      if (!isSafeExternalUrl(rawHref)) return;
+      ev.preventDefault();
+      void openExternalUrl(rawHref).then((opened) => {
+        if (!opened) {
+          toast('未能拉起系统浏览器，请复制链接后在外部浏览器打开');
+        }
+      });
+    };
+    document.addEventListener('click', onDocClick, true);
+    return () => document.removeEventListener('click', onDocClick, true);
+  }, [toast]);
 
   // Android native back-gesture hook called by MainActivity.kt OnBackPressedCallback
   useEffect(() => {

@@ -1,11 +1,13 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  Copy,
   Download,
   ExternalLink,
   FolderOpen,
   RefreshCw,
   RotateCw,
   ShieldCheck,
+  Smartphone,
   Square,
   Trash2,
   Upload,
@@ -19,8 +21,10 @@ import {
 } from '../utils/workspaceBackup';
 import { useApp } from '../context/AppContext';
 import {
+  installAndroidApk,
   isTauriNative,
   nativeBridge,
+  openExternalUrl,
   type DownloadProgressEvent,
   type RuntimeInfo,
   type UpdateCheckInfo,
@@ -155,13 +159,45 @@ export const SettingsPage: React.FC = () => {
     }
   };
 
+  const handleCopyUrl = async (url: string, label: string) => {
+    try {
+      await navigator.clipboard.writeText(url);
+      toast(`已复制${label}`);
+    } catch {
+      toast(`复制失败，请手动访问：${url}`);
+    }
+  };
+
+  const handleOpenExternal = async (url: string, label: string) => {
+    const ok = await openExternalUrl(url);
+    if (!ok) {
+      await handleCopyUrl(url, `${label}（未能拉起系统浏览器，请粘贴至浏览器打开）`);
+    }
+  };
+
   const handleApply = async () => {
     if (!verified) return;
     setApplying(true);
     setError(null);
     try {
       const res = await nativeBridge.updaterApplyAndRestart(verified.filePath, verified.sha256Hex);
-      toast(res.message);
+      if (isAndroid) {
+        const installRes = installAndroidApk(verified.filePath);
+        if (installRes.status === 'ok') {
+          toast('二次 SHA-256 校验通过，正在唤起 Android 系统安装器…');
+        } else if (installRes.status === 'need_permission') {
+          toast('请在系统设置中允许 NetPulse「安装未知应用」，返回后再点「立即安装 APK」');
+        } else if (installRes.status === 'unavailable') {
+          toast('当前旧版本暂不支持应用内直装，已转为系统浏览器下载 APK');
+          if (directAssetUrl) {
+            await handleOpenExternal(directAssetUrl, 'APK 下载链接');
+          }
+        } else {
+          setError(`唤起 Android 系统安装器失败：${installRes.message}`);
+        }
+      } else {
+        toast(res.message);
+      }
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
@@ -229,7 +265,7 @@ export const SettingsPage: React.FC = () => {
   const isMobileOs = isAndroid || isIos;
 
   const platformUpdateSummary = isAndroid
-    ? 'Android 端自动检测新版与预发布版（支持镜像直下 APK 唤起系统安装器 + SHA-256 核验）。'
+    ? 'Android 端支持代理/镜像断点下载与 SHA-256 强制复验后一键唤起系统安装器覆盖升级，亦支持跳转系统外部浏览器下载 APK。'
     : isIos
       ? 'iOS 端自动检测新版与预发布版，展示官方 SHA-256 指纹并直达 Release 获取未签名 IPA（供自签安装）。'
       : os === 'macos'
@@ -473,40 +509,71 @@ export const SettingsPage: React.FC = () => {
                             打开更新目录
                           </button>
                         </>
-                      ) : (
-                        directAssetUrl && (
-                          <a href={directAssetUrl} target="_blank" rel="noreferrer" className="btn btn-cta">
+                      ) : isAndroid ? (
+                        <>
+                          <button type="button" className="btn btn-cta" onClick={() => void handleApply()} disabled={applying}>
+                            <Smartphone size={14} />
+                            {applying ? '正在二次校验并唤起安装器…' : '立即安装 APK'}
+                          </button>
+                          {directAssetUrl && (
+                            <button
+                              type="button"
+                              className="btn"
+                              onClick={() => void handleOpenExternal(directAssetUrl, 'APK 下载链接')}
+                            >
+                              <ExternalLink size={14} />
+                              外部浏览器下载 APK
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className="btn"
+                            onClick={() => void handleOpenExternal(checkInfo.releaseUrl, 'Release 链接')}
+                          >
                             <ExternalLink size={14} />
-                            {isAndroid ? '在浏览器下载安装 APK' : '前往获取未签名 IPA'}
-                          </a>
-                        )
+                            浏览器打开 Release
+                          </button>
+                        </>
+                      ) : (
+                        <>
+                          {directAssetUrl && (
+                            <button
+                              type="button"
+                              className="btn btn-cta"
+                              onClick={() => void handleOpenExternal(directAssetUrl, 'IPA 下载链接')}
+                            >
+                              <ExternalLink size={14} />
+                              前往获取未签名 IPA
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className="btn"
+                            onClick={() => void handleCopyUrl(directAssetUrl || checkInfo.releaseUrl, '下载链接')}
+                          >
+                            <Copy size={14} />
+                            复制链接
+                          </button>
+                        </>
                       )}
                     </div>
                   </div>
                 ) : (
                   checkInfo.hasUpdate && (
                     <div className="row-wrap" style={{ gap: 8, marginTop: 10, alignItems: 'center' }}>
-                      {isAndroid && directAssetUrl && (
-                        <a href={directAssetUrl} target="_blank" rel="noreferrer" className="btn btn-cta">
-                          <Download size={14} />
-                          在浏览器下载安装 APK
-                        </a>
-                      )}
-                      {isIos && (
-                        <a href={checkInfo.releaseUrl} target="_blank" rel="noreferrer" className="btn btn-cta">
-                          <ExternalLink size={14} />
-                          前往 Release 获取 IPA（自签安装）
-                        </a>
-                      )}
                       {!isIos && checkInfo.asset && (
                         <button
                           type="button"
-                          className={isAndroid ? 'btn' : 'btn btn-cta'}
+                          className="btn btn-cta"
                           onClick={() => void handleDownload()}
                           disabled={downloading}
                         >
                           <Download size={14} />
-                          {downloading ? '下载并校验 SHA-256 中…' : isAndroid ? '应用内预校验 SHA-256' : '下载并校验 SHA-256'}
+                          {downloading
+                            ? '下载并校验 SHA-256 中…'
+                            : isAndroid
+                              ? '下载并校验 APK（应用内安装）'
+                              : '下载并校验 SHA-256'}
                         </button>
                       )}
                       {downloading && (
@@ -519,10 +586,44 @@ export const SettingsPage: React.FC = () => {
                           取消下载
                         </button>
                       )}
-                      <a href={checkInfo.releaseUrl} target="_blank" rel="noreferrer" className="btn">
+                      {isAndroid && directAssetUrl && (
+                        <button
+                          type="button"
+                          className="btn"
+                          onClick={() => void handleOpenExternal(directAssetUrl, 'APK 下载链接')}
+                        >
+                          <ExternalLink size={14} />
+                          外部浏览器下载 APK
+                        </button>
+                      )}
+                      {isIos && (
+                        <button
+                          type="button"
+                          className="btn btn-cta"
+                          onClick={() => void handleOpenExternal(checkInfo.releaseUrl, 'Release 链接')}
+                        >
+                          <ExternalLink size={14} />
+                          前往 Release 获取 IPA（自签安装）
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        className="btn"
+                        onClick={() => void handleOpenExternal(checkInfo.releaseUrl, 'Release 链接')}
+                      >
                         <ExternalLink size={14} />
                         在浏览器打开 Release
-                      </a>
+                      </button>
+                      {isMobileOs && (
+                        <button
+                          type="button"
+                          className="btn"
+                          onClick={() => void handleCopyUrl(directAssetUrl || checkInfo.releaseUrl, '下载链接')}
+                        >
+                          <Copy size={14} />
+                          复制链接
+                        </button>
+                      )}
                     </div>
                   )
                 )}

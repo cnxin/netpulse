@@ -19,6 +19,7 @@ use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering as AtomicOrdering};
+use std::sync::OnceLock;
 use std::time::{Duration, SystemTime};
 
 use futures_util::StreamExt;
@@ -38,6 +39,30 @@ const DOWNLOAD_MAX_ATTEMPTS: usize = 3;
 
 static UPDATER_DL_SEQ: AtomicU64 = AtomicU64::new(0);
 static UPDATER_DL_CANCEL: AtomicBool = AtomicBool::new(false);
+static CUSTOM_UPDATES_DIR: OnceLock<PathBuf> = OnceLock::new();
+
+/// Allows platform hosts (especially Android & iOS where `std::env::temp_dir()` is not writable
+/// inside the app sandbox) to inject the OS-provided writable cache directory at startup.
+pub fn set_updates_dir_override(dir: PathBuf) {
+    let _ = fs::create_dir_all(&dir);
+    let _ = CUSTOM_UPDATES_DIR.set(dir);
+}
+
+/// Validates external URLs before handing them to OS launchers (`http://`, `https://`, `mailto:`).
+pub fn is_safe_external_url(raw: &str) -> bool {
+    let s = raw.trim();
+    if s.is_empty() || s.len() > 4096 || s.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return false;
+    }
+    let Ok(url) = reqwest::Url::parse(s) else {
+        return false;
+    };
+    match url.scheme() {
+        "https" | "http" => url.host_str().is_some(),
+        "mailto" => !url.path().is_empty(),
+        _ => false,
+    }
+}
 
 pub fn updater_cancel_download() {
     UPDATER_DL_CANCEL.store(true, AtomicOrdering::SeqCst);
@@ -244,6 +269,10 @@ pub fn should_include_prereleases(current_version: &str, channel: Option<&str>) 
 }
 
 pub fn resolve_updates_dir() -> Result<PathBuf, String> {
+    if let Some(custom) = CUSTOM_UPDATES_DIR.get() {
+        fs::create_dir_all(custom).map_err(|e| format!("创建更新缓存目录失败：{e}"))?;
+        return Ok(custom.clone());
+    }
     #[cfg(target_os = "windows")]
     if let Ok(local) = std::env::var("LOCALAPPDATA") {
         if !local.trim().is_empty() {
@@ -1980,5 +2009,16 @@ mod tests {
         UPDATER_DL_CANCEL.store(false, AtomicOrdering::SeqCst);
         assert!(is_download_cancelled(g1));
         assert!(!is_download_cancelled(g2));
+    }
+
+    #[test]
+    fn validates_safe_external_urls() {
+        assert!(is_safe_external_url("https://github.com/cnxin/netpulse/releases"));
+        assert!(is_safe_external_url("http://192.168.1.1/admin"));
+        assert!(is_safe_external_url("mailto:ops@example.com"));
+        assert!(!is_safe_external_url("javascript:alert(1)"));
+        assert!(!is_safe_external_url("file:///etc/passwd"));
+        assert!(!is_safe_external_url("https://github.com/cnxin/netpulse\n--flag"));
+        assert!(!is_safe_external_url(""));
     }
 }

@@ -4,6 +4,81 @@ export function isTauriNative(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 }
 
+export interface NetPulseAndroidBridge {
+  openExternalUrl?: (url: string) => boolean;
+  installApk?: (filePath: string) => string;
+}
+
+export function getAndroidBridge(): NetPulseAndroidBridge | null {
+  if (typeof window === 'undefined') return null;
+  const bridge = (window as unknown as { NetPulseAndroid?: NetPulseAndroidBridge }).NetPulseAndroid;
+  return bridge && typeof bridge === 'object' ? bridge : null;
+}
+
+export function isSafeExternalUrl(raw: string): boolean {
+  const s = raw.trim();
+  if (!s || s.length > 4096 || /[\s\x00-\x1f]/.test(s)) return false;
+  return /^https?:\/\//i.test(s) || /^mailto:/i.test(s);
+}
+
+/**
+ * Opens an external http(s)/mailto URL in the OS default browser across all platforms:
+ * - Android: calls MainActivity's `NetPulseAndroid.openExternalUrl` (Intent.ACTION_VIEW), never inside WebView.
+ * - Windows / macOS / Linux: invokes Rust `native_open_external_url`.
+ * - Web / iOS fallback: `window.open(..., '_blank', 'noopener,noreferrer')`.
+ */
+export async function openExternalUrl(rawUrl: string): Promise<boolean> {
+  const url = rawUrl.trim();
+  if (!isSafeExternalUrl(url)) return false;
+
+  const android = getAndroidBridge();
+  if (android?.openExternalUrl) {
+    try {
+      if (android.openExternalUrl(url)) return true;
+    } catch {
+      // fall through
+    }
+  }
+
+  if (isTauriNative()) {
+    try {
+      await invoke<void>('native_open_external_url', { url });
+      return true;
+    } catch {
+      // e.g. iOS fallback or missing desktop opener
+    }
+  }
+
+  try {
+    const win = window.open(url, '_blank', 'noopener,noreferrer');
+    return win !== null;
+  } catch {
+    return false;
+  }
+}
+
+export type AndroidApkInstallResult =
+  | { status: 'ok' }
+  | { status: 'need_permission' }
+  | { status: 'unavailable' }
+  | { status: 'error'; message: string };
+
+export function installAndroidApk(filePath: string): AndroidApkInstallResult {
+  const android = getAndroidBridge();
+  if (!android?.installApk) return { status: 'unavailable' };
+  try {
+    const res = String(android.installApk(filePath) ?? '');
+    if (res === 'ok') return { status: 'ok' };
+    if (res === 'need_permission') return { status: 'need_permission' };
+    return {
+      status: 'error',
+      message: res.startsWith('error:') ? res.slice(6) : res || '唤起 Android 系统安装器失败',
+    };
+  } catch (e) {
+    return { status: 'error', message: e instanceof Error ? e.message : String(e) };
+  }
+}
+
 export interface RuntimeInfo {
   appVersion: string;
   os: string;
@@ -1738,4 +1813,5 @@ export const nativeBridge = {
     invoke<void>('native_tray_update_status', { tooltip, monitorSummary, hasAlert }),
   sendOsNotification: (title: string, body: string, urgent = false) =>
     invoke<void>('native_send_os_notification', { title, body, urgent }),
+  openExternalUrl: (url: string) => invoke<void>('native_open_external_url', { url }),
 };

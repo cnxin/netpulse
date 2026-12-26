@@ -78,15 +78,15 @@ jobs:
           $tmpDir = Join-Path $env:TEMP "netpulse_win_e2e_测试[v3]"
           New-Item -ItemType Directory -Force -Path $tmpDir | Out-Null
           $cfgPath = Join-Path $tmpDir "switch.cfg"
-          "sysname SW-CI`nundo telnet server enable`nundo http server enable" | Set-Content -Encoding utf8 $cfgPath
+          [System.IO.File]::WriteAllText($cfgPath, "sysname SW-CI`nundo telnet server enable`nundo http server enable", [System.Text.UTF8Encoding]::new($false))
           .\target\release\netpulse.exe lint $cfgPath --json | Out-Null
           .\target\release\netpulse.exe log open $cfgPath --json | Out-Null
           $exeCopy = Join-Path $tmpDir "netpulse.exe"
           $oldCopy = Join-Path $tmpDir "netpulse.exe.old"
-          Copy-Item .\target\release\netpulse.exe $exeCopy -Force
-          Copy-Item .\target\release\netpulse.exe $oldCopy -Force
+          Copy-Item -LiteralPath .\target\release\netpulse.exe -Destination $exeCopy -Force
+          Copy-Item -LiteralPath .\target\release\netpulse.exe -Destination $oldCopy -Force
           & $exeCopy --version | Out-Null
-          Remove-Item -Recurse -Force $tmpDir -ErrorAction SilentlyContinue
+          Remove-Item -LiteralPath $tmpDir -Recurse -Force -ErrorAction SilentlyContinue
           New-Item -ItemType Directory -Force -Path dist-cli-win | Out-Null
           Compress-Archive -Path target/release/netpulse.exe -DestinationPath dist-cli-win/netpulse-cli-v3-windows-x64.zip -Force
           Get-ChildItem dist-cli-win | Format-Table Name, Length
@@ -317,20 +317,37 @@ jobs:
           npx tauri android init --ci --skip-targets-install
           npx tauri icon src-tauri/icons/icon.png
 
-      - name: Patch AndroidManifest permissions & cleartext HTTP support
+      - name: Patch AndroidManifest, FileProvider, ProGuard & MainActivity bridge
         run: |
           python3 - <<'PY'
           from pathlib import Path
+          import textwrap
           mf = Path("src-tauri/gen/android/app/src/main/AndroidManifest.xml")
           txt = mf.read_text(encoding="utf-8")
           perms = [
               '<uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />',
               '<uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />',
               '<uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />',
+              '<uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />',
           ]
           for p in perms:
               if p not in txt:
                   txt = txt.replace("<application", f"    {p}\n    <application", 1)
+          queries_block = textwrap.dedent("""\
+              <queries>
+                  <intent>
+                      <action android:name="android.intent.action.VIEW" />
+                      <category android:name="android.intent.category.BROWSABLE" />
+                      <data android:scheme="https" />
+                  </intent>
+                  <intent>
+                      <action android:name="android.intent.action.VIEW" />
+                      <category android:name="android.intent.category.BROWSABLE" />
+                      <data android:scheme="http" />
+                  </intent>
+              </queries>""").strip()
+          if "<queries>" not in txt:
+              txt = txt.replace("<application", f"    {queries_block}\n    <application", 1)
           if 'android:usesCleartextTraffic="${usesCleartextTraffic}"' in txt:
               txt = txt.replace(
                   'android:usesCleartextTraffic="${usesCleartextTraffic}"',
@@ -341,41 +358,185 @@ jobs:
           mf.write_text(txt, encoding="utf-8")
           print(txt)
 
-          # Patch MainActivity.kt to delegate Android system Back to JS peer-tab / double-back-to-home logic
+          # Ensure FileProvider exposes app cache directories so verified APKs can invoke system installer
+          fp_path = Path("src-tauri/gen/android/app/src/main/res/xml/file_paths.xml")
+          fp_path.parent.mkdir(parents=True, exist_ok=True)
+          if fp_path.exists():
+              fp_txt = fp_path.read_text(encoding="utf-8")
+              additions = [
+                  '    <cache-path name="netpulse_cache" path="." />',
+                  '    <external-cache-path name="netpulse_ext_cache" path="." />',
+              ]
+              for entry in additions:
+                  if entry.strip() not in fp_txt:
+                      fp_txt = fp_txt.replace("</paths>", f"{entry}\n</paths>", 1)
+              fp_path.write_text(fp_txt, encoding="utf-8")
+          else:
+              fp_path.write_text(
+                  textwrap.dedent("""\
+                      <?xml version="1.0" encoding="utf-8"?>
+                      <paths xmlns:android="http://schemas.android.com/apk/res/android">
+                          <cache-path name="netpulse_cache" path="." />
+                          <external-cache-path name="netpulse_ext_cache" path="." />
+                          <external-files-path name="my_images" path="Pictures" />
+                      </paths>
+                  """),
+                  encoding="utf-8",
+              )
+          print("Patched file_paths.xml:\n" + fp_path.read_text(encoding="utf-8"))
+
+          # Keep @JavascriptInterface methods intact under R8/ProGuard release minification
+          pg = Path("src-tauri/gen/android/app/proguard-rules.pro")
+          pg_rule = "-keepclassmembers class com.cnxin.netpulse.** {\n    @android.webkit.JavascriptInterface <methods>;\n}\n"
+          if pg.exists():
+              pg_txt = pg.read_text(encoding="utf-8")
+              if "com.cnxin.netpulse.**" not in pg_txt:
+                  pg.write_text(pg_txt.rstrip() + "\n\n" + pg_rule, encoding="utf-8")
+                  print("Updated proguard-rules.pro")
+
+          # Patch MainActivity.kt:
+          # 1. Expose NetPulseAndroid (@JavascriptInterface) for external browser launch & FileProvider APK install
+          # 2. Register WebView DownloadListener so binary/APK links always open in the external system browser
+          # 3. Delegate Android system Back to JS peer-tab / double-back-to-home logic
           main_act = Path("src-tauri/gen/android/app/src/main/java/com/cnxin/netpulse/MainActivity.kt")
           if main_act.exists():
               main_act.write_text(
-                  """package com.cnxin.netpulse
+                  textwrap.dedent("""\
+                      package com.cnxin.netpulse
 
-          import android.webkit.WebView
-          import androidx.activity.OnBackPressedCallback
+                      import android.content.ActivityNotFoundException
+                      import android.content.Intent
+                      import android.net.Uri
+                      import android.os.Build
+                      import android.provider.Settings
+                      import android.webkit.JavascriptInterface
+                      import android.webkit.WebView
+                      import androidx.activity.OnBackPressedCallback
+                      import androidx.core.content.FileProvider
+                      import java.io.File
 
-          class MainActivity : TauriActivity() {
-            private var backCallbackAdded = false
+                      class MainActivity : TauriActivity() {
+                        private var bridgeInstalled = false
 
-            override fun onWebViewCreate(webView: WebView) {
-              super.onWebViewCreate(webView)
-              if (backCallbackAdded) return
-              backCallbackAdded = true
-              onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
-                override fun handleOnBackPressed() {
-                  webView.evaluateJavascript(
-                    "(function(){try{return window.__netpulseHandleBack?window.__netpulseHandleBack():'fallback';}catch(e){return 'fallback';}})()"
-                  ) { raw ->
-                    val res = raw?.trim()?.trim('"') ?: "fallback"
-                    when (res) {
-                      "handled" -> Unit
-                      "exit" -> moveTaskToBack(true)
-                      else -> {
-                        if (webView.canGoBack()) webView.goBack() else moveTaskToBack(true)
+                        private fun isAllowedExternalUrl(raw: String?): Boolean {
+                          val u = raw?.trim() ?: return false
+                          if (u.isEmpty() || u.length > 4096) return false
+                          if (u.any { it.isISOControl() || it.isWhitespace() }) return false
+                          val lower = u.lowercase()
+                          return lower.startsWith("https://") || lower.startsWith("http://") || lower.startsWith("mailto:")
+                        }
+
+                        private fun openExternalUrlNative(raw: String?): Boolean {
+                          if (!isAllowedExternalUrl(raw)) return false
+                          val url = raw!!.trim()
+                          val lower = url.lowercase()
+                          return try {
+                            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                              if (lower.startsWith("https://") || lower.startsWith("http://")) {
+                                addCategory(Intent.CATEGORY_BROWSABLE)
+                              }
+                              addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            startActivity(intent)
+                            true
+                          } catch (_: ActivityNotFoundException) {
+                            try {
+                              val fallback = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                              }
+                              startActivity(Intent.createChooser(fallback, "选择浏览器打开"))
+                              true
+                            } catch (_: Exception) {
+                              false
+                            }
+                          } catch (_: Exception) {
+                            false
+                          }
+                        }
+
+                        private fun installApkNative(rawPath: String?): String {
+                          val path = rawPath?.trim() ?: return "error:空的 APK 路径"
+                          if (path.isEmpty() || !path.lowercase().endsWith(".apk")) {
+                            return "error:仅允许安装 .apk 文件"
+                          }
+                          return try {
+                            val apkFile = File(path).canonicalFile
+                            if (!apkFile.isFile) {
+                              return "error:APK 文件不存在"
+                            }
+                            val allowedRoots = listOfNotNull(cacheDir.canonicalFile, externalCacheDir?.canonicalFile)
+                            val inAllowedRoot = allowedRoots.any { root ->
+                              val prefix = root.path.trimEnd(File.separatorChar) + File.separatorChar
+                              apkFile.path.startsWith(prefix)
+                            }
+                            if (!inAllowedRoot) {
+                              return "error:拒绝安装非应用缓存目录内的 APK"
+                            }
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !packageManager.canRequestPackageInstalls()) {
+                              val settingsIntent = Intent(
+                                Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                Uri.parse("package:$packageName")
+                              ).apply {
+                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                              }
+                              startActivity(settingsIntent)
+                              return "need_permission"
+                            }
+                            val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", apkFile)
+                            val installIntent = Intent(Intent.ACTION_VIEW).apply {
+                              setDataAndType(uri, "application/vnd.android.package-archive")
+                              addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+                            }
+                            startActivity(installIntent)
+                            "ok"
+                          } catch (e: Exception) {
+                            "error:${e.message ?: e.javaClass.simpleName}"
+                          }
+                        }
+
+                        private inner class NetPulseAndroidBridge {
+                          @JavascriptInterface
+                          fun openExternalUrl(url: String?): Boolean {
+                            return openExternalUrlNative(url)
+                          }
+
+                          @JavascriptInterface
+                          fun installApk(filePath: String?): String {
+                            return installApkNative(filePath)
+                          }
+                        }
+
+                        override fun onWebViewCreate(webView: WebView) {
+                          super.onWebViewCreate(webView)
+                          if (bridgeInstalled) return
+                          bridgeInstalled = true
+
+                          webView.addJavascriptInterface(NetPulseAndroidBridge(), "NetPulseAndroid")
+                          webView.setDownloadListener { url, _, _, _, _ ->
+                            runOnUiThread {
+                              openExternalUrlNative(url)
+                            }
+                          }
+
+                          onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+                            override fun handleOnBackPressed() {
+                              webView.evaluateJavascript(
+                                "(function(){try{return window.__netpulseHandleBack?window.__netpulseHandleBack():'fallback';}catch(e){return 'fallback';}})()"
+                              ) { raw ->
+                                val res = raw?.trim()?.trim('"') ?: "fallback"
+                                when (res) {
+                                  "handled" -> Unit
+                                  "exit" -> moveTaskToBack(true)
+                                  else -> {
+                                    if (webView.canGoBack()) webView.goBack() else moveTaskToBack(true)
+                                  }
+                                }
+                              }
+                            }
+                          })
+                        }
                       }
-                    }
-                  }
-                }
-              })
-            }
-          }
-          """,
+                  """),
                   encoding="utf-8",
               )
               print("Patched MainActivity.kt successfully")

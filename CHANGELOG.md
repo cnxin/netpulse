@@ -7,6 +7,9 @@
 ### 自更新防卡死与断点续传、加密凭据保险箱、桌面托盘通知、Shark 科来时序/发包/回放、大日志正则转码与 CLI/TUI 全面补齐
 - **彻底修复应用内更新中断后二次下载卡死（`crates/netpulse-core/src/updater.rs` + `SettingsPage` + E2E 测试）**：
   - 引入全局下载代次与「取消下载」按钮、严格超时保护（摘要 5s/15s、建连 20s、单块停滞 20s）、每次重试新建 `Connection: close` 连接、**HTTP `Range` (`206 Partial Content`) 断点续传**与**已校验完整缓存秒级复用**，并新增跨平台中文/括号路径原子替换与回滚集成测试（`updater_e2e.rs`）接入 Windows CI。
+- **修复 Android 端外部链接/下载无响应并实现应用内直装 APK（`MainActivity.kt` + `AppContext` + `nativeBridge.ts` + `SettingsPage` + `updater.rs`）**：
+  - 在 Android `MainActivity` 注入 `NetPulseAndroid` 原生桥接（`Intent.ACTION_VIEW` 外链直跳系统浏览器 + `FileProvider` 一键唤起系统安装器）与 `WebView.setDownloadListener` 兜底，补齐 `REQUEST_INSTALL_PACKAGES`、Android 11+ `<queries>`、缓存 `file_paths.xml` 与 R8/ProGuard 保留规则；
+  - Tauri 启动阶段向移动端注入真实可写应用缓存目录（`app_cache_dir()/updates`），并在前端全局捕获拦截全站外链，Android 端现支持「应用内代理/镜像断点下载 + 二次 SHA-256 校验后直接安装 APK」与「跳转系统外部浏览器下载/查看 Release」双路径（含复制链接兜底）。
 - **本地加密凭据保险箱 Vault（`crates/netpulse-core/src/vault.rs` + `AssetsPage` + `TerminalPage`）**：
   - 基于 **Argon2id + AES-256-GCM (`ring`)** 的本地加密凭据库（`.npv`），支持空闲自动锁库、无损修改主密码、加密跨机导入合并，以及 **纯内存一次性交接一键直连运维终端**（绝不写入本地明文存储）。
 - **桌面系统托盘驻留 & OS 原生弹窗通知（`src-tauri/src/lib.rs` + `AppContext` + `MonitorPage` + `SettingsPage`）**：

@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { usePlugins, type UnifiedExtensionItem } from '../context/PluginContext';
 import { useApp } from '../context/AppContext';
+import { tr } from '../utils/i18n';
 import { isTauriNative, nativeBridge, type PluginManifest } from '../services/nativeBridge';
 import { readStorage } from '../utils/format';
 import {
@@ -71,7 +72,7 @@ export const ExtensionsPage: React.FC = () => {
     fetchRemoteCatalogs,
     installFromMarketUrl,
   } = usePlugins();
-  const { navigate, toast } = useApp();
+  const { locale, navigate, toast } = useApp();
   const native = isTauriNative();
 
   const [tab, setTab] = useState<ExtTab>('installed');
@@ -357,21 +358,29 @@ export const ExtensionsPage: React.FC = () => {
   return (
     <div className="stack">
       <PageHeader
-        title="扩展中心"
-        subtitle="按需启用官方模块、订阅企业私有扩展源、离线导入 .nppkg 或加载本地自研扩展（沙盒权限隔离）"
+        title={tr(locale, '扩展中心', 'Extensions Center')}
+        subtitle={tr(
+          locale,
+          '按需启用官方模块、订阅企业私有扩展源、离线导入 .nppkg 或加载本地自研扩展（沙盒权限隔离）',
+          'Enable official modules, subscribe to registries, import offline .nppkg bundles or hot-reload local sandboxed plugins',
+        )}
         badge={
           <Pill tone="accent" mono>
-            已装 {extensions.length} · 启用 {extensions.filter((e) => e.enabled).length}
+            {tr(
+              locale,
+              `已装 ${extensions.length} · 启用 ${extensions.filter((e) => e.enabled).length}`,
+              `${extensions.length} installed · ${extensions.filter((e) => e.enabled).length} enabled`,
+            )}
           </Pill>
         }
         actions={
           <div className="row-wrap" style={{ gap: 6 }}>
             <button type="button" className="btn btn-sm" onClick={() => void refreshPlugins()} disabled={loading}>
-              <RefreshCw size={13} className={loading ? 'spin' : ''} /> 刷新列表
+              <RefreshCw size={13} className={loading ? 'spin' : ''} /> {tr(locale, '刷新列表', 'Refresh')}
             </button>
             {native && (
               <button type="button" className="btn btn-sm" onClick={() => void nativeBridge.pluginsOpenDir()}>
-                <FolderOpen size={13} /> 打开扩展目录
+                <FolderOpen size={13} /> {tr(locale, '打开扩展目录', 'Open Folder')}
               </button>
             )}
           </div>
@@ -383,10 +392,15 @@ export const ExtensionsPage: React.FC = () => {
       <div className="seg" role="tablist" aria-label="扩展中心分组">
         {(
           [
-            ['installed', `已安装与官方扩展 (${extensions.length})`],
-            ['market', updatableCount > 0 ? `在线扩展源 (${updatableCount} 可更新)` : '在线扩展源'],
-            ['local', '离线导入 / 开发调试'],
-            ['builder', '零代码创建规则包'],
+            ['installed', tr(locale, `已安装与官方扩展 (${extensions.length})`, `Installed & Official (${extensions.length})`)],
+            [
+              'market',
+              updatableCount > 0
+                ? tr(locale, `在线扩展源 (${updatableCount} 可更新)`, `Registries (${updatableCount} updates)`)
+                : tr(locale, '在线扩展源', 'Online Registries'),
+            ],
+            ['local', tr(locale, '离线导入 / 开发调试', 'Offline / Dev')],
+            ['builder', tr(locale, '零代码创建规则包', 'No-Code Rule Builder')],
           ] as const
         ).map(([id, label]) => (
           <button

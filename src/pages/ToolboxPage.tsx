@@ -20,6 +20,7 @@ import { usePlugins } from '../context/PluginContext';
 import { useTabScope } from '../context/TabScopeContext';
 import { isTauriNative } from '../services/nativeBridge';
 import { readStorage, writeStorage } from '../utils/format';
+import { localizeModule, localizeTool, tr } from '../utils/i18n';
 import { PageHeader, Pill, ToolGlyph } from '../components/ui';
 
 const RECENT_TOOLS_KEY = 'np_v3_recent_tools';
@@ -39,6 +40,7 @@ const ModuleGlyph: React.FC<{ id: ModuleId; size?: number }> = ({ id, size = 20 
 
 export const ToolboxPage: React.FC = () => {
   const {
+    locale,
     route,
     navigate,
     openNewTab,
@@ -80,20 +82,20 @@ export const ToolboxPage: React.FC = () => {
     };
     const base = WEB_TOOLS.filter((t) =>
       t.id === 'text-editor' ? isBuiltinEnabled('com.netpulse.text-editor') : true,
-    );
+    ).map((t) => localizeTool(t, locale));
     const dynamic: WebToolMeta[] = enabledUiExtensions.map((ext) => ({
       id: `ext:${ext.id}`,
       title: ext.name,
       shortTitle: ext.shortTitle,
-      subtitle: ext.description || `扩展模块 · v${ext.version}`,
+      subtitle: ext.description || `${tr(locale, '扩展模块', 'Extension')} · v${ext.version}`,
       module: mapCat(ext.category),
       tone: 'accent',
       mode: 'hybrid',
-      modeLabel: ext.source === 'dev_dir' ? '开发扩展' : '扩展',
+      modeLabel: ext.source === 'dev_dir' ? tr(locale, '开发扩展', 'Dev Ext') : tr(locale, '扩展', 'Ext'),
       keywords: [...ext.keywords, ext.id, 'plugin', 'extension', '扩展'],
     }));
     return [...base, ...dynamic];
-  }, [enabledUiExtensions, isBuiltinEnabled]);
+  }, [enabledUiExtensions, isBuiltinEnabled, locale]);
 
   const openTool = (e: React.MouseEvent, t: WebToolMeta) => {
     e.preventDefault();
@@ -148,7 +150,7 @@ export const ToolboxPage: React.FC = () => {
         style={{ width: '100%', height: 34, paddingLeft: 32, paddingRight: kw ? 28 : 10, borderRadius: 10 }}
         value={kw}
         onChange={(e) => setKw(e.target.value)}
-        placeholder={`搜索全部 ${WEB_TOOLS.length + 1} 个工具...`}
+        placeholder={tr(locale, `搜索全部 ${WEB_TOOLS.length + 1} 个工具...`, `Search all ${WEB_TOOLS.length + 1} tools...`)}
       />
       {kw && (
         <button
@@ -244,6 +246,7 @@ export const ToolboxPage: React.FC = () => {
 
   // 2. Level 2: Focused single-module workspace (spacious & zero clutter)
   if (activeMod) {
+    const locMod = localizeModule(activeMod, locale);
     return (
       <div className="stack">
         <div className="page-header" style={{ marginBottom: 4 }}>
@@ -254,7 +257,7 @@ export const ToolboxPage: React.FC = () => {
               onClick={() => navigate('/toolbox')}
             >
               <ArrowLeft size={14} />
-              全部模块
+              {tr(locale, '全部模块', 'All Modules')}
             </button>
             <div style={{ minWidth: 0 }}>
               <h1 className="page-title" style={{ fontSize: 18 }}>
@@ -263,16 +266,16 @@ export const ToolboxPage: React.FC = () => {
                     width: 9,
                     height: 9,
                     borderRadius: 999,
-                    background: `var(--${activeMod.tone})`,
+                    background: `var(--${locMod.tone})`,
                     flexShrink: 0,
                   }}
                 />
-                {activeMod.title}
+                {locMod.title}
                 <span style={{ fontSize: 12.5, fontWeight: 500, color: 'var(--muted)' }}>
-                  {activeMod.id === 'diag' ? moduleTools.length + 1 : moduleTools.length} 项
+                  {activeMod.id === 'diag' ? moduleTools.length + 1 : moduleTools.length} {tr(locale, '项', 'tools')}
                 </span>
               </h1>
-              <p className="page-subtitle">{activeMod.subtitle}</p>
+              <p className="page-subtitle">{locMod.subtitle}</p>
             </div>
           </div>
           <div className="page-header-actions">{searchBox}</div>
@@ -325,21 +328,30 @@ export const ToolboxPage: React.FC = () => {
     );
   }
 
-  // 3. Level 1: Ultra-clean 5-module directory (ZERO nested pill walls!)
+  // 3. Level 1: Ultra-clean 6-module directory (ZERO nested pill walls!)
   return (
     <div className="stack" style={{ gap: 18 }}>
       <PageHeader
-        title="工具箱"
+        title={tr(locale, '工具箱', 'Toolbox')}
         subtitle={
           isNative
-            ? `${TOOL_MODULES.length} 大功能模块 · 共 ${WEB_TOOLS.length + 1} 个网络诊断与运维工具，点击模块进入专注视图`
-            : `${TOOL_MODULES.length} 大功能模块 · 共 ${WEB_TOOLS.length + 1} 个网络与开发工具，点击模块进入专注视图`
+            ? tr(
+                locale,
+                `${TOOL_MODULES.length} 大功能模块 · 共 ${WEB_TOOLS.length + 1} 个网络诊断与运维工具，点击模块进入专注视图`,
+                `${TOOL_MODULES.length} categories · ${WEB_TOOLS.length + 1} network diagnostics and NetOps tools`,
+              )
+            : tr(
+                locale,
+                `${TOOL_MODULES.length} 大功能模块 · 共 ${WEB_TOOLS.length + 1} 个网络与开发工具，点击模块进入专注视图`,
+                `${TOOL_MODULES.length} categories · ${WEB_TOOLS.length + 1} network & developer tools`,
+              )
         }
         actions={searchBox}
       />
 
       <div className="mod-hub-grid">
-        {TOOL_MODULES.map((m) => {
+        {TOOL_MODULES.map((rawMod) => {
+          const m = localizeModule(rawMod, locale);
           const baseCount = WEB_TOOLS.filter((t) => t.module === m.id).length;
           const count = m.id === 'diag' ? baseCount + 1 : baseCount;
           return (
@@ -356,7 +368,7 @@ export const ToolboxPage: React.FC = () => {
                 <div className="mod-hub-head">
                   <span className="mod-hub-title">{m.title}</span>
                   <span className="mod-hub-count">
-                    {count} 个工具
+                    {count} {tr(locale, '个工具', 'tools')}
                     <ChevronRight size={14} />
                   </span>
                 </div>
@@ -377,8 +389,8 @@ export const ToolboxPage: React.FC = () => {
             <Puzzle size={16} />
           </span>
           <div style={{ minWidth: 0, flex: 1, textAlign: 'left' }}>
-            <div className="recent-card-title">扩展中心</div>
-            <div className="recent-card-sub">已启用 {enabledExtCount} 项</div>
+            <div className="recent-card-title">{tr(locale, '扩展中心', 'Extensions')}</div>
+            <div className="recent-card-sub">{tr(locale, `已启用 ${enabledExtCount} 项`, `${enabledExtCount} enabled`)}</div>
           </div>
           <ChevronRight size={14} style={{ color: 'var(--muted)', flexShrink: 0 }} />
         </button>
@@ -392,8 +404,8 @@ export const ToolboxPage: React.FC = () => {
               <FilePenLine size={16} />
             </span>
             <div style={{ minWidth: 0, flex: 1, textAlign: 'left' }}>
-              <div className="recent-card-title">文本编辑器</div>
-              <div className="recent-card-sub">官方配置编辑</div>
+              <div className="recent-card-title">{tr(locale, '文本编辑器', 'Text Editor')}</div>
+              <div className="recent-card-sub">{tr(locale, '官方配置编辑', 'Official Editor')}</div>
             </div>
             <ChevronRight size={14} style={{ color: 'var(--muted)', flexShrink: 0 }} />
           </button>
@@ -401,19 +413,24 @@ export const ToolboxPage: React.FC = () => {
       </section>
 
       <section className="recent-section">
-        <div className="recent-label">最近 / 常用直达</div>
+        <div className="recent-label">{tr(locale, '最近 / 常用直达', 'Recent / Quick Launch')}</div>
         <div className="recent-grid">
-          {recentTools.map((t) => (
-            <a key={t.id} href={`#/tools/${t.id}`} className="recent-card" onClick={(e) => openTool(e, t)}>
-              <span className={`tool-icon ${t.tone}`} style={{ width: 32, height: 32, borderRadius: 9 }}>
-                <ToolGlyph id={t.id} size={15} />
-              </span>
-              <div style={{ minWidth: 0, flex: 1 }}>
-                <div className="recent-card-title" title={t.title}>{t.title}</div>
-                <div className="recent-card-sub">{t.mode === 'offline' ? '纯离线' : t.mode === 'native' ? '本地直连' : '联网'}</div>
-              </div>
-            </a>
-          ))}
+          {recentTools.map((rawT) => {
+            const t = localizeTool(rawT, locale);
+            return (
+              <a key={t.id} href={`#/tools/${t.id}`} className="recent-card" onClick={(e) => openTool(e, t)}>
+                <span className={`tool-icon ${t.tone}`} style={{ width: 32, height: 32, borderRadius: 9 }}>
+                  <ToolGlyph id={t.id} size={15} />
+                </span>
+                <div style={{ minWidth: 0, flex: 1 }}>
+                  <div className="recent-card-title" title={t.title}>{t.title}</div>
+                  <div className="recent-card-sub">
+                    {t.mode === 'offline' ? tr(locale, '纯离线', 'Offline') : t.mode === 'native' ? tr(locale, '本地直连', 'Native') : tr(locale, '联网', 'Online')}
+                  </div>
+                </div>
+              </a>
+            );
+          })}
         </div>
       </section>
     </div>

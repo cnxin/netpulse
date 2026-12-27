@@ -40,6 +40,7 @@ import {
   rssiToSignalPct,
   wifiFreqToBandAndChannel,
 } from '../src/utils/mobileBridge.ts';
+import { localizeModule, localizeTool, MODULE_EN_MAP, TOOL_EN_MAP, tr } from '../src/utils/i18n.ts';
 import {
   analyzePasteText,
   cleanCopiedSelection,
@@ -1314,5 +1315,21 @@ describe('Qianyue / Colasoft / EverEdit / UltraEdit iteration utilities', () => 
     assert.equal(mergedWifi.current.ssid, 'Office-5G');
     assert.equal(mergedWifi.current.channel, 149);
     assert.equal(mergedWifi.current.txRateMbps, 866);
+  });
+
+  it('provides complete English i18n translations for all 6 modules and all 47 tools', () => {
+    assert.equal(tr('zh-CN', '设置', 'Settings'), '设置');
+    assert.equal(tr('en', '设置', 'Settings'), 'Settings');
+    for (const m of TOOL_MODULES) {
+      assert.ok(MODULE_EN_MAP[m.id]?.title, `Missing English translation for module ${m.id}`);
+      const loc = localizeModule(m, 'en');
+      assert.notEqual(loc.title, m.title);
+    }
+    for (const tool of WEB_TOOLS) {
+      assert.ok(TOOL_EN_MAP[tool.id]?.title, `Missing English translation for tool ${tool.id}`);
+      const loc = localizeTool(tool, 'en');
+      assert.ok(loc.title.length >= 3);
+      assert.ok(loc.subtitle.length >= 10);
+    }
   });
 });

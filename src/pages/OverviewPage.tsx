@@ -17,6 +17,7 @@ import {
 } from 'lucide-react';
 import { CLIENT_VERSION, RELEASES_URL, TOOL_MODULES, WEB_TOOLS, findTool, type WebToolMeta } from '../data/tools';
 import { useApp } from '../context/AppContext';
+import { localizeTool, tr } from '../utils/i18n';
 import { locationText } from '../utils/network';
 import { isTauriNative } from '../services/nativeBridge';
 import { maskSensitive } from '../utils/format';
@@ -64,6 +65,7 @@ function resolvePinnedEntry(id: string): PinnedCardEntry | null {
 
 export const OverviewPage: React.FC = () => {
   const {
+    locale,
     privacy,
     navigate,
     toast,
@@ -86,8 +88,27 @@ export const OverviewPage: React.FC = () => {
   const online = Boolean(ipv4 || ipv6);
 
   const quickTools = useMemo(
-    () => pinnedToolIds.map(resolvePinnedEntry).filter((x): x is PinnedCardEntry => Boolean(x)),
-    [pinnedToolIds],
+    () =>
+      pinnedToolIds
+        .map(resolvePinnedEntry)
+        .filter((x): x is PinnedCardEntry => Boolean(x))
+        .map((entry) => {
+          if (locale !== 'en') return entry;
+          if (entry.isProbe) {
+            return {
+              ...entry,
+              title: 'Connectivity Probe (Ping / TCPing / MTR)',
+              shortTitle: 'Probe / MTR',
+              subtitle: 'Real ICMP Ping, custom-port TCPing, Multi-Ping wall and streaming MTR',
+              modeLabel: 'Core Probe',
+            };
+          }
+          const raw = findTool(entry.id);
+          if (!raw) return entry;
+          const loc = localizeTool(raw, locale);
+          return { ...entry, title: loc.title, shortTitle: loc.shortTitle, subtitle: loc.subtitle, modeLabel: loc.modeLabel };
+        }),
+    [pinnedToolIds, locale],
   );
 
   const movePinned = (idx: number, delta: -1 | 1) => {
@@ -167,22 +188,32 @@ export const OverviewPage: React.FC = () => {
               </Pill>
             </div>
             <h1 className="page-title" style={{ fontSize: 23 }}>
-              {native ? 'NetPulse 网络运维工作台' : 'NetPulse Web 在线网络工具箱'}
+              {native
+                ? tr(locale, 'NetPulse 网络运维工作台', 'NetPulse NetOps Workbench')
+                : tr(locale, 'NetPulse Web 在线网络工具箱', 'NetPulse Web Network Toolkit')}
             </h1>
             <p className="page-subtitle" style={{ marginTop: 4, maxWidth: 680 }}>
               {native
-                ? `内置 ${WEB_TOOLS.length + 1} 个网络诊断、安全巡检与网工运维工具（涵盖 ICMP/TCPing/MTR、SSH/Telnet 终端、SNMP、TLS 证书、路由表与后台掉线监控）。`
-                : `面向开发者与运维的轻量在线工具：内置 ${WEB_TOOLS.length + 1} 个免安装工具，支持「访客本机直连」与「可选本机伴侣」本地 Ping / TCPing。`}
+                ? tr(
+                    locale,
+                    `内置 ${WEB_TOOLS.length + 1} 个网络诊断、安全巡检与网工运维工具（涵盖 ICMP/TCPing/MTR、SSH/Telnet 终端、SNMP、TLS 证书、路由表与后台掉线监控）。`,
+                    `${WEB_TOOLS.length + 1} built-in network diagnostics, security audit and NetOps tools including ICMP/MTR, SSH/SFTP terminal, SNMP, TLS, Shark capture & extensions.`,
+                  )
+                : tr(
+                    locale,
+                    `面向开发者与运维的轻量在线工具：内置 ${WEB_TOOLS.length + 1} 个免安装工具，支持「访客本机直连」与「可选本机伴侣」本地 Ping / TCPing。`,
+                    `Lightweight zero-install toolkit with ${WEB_TOOLS.length + 1} built-in browser and offline utilities plus optional native desktop/mobile apps.`,
+                  )}
             </p>
           </div>
           <div className="row-wrap">
             <button type="button" className="btn btn-cta" onClick={() => navigate('/probe')}>
               <Activity size={15} />
-              打开连通诊断
+              {tr(locale, '打开连通诊断', 'Open Diagnostics')}
             </button>
-            <button type="button" className="btn" onClick={() => void refresh()} disabled={loading} title={updatedAt ? `上次检测：${updatedAt}` : undefined}>
+            <button type="button" className="btn" onClick={() => void refresh()} disabled={loading} title={updatedAt ? `${tr(locale, '上次检测：', 'Last check: ')}${updatedAt}` : undefined}>
               <RefreshCw size={14} className={loading ? 'spin' : ''} />
-              {updatedAt ? `重新检测 (${updatedAt})` : '重新检测'}
+              {updatedAt ? `${tr(locale, '重新检测', 'Refresh')} (${updatedAt})` : tr(locale, '重新检测', 'Refresh')}
             </button>
           </div>
         </div>
@@ -267,20 +298,20 @@ export const OverviewPage: React.FC = () => {
 
       <div className="section-header">
         <div>
-          <h2 className="section-title">常用工具直达</h2>
+          <h2 className="section-title">{tr(locale, '常用工具直达', 'Pinned Quick Tools')}</h2>
           <div className="section-sub">
             {native
-              ? '支持自定义固定工具与顺序 · 按 Ctrl / ⌘ + K 可快速搜工具、IP、域名或端口'
-              : '支持自定义固定常用工具，点击即可打开'}
+              ? tr(locale, '支持自定义固定工具与顺序 · 按 Ctrl / ⌘ + K 可快速搜工具、IP、域名或端口', 'Pin your favorite tools · Press Ctrl / ⌘ + K for instant command search')
+              : tr(locale, '支持自定义固定常用工具，点击即可打开', 'Customize pinned shortcuts and click to launch')}
           </div>
         </div>
         <div className="row-wrap" style={{ gap: 6 }}>
           <button type="button" className="btn btn-sm" onClick={() => setPinModalOpen(true)}>
             <Pin size={13} />
-            自定义固定 ({quickTools.length})
+            {tr(locale, `自定义固定 (${quickTools.length})`, `Customize (${quickTools.length})`)}
           </button>
           <button type="button" className="btn btn-sm" onClick={() => navigate('/toolbox')}>
-            查看全部 {WEB_TOOLS.length + 1} 个工具
+            {tr(locale, `查看全部 ${WEB_TOOLS.length + 1} 个工具`, `All ${WEB_TOOLS.length + 1} Tools`)}
             <ArrowRight size={13} />
           </button>
         </div>

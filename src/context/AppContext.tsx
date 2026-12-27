@@ -3,6 +3,7 @@ import { arrayMove } from '@dnd-kit/sortable';
 import { toast as sonnerToast } from 'sonner';
 import { WEB_TOOLS, findModule, findTool, type ModuleId, type WebToolMeta } from '../data/tools';
 import { playPingCue, speakPingAnnouncement } from '../utils/audioCue';
+import type { Locale, UiDensity } from '../utils/i18n';
 import { readStorage, writeStorage } from '../utils/format';
 import { detectPublicIp, lookupIpGeo, type PublicIpInfo } from '../utils/network';
 import {
@@ -204,6 +205,12 @@ export interface NavStackEntry {
 interface AppContextValue {
   theme: ThemeMode;
   toggleTheme: () => void;
+  locale: Locale;
+  setLocale: (next: Locale) => void;
+  toggleLocale: () => void;
+  density: UiDensity;
+  setDensity: (next: UiDensity) => void;
+  toggleDensity: () => void;
   privacy: boolean;
   togglePrivacy: () => void;
   viewMode: ViewMode;
@@ -303,6 +310,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const saved = readStorage<string | null>('np_web_theme', null);
     if (saved === 'dark' || saved === 'light') return saved;
     return window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+  });
+  const [locale, setLocaleState] = useState<Locale>(() => {
+    const saved = readStorage<string | null>('np_v3_locale', null);
+    return saved === 'en' ? 'en' : 'zh-CN';
+  });
+  const [density, setDensityState] = useState<UiDensity>(() => {
+    const saved = readStorage<string | null>('np_v3_density', null);
+    return saved === 'compact' ? 'compact' : 'comfortable';
   });
   const [privacy, setPrivacy] = useState<boolean>(() => readStorage('np_web_privacy', false));
   const [viewMode, setViewModeState] = useState<ViewMode>(() => {
@@ -702,6 +717,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       // ignore non-Android platforms
     }
   }, [theme]);
+
+  useEffect(() => {
+    document.documentElement.lang = locale;
+    writeStorage('np_v3_locale', locale);
+  }, [locale]);
+
+  useEffect(() => {
+    document.documentElement.setAttribute('data-density', density);
+    writeStorage('np_v3_density', density);
+  }, [density]);
 
   useEffect(() => {
     writeStorage('np_web_privacy', privacy);
@@ -1121,6 +1146,24 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     writeStorage('np_web_theme', next);
     return next;
   }), []);
+  const setLocale = useCallback((next: Locale) => {
+    writeStorage('np_v3_locale', next);
+    setLocaleState(next);
+  }, []);
+  const toggleLocale = useCallback(() => setLocaleState((cur) => {
+    const next: Locale = cur === 'en' ? 'zh-CN' : 'en';
+    writeStorage('np_v3_locale', next);
+    return next;
+  }), []);
+  const setDensity = useCallback((next: UiDensity) => {
+    writeStorage('np_v3_density', next);
+    setDensityState(next);
+  }, []);
+  const toggleDensity = useCallback(() => setDensityState((cur) => {
+    const next: UiDensity = cur === 'compact' ? 'comfortable' : 'compact';
+    writeStorage('np_v3_density', next);
+    return next;
+  }), []);
   const togglePrivacy = useCallback(() => setPrivacy((p) => {
     const next = !p;
     writeStorage('np_web_privacy', next);
@@ -1132,6 +1175,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       value={{
         theme,
         toggleTheme,
+        locale,
+        setLocale,
+        toggleLocale,
+        density,
+        setDensity,
+        toggleDensity,
         privacy,
         togglePrivacy,
         viewMode,

@@ -54,6 +54,7 @@ import {
 import { useApp, type TabActivity, type WorkbenchTab } from '../context/AppContext';
 import { formatClockInZone, useClock } from '../context/ClockContext';
 import { usePlugins } from '../context/PluginContext';
+import { localizeModule, localizeTool, tr } from '../utils/i18n';
 import { Tooltip } from './Tooltip';
 import { ToolGlyph } from './ui';
 
@@ -150,6 +151,8 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
   const {
     theme,
     toggleTheme,
+    locale,
+    toggleLocale,
     privacy,
     togglePrivacy,
     route,
@@ -240,24 +243,24 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
   };
 
   const mobilePageTitle = isHome
-    ? '网络概览'
+    ? tr(locale, '网络概览', 'Overview')
     : isNewTab
-      ? '新标签页'
+      ? tr(locale, '新标签页', 'New Tab')
       : isProbe
-        ? '连通诊断 / MTR'
+        ? tr(locale, '连通诊断 / MTR', 'Probe / MTR')
         : isSettings
-          ? '设置与更新'
+          ? tr(locale, '设置与更新', 'Settings')
           : isExtensions
-            ? '扩展中心'
+            ? tr(locale, '扩展中心', 'Extensions')
             : isDesktop
-            ? native
-              ? '本机能力与下载'
-              : '客户端专属'
-            : activeTool
-              ? activeTool.shortTitle
-              : activeModule
-                ? activeModule.title
-                : '工具箱';
+              ? native
+                ? tr(locale, '本机能力与下载', 'Native & Downloads')
+                : tr(locale, '客户端专属', 'Desktop Client')
+              : activeTool
+                ? localizeTool(activeTool, locale).shortTitle
+                : activeModule
+                  ? localizeModule(activeModule, locale).title
+                  : tr(locale, '工具箱', 'Toolbox');
 
   return (
     <div className="app-shell">
@@ -269,12 +272,12 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
               NetPulse
               <span className="brand-tag">{native ? 'v3' : 'Web'}</span>
             </div>
-            <div className="brand-sub">网络诊断与运维工作台</div>
+            <div className="brand-sub">{tr(locale, '网络诊断与运维工作台', 'NetOps & Diagnostics Workbench')}</div>
           </div>
         </a>
 
         <nav className="sidebar-nav">
-          <div className="nav-group-label">常用直达</div>
+          <div className="nav-group-label">{tr(locale, '常用直达', 'Quick Access')}</div>
           <a
             href="#/"
             className={`nav-item${isHome ? ' active' : ''}`}
@@ -282,8 +285,8 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
             onMouseDown={(e) => navMiddleClick(e, '/')}
           >
             <Home size={16} />
-            <span>{native ? '网络概览' : '概览与 IPv6'}</span>
-            {!native && <span className="nav-dot" title="纯静态在线" />}
+            <span>{native ? tr(locale, '网络概览', 'Overview') : tr(locale, '概览与 IPv6', 'Overview & IPv6')}</span>
+            {!native && <span className="nav-dot" title={tr(locale, '纯静态在线', 'Static Web')} />}
           </a>
           <a
             href="#/probe"
@@ -292,7 +295,7 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
             onMouseDown={(e) => navMiddleClick(e, '/probe')}
           >
             <Activity size={16} />
-            <span>连通诊断 / MTR</span>
+            <span>{tr(locale, '连通诊断 / MTR', 'Probe / MTR')}</span>
             <span className="nav-count">{native ? 'MTR' : 'Ping'}</span>
           </a>
           {native && (
@@ -304,9 +307,9 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
                 onMouseDown={(e) => navMiddleClick(e, '/tools/terminal')}
               >
                 <Terminal size={16} />
-                <span>运维终端</span>
+                <span>{tr(locale, '运维终端', 'Ops Terminal')}</span>
                 <span className="nav-count" style={liveTermAct?.active ? { color: 'var(--ok)', fontWeight: 700 } : undefined}>
-                  {liveTermAct?.active ? liveTermAct.label || '在线' : 'SSH'}
+                  {liveTermAct?.active ? liveTermAct.label || tr(locale, '在线', 'Live') : 'SSH'}
                 </span>
               </a>
               <a
@@ -316,8 +319,14 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
                 onMouseDown={(e) => navMiddleClick(e, '/tools/monitor')}
               >
                 <BellRing size={16} />
-                <span>掉线监控</span>
-                <span className="nav-count">{monitorRunning ? (monDown > 0 ? `${monDown}异常` : '运行中') : '待机'}</span>
+                <span>{tr(locale, '掉线监控', 'Outage Monitor')}</span>
+                <span className="nav-count">
+                  {monitorRunning
+                    ? monDown > 0
+                      ? tr(locale, `${monDown}异常`, `${monDown} Down`)
+                      : tr(locale, '运行中', 'Running')
+                    : tr(locale, '待机', 'Idle')}
+                </span>
               </a>
             </>
           )}
@@ -329,12 +338,12 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
               onMouseDown={(e) => navMiddleClick(e, '/tools/text-editor')}
             >
               <FilePenLine size={16} />
-              <span>文本编辑器</span>
-              <span className="nav-count">扩展</span>
+              <span>{tr(locale, '文本编辑器', 'Text Editor')}</span>
+              <span className="nav-count">{tr(locale, '扩展', 'Ext')}</span>
             </a>
           )}
 
-          <div className="nav-group-label">功能分类 · 6 类</div>
+          <div className="nav-group-label">{tr(locale, '功能分类 · 6 类', 'Categories · 6')}</div>
           <a
             href="#/toolbox"
             className={`nav-item${isToolbox && !route.moduleFilter ? ' active' : ''}`}
@@ -342,10 +351,11 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
             onMouseDown={(e) => navMiddleClick(e, '/toolbox')}
           >
             <LayoutGrid size={16} />
-            <span>全部工具</span>
+            <span>{tr(locale, '全部工具', 'All Tools')}</span>
             <span className="nav-count">{WEB_TOOLS.length + 1}</span>
           </a>
-          {TOOL_MODULES.map((m) => {
+          {TOOL_MODULES.map((rawMod) => {
+            const m = localizeModule(rawMod, locale);
             const baseCount = WEB_TOOLS.filter((t) => t.module === m.id).length;
             const displayCount = m.id === 'diag' ? baseCount + 1 : baseCount;
             const active = (isToolbox && route.moduleFilter === m.id) || activeTool?.module === m.id || (m.id === 'diag' && isProbe);
@@ -356,7 +366,7 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
                 className={`nav-item${active ? ' active' : ''}`}
                 onClick={(e) => navClick(e, '/toolbox', m.id)}
                 onMouseDown={(e) => navMiddleClick(e, '/toolbox', m.id)}
-                title={`${m.title}（中键或 Ctrl+点击在新标签打开）`}
+                title={m.title}
               >
                 <span
                   style={{
@@ -375,7 +385,7 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
             );
           })}
 
-          <div className="nav-group-label">系统与更多</div>
+          <div className="nav-group-label">{tr(locale, '系统与更多', 'System & More')}</div>
           <a
             href="#/tools/cutover-clock"
             className={`nav-item${toolId === 'cutover-clock' ? ' active' : ''}`}
@@ -383,7 +393,7 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
             onMouseDown={(e) => navMiddleClick(e, '/tools/cutover-clock')}
           >
             <Clock size={16} />
-            <span>割接时钟</span>
+            <span>{tr(locale, '割接时钟', 'Cutover Clock')}</span>
             <span className="nav-count mono" style={{ fontVariantNumeric: 'tabular-nums' }}>
               {clock.countdown.active ? clock.countdownDisplay.replace(' ', '') : topClock.time.slice(0, 8)}
             </span>
@@ -395,7 +405,7 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
             onMouseDown={(e) => navMiddleClick(e, '/extensions')}
           >
             <Puzzle size={16} />
-            <span>扩展中心</span>
+            <span>{tr(locale, '扩展中心', 'Extensions')}</span>
             <span className="nav-count">{enabledExtCount}</span>
           </a>
           <a
@@ -405,12 +415,12 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
             onMouseDown={(e) => navMiddleClick(e, '/settings')}
           >
             <Settings size={16} />
-            <span>设置与更新</span>
+            <span>{tr(locale, '设置与更新', 'Settings')}</span>
           </a>
           {!native && (
             <a href="#/desktop" className={`nav-item${isDesktop ? ' active' : ''}`} onClick={(e) => navClick(e, '/desktop')}>
               <Download size={16} />
-              <span>客户端专属</span>
+              <span>{tr(locale, '客户端专属', 'Desktop Apps')}</span>
               <span className="nav-count">{CLIENT_VERSION}</span>
             </a>
           )}
@@ -420,12 +430,30 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
           {!native && (
             <a href={RELEASES_URL} target="_blank" rel="noreferrer" className="sidebar-download">
               <Download size={14} />
-              下载桌面 / 手机客户端
+              {tr(locale, '下载桌面 / 手机客户端', 'Download Native Apps')}
             </a>
           )}
           <div className="sidebar-meta">
-            <span>{native ? '本地直连 · 零上传' : '纯静态 · 零上传'}</span>
-            <span className="mono">{WEB_VERSION}</span>
+            <span>{native ? tr(locale, '本地直连 · 零上传', 'Local · Offline-First') : tr(locale, '纯静态 · 零上传', 'Static · Zero-Upload')}</span>
+            <div className="row" style={{ gap: 6 }}>
+              <button
+                type="button"
+                onClick={toggleLocale}
+                title={tr(locale, 'Switch UI to English', '切换界面为简体中文')}
+                style={{
+                  border: '1px solid var(--border)',
+                  background: 'var(--surface-2)',
+                  color: 'var(--ink-2)',
+                  borderRadius: 6,
+                  padding: '1px 5px',
+                  fontSize: 10.5,
+                  fontWeight: 700,
+                }}
+              >
+                {locale === 'en' ? '中' : 'EN'}
+              </button>
+              <span className="mono">{WEB_VERSION}</span>
+            </div>
           </div>
         </div>
       </aside>
@@ -564,7 +592,7 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
             </Tooltip>
             <button type="button" className="search-trigger search-trigger-compact" onClick={() => setPaletteOpen(true)} aria-label="搜索工具">
               <Search size={14} />
-              <span className="search-text">搜索工具...</span>
+              <span className="search-text">{tr(locale, '搜索工具...', 'Search tools...')}</span>
               <kbd>{isMac ? '⌘K' : 'Ctrl K'}</kbd>
             </button>
             <Tooltip content={privacy ? '已开启隐私脱敏（点击恢复真实 IP）' : '一键隐私脱敏（隐藏公网 IP）'} placement="bottom">
@@ -596,17 +624,17 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
       <nav className={`mobile-nav${native ? ' mobile-nav-5' : ''}`} aria-label="移动端底部导航">
         <a href="#/" className={`mobile-nav-tile${isHome ? ' active' : ''}`} onClick={(e) => navClick(e, '/', undefined, true)}>
           <Home size={18} />
-          <span>概览</span>
+          <span>{tr(locale, '概览', 'Home')}</span>
         </a>
         {native && (
           <a href="#/tools/lan-scan" className={`mobile-nav-tile${toolId === 'lan-scan' ? ' active' : ''}`} onClick={(e) => navClick(e, '/tools/lan-scan', undefined, true)}>
             <Radar size={18} />
-            <span>局域网</span>
+            <span>{tr(locale, '局域网', 'LAN')}</span>
           </a>
         )}
         <a href="#/probe" className={`mobile-nav-tile${isProbe ? ' active' : ''}`} onClick={(e) => navClick(e, '/probe', undefined, true)}>
           <Activity size={18} />
-          <span>诊断</span>
+          <span>{tr(locale, '诊断', 'Probe')}</span>
         </a>
         <a
           href="#/toolbox"
@@ -614,11 +642,11 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
           onClick={(e) => navClick(e, '/toolbox', undefined, true)}
         >
           <LayoutGrid size={18} />
-          <span>工具箱</span>
+          <span>{tr(locale, '工具箱', 'Tools')}</span>
         </a>
         <a href="#/settings" className={`mobile-nav-tile${isSettings ? ' active' : ''}`} onClick={(e) => navClick(e, '/settings', undefined, true)}>
           <Settings size={18} />
-          <span>设置</span>
+          <span>{tr(locale, '设置', 'Settings')}</span>
         </a>
       </nav>
 

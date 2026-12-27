@@ -20,6 +20,7 @@ import {
   type BackupCategoryId,
 } from '../utils/workspaceBackup';
 import { useApp } from '../context/AppContext';
+import { tr } from '../utils/i18n';
 import {
   installAndroidApk,
   isMobileNative,
@@ -51,7 +52,7 @@ function applyMirrorToUrl(officialUrl: string, mirrorPrefix: string): string {
 }
 
 export const SettingsPage: React.FC = () => {
-  const { theme, toggleTheme, privacy, togglePrivacy, toast } = useApp();
+  const { theme, toggleTheme, locale, setLocale, density, setDensity, privacy, togglePrivacy, toast } = useApp();
   const native = isTauriNative();
 
   const [runtime, setRuntime] = useState<RuntimeInfo | null>(null);
@@ -288,29 +289,61 @@ export const SettingsPage: React.FC = () => {
   return (
     <div className="stack">
       <PageHeader
-        title="设置与更新"
-        subtitle="主题偏好、隐私脱敏、代理设置与应用内更新"
+        title={tr(locale, '设置与更新', 'Settings & Updates')}
+        subtitle={tr(locale, '语言、界面密度、主题偏好、隐私脱敏、代理设置与应用内更新', 'Language, UI density, theme, privacy masking, proxy & in-app updater')}
         badge={<Pill tone="accent" mono>{runtime ? `v${runtime.appVersion}` : WEB_VERSION}</Pill>}
       />
 
       <div className="card">
-        <div style={{ fontWeight: 700, fontSize: 15, marginBottom: 12 }}>界面与隐私</div>
+        <div style={{ fontWeight: 700, fontSize: 15, marginBottom: 12 }}>{tr(locale, '界面、语言与隐私', 'Appearance, Language & Privacy')}</div>
         <div className="row-wrap" style={{ justifyContent: 'space-between', padding: '8px 0', borderBottom: '1px solid var(--border)' }}>
           <div>
-            <div style={{ fontWeight: 600, fontSize: 13.5 }}>外观主题</div>
-            <div style={{ fontSize: 12, color: 'var(--muted)' }}>浅色极简 / 深色监控双主题实时切换</div>
+            <div style={{ fontWeight: 600, fontSize: 13.5 }}>{tr(locale, '界面语言 / Language', 'Language / 界面语言')}</div>
+            <div style={{ fontSize: 12, color: 'var(--muted)' }}>{tr(locale, '即时切换简体中文 / English 导航与核心工具界面', 'Switch navigation, overview, toolbox and core UI between Chinese and English')}</div>
+          </div>
+          <div className="seg">
+            <button type="button" className={`seg-btn${locale === 'zh-CN' ? ' active' : ''}`} onClick={() => setLocale('zh-CN')}>
+              简体中文
+            </button>
+            <button type="button" className={`seg-btn${locale === 'en' ? ' active' : ''}`} onClick={() => setLocale('en')}>
+              English
+            </button>
+          </div>
+        </div>
+        <div className="row-wrap" style={{ justifyContent: 'space-between', padding: '8px 0', borderBottom: '1px solid var(--border)' }}>
+          <div>
+            <div style={{ fontWeight: 600, fontSize: 13.5 }}>{tr(locale, '界面密度', 'UI Density')}</div>
+            <div style={{ fontSize: 12, color: 'var(--muted)' }}>{tr(locale, '紧凑模式缩小卡片与表格留白，适合高密度监控与笔记本小屏', 'Compact mode reduces card and table padding for denser NOC monitoring views')}</div>
+          </div>
+          <div className="seg">
+            <button type="button" className={`seg-btn${density === 'comfortable' ? ' active' : ''}`} onClick={() => setDensity('comfortable')}>
+              {tr(locale, '标准舒适', 'Standard')}
+            </button>
+            <button type="button" className={`seg-btn${density === 'compact' ? ' active' : ''}`} onClick={() => setDensity('compact')}>
+              {tr(locale, '紧凑监控', 'Compact')}
+            </button>
+          </div>
+        </div>
+        <div className="row-wrap" style={{ justifyContent: 'space-between', padding: '8px 0', borderBottom: '1px solid var(--border)' }}>
+          <div>
+            <div style={{ fontWeight: 600, fontSize: 13.5 }}>{tr(locale, '外观主题', 'Color Theme')}</div>
+            <div style={{ fontSize: 12, color: 'var(--muted)' }}>{tr(locale, '浅色极简 / 深色监控双主题实时切换', 'Switch between minimal Light and NOC Dark themes')}</div>
           </div>
           <button type="button" className="btn btn-sm" onClick={toggleTheme}>
-            当前：{theme === 'light' ? '浅色' : '深色'}（点击切换）
+            {tr(
+              locale,
+              `当前：${theme === 'light' ? '浅色' : '深色'}（点击切换）`,
+              `Current: ${theme === 'light' ? 'Light' : 'Dark'} (Toggle)`,
+            )}
           </button>
         </div>
         <div className="row-wrap" style={{ justifyContent: 'space-between', padding: '8px 0', borderBottom: native && !isMobileOs ? '1px solid var(--border)' : undefined }}>
           <div>
-            <div style={{ fontWeight: 600, fontSize: 13.5 }}>全局隐私脱敏</div>
-            <div style={{ fontSize: 12, color: 'var(--muted)' }}>隐藏公网 IP、归属地等敏感字段，适合截屏与演示</div>
+            <div style={{ fontWeight: 600, fontSize: 13.5 }}>{tr(locale, '全局隐私脱敏', 'Global Privacy Mask')}</div>
+            <div style={{ fontSize: 12, color: 'var(--muted)' }}>{tr(locale, '隐藏公网 IP、归属地与 ASN 等敏感字段，适合截屏与演示', 'Mask public IPv4/IPv6, location and ASN for safe screen sharing')}</div>
           </div>
           <button type="button" className="btn btn-sm" onClick={togglePrivacy}>
-            {privacy ? '已开启脱敏' : '未开启'}
+            {privacy ? tr(locale, '已开启脱敏', 'Masking On') : tr(locale, '未开启', 'Off')}
           </button>
         </div>
         {native && !isMobileOs && (

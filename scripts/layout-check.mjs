@@ -453,6 +453,34 @@ async function main() {
     assert.equal(splitCheck.hasExitDiff, true, 'TextEditor inline diff mode did not activate');
     assert.equal(splitCheck.diffOverflow, false, 'TextEditor inline diff mode caused horizontal overflow');
 
+    // Verify Bilingual English switch + Compact NOC density mode on Settings -> Overview with zero overflow
+    await waitForRouteSettled(cdp.evaluate, '#/settings');
+    const i18nCheck = await cdp.evaluate(`(async () => {
+      const findBtn = (label) => Array.from(document.querySelectorAll('button')).find((b) => b.textContent?.trim() === label);
+      const enBtn = findBtn('English');
+      const compactBtn = findBtn('Compact') || findBtn('紧凑监控');
+      if (!enBtn || !compactBtn) return { ok: false, reason: 'locale/density controls missing' };
+      enBtn.click();
+      await new Promise((r) => setTimeout(r, 120));
+      (findBtn('Compact') || compactBtn).click();
+      await new Promise((r) => setTimeout(r, 150));
+      const lang = document.documentElement.lang;
+      const density = document.documentElement.getAttribute('data-density');
+      const heading = document.querySelector('.page-title')?.textContent?.trim() || '';
+      const overflow = document.documentElement.scrollWidth > window.innerWidth + 1;
+      // restore default Chinese + Standard density
+      findBtn('简体中文')?.click();
+      await new Promise((r) => setTimeout(r, 100));
+      (findBtn('标准舒适') || findBtn('Standard'))?.click();
+      await new Promise((r) => setTimeout(r, 100));
+      return { ok: true, lang, density, heading, overflow };
+    })()`);
+    assert.equal(i18nCheck.ok, true, `i18n/density check failed: ${JSON.stringify(i18nCheck)}`);
+    assert.equal(i18nCheck.lang, 'en', `Expected document.lang === 'en', got ${i18nCheck.lang}`);
+    assert.equal(i18nCheck.density, 'compact', `Expected data-density === 'compact', got ${i18nCheck.density}`);
+    assert.ok(i18nCheck.heading.includes('Settings'), `Expected English Settings heading, got "${i18nCheck.heading}"`);
+    assert.equal(i18nCheck.overflow, false, 'English + Compact mode caused horizontal overflow');
+
     assert.equal(
       cdp.exceptions.length,
       0,

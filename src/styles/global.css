@@ -2342,3 +2342,40 @@ table.shark-table td:last-child {
     flex-shrink: 0;
   }
 }
+
+/* ==================== Compact NOC UI Density ==================== */
+[data-density='compact'] {
+  --topbar-h: 50px;
+}
+[data-density='compact'] .content-wrap {
+  padding-top: 14px;
+  padding-bottom: 24px;
+}
+[data-density='compact'] .stack {
+  gap: 10px;
+}
+[data-density='compact'] .card {
+  padding: 12px 14px;
+  border-radius: 12px;
+}
+[data-density='compact'] .hero-card {
+  padding: 15px 17px;
+  border-radius: 14px;
+}
+[data-density='compact'] .nav-item {
+  padding: 6px 10px;
+  font-size: 12.8px;
+}
+[data-density='compact'] .tool-card,
+[data-density='compact'] .tool-sub-card {
+  padding: 11px 12px;
+  gap: 6px;
+}
+[data-density='compact'] .mod-hub-card {
+  padding: 13px 15px;
+}
+[data-density='compact'] .np-table th,
+[data-density='compact'] .np-table td {
+  padding: 6px 9px;
+  font-size: 12.2px;
+}

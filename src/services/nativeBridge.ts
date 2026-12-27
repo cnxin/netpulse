@@ -7,6 +7,7 @@ export function isTauriNative(): boolean {
 export interface NetPulseAndroidBridge {
   openExternalUrl?: (url: string) => boolean;
   installApk?: (filePath: string) => string;
+  setSystemBarTheme?: (isDark: boolean) => void;
 }
 
 export function getAndroidBridge(): NetPulseAndroidBridge | null {

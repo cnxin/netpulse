@@ -686,6 +686,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   useEffect(() => {
     document.documentElement.setAttribute('data-theme', theme);
     writeStorage('np_web_theme', theme);
+    const isDark = theme === 'dark';
+    const themeColor = isDark ? '#121c31' : '#ffffff';
+    let meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
+    if (!meta) {
+      meta = document.createElement('meta');
+      meta.name = 'theme-color';
+      document.head.appendChild(meta);
+    }
+    meta.content = themeColor;
+    try {
+      const bridge = (window as unknown as { NetPulseAndroid?: { setSystemBarTheme?: (dark: boolean) => void } }).NetPulseAndroid;
+      bridge?.setSystemBarTheme?.(isDark);
+    } catch {
+      // ignore non-Android platforms
+    }
   }, [theme]);
 
   useEffect(() => {

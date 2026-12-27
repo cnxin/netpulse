@@ -790,6 +790,8 @@ button {
   color: var(--ink-2);
   font-size: 12px;
   font-weight: 600;
+  white-space: nowrap;
+  flex-shrink: 0;
   transition: all 0.14s ease;
 }
 .chip:hover {
@@ -1601,6 +1603,9 @@ table.shark-table td:last-child {
   text-align: center;
   white-space: nowrap;
   padding: 6px 8px;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* Clean 4-Metric Symmetric KPI Strip */
@@ -1835,6 +1840,13 @@ table.shark-table td:last-child {
   transform: translateY(-1px);
   text-decoration: none;
 }
+.tool-sub-title {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--ink);
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
 .tool-sub-desc {
   font-size: 12px;
   color: var(--muted);
@@ -1935,7 +1947,8 @@ table.shark-table td:last-child {
     display: none;
   }
   .seg-3,
-  .seg-3.seg-2 {
+  .seg-3.seg-2,
+  .seg-3.seg-4 {
     max-width: 100%;
   }
 }
@@ -2006,6 +2019,17 @@ table.shark-table td:last-child {
 .matrix-legend.removed { background: var(--err-soft); border-color: var(--err); }
 
 @media (max-width: 640px) {
+  .tool-sub-grid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 10px;
+  }
+  .seg-3.seg-4 {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .seg-3 .seg-btn {
+    padding: 7px 6px;
+    font-size: 12.5px;
+  }
   .matrix-grid {
     grid-template-columns: repeat(8, minmax(0, 1fr));
     gap: 4px;
@@ -2203,11 +2227,42 @@ table.shark-table td:last-child {
   border-color: var(--accent-border);
 }
 
-@media (max-width: 768px) {
+@media (max-width: 899px) {
+  .topbar {
+    padding: env(safe-area-inset-top) 10px 0;
+    gap: 6px;
+    overflow: hidden;
+  }
   .topbar-tabs {
     display: none;
   }
   .topbar-mobile-title {
     display: block;
+    flex: 1;
+    min-width: 0;
+  }
+  .topbar-right {
+    gap: 4px;
+    flex-shrink: 0;
+    min-width: 0;
+  }
+  .topbar-pill {
+    height: 30px;
+    padding: 0 8px;
+    font-size: 11.5px;
+    gap: 4px;
+  }
+  .search-trigger,
+  .search-trigger-compact {
+    width: 32px;
+    height: 32px;
+    padding: 0;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+  .topbar .icon-btn {
+    width: 32px;
+    height: 32px;
+    flex-shrink: 0;
   }
 }

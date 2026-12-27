@@ -2,6 +2,19 @@
 
 本文件记录 **NetPulse** 每个版本的变更内容；GitHub Actions 在检测到版本升级时会自动生成对应标签的 GitHub Release 与全平台产物及校验文件。
 
+## v3.0.1 — 2026-12-27
+
+### 移动端窄屏排版全面修复与 Android 系统状态栏浅/深色自适应
+- **修复工具箱模块页在手机端功能名称被挤压不可见（`ToolboxPage` + `global.css`）**：
+  - 将工具卡片重构为防挤压双行头部布局（首行图标 + 运行模式徽章与固定按钮，次行全宽加粗工具名称 + 描述），并在 `<= 640px` 手机屏幕自动切换为单列全宽卡片，彻底消除功能名称被挤成单字或裁切的问题。
+- **修复连通诊断 4 项分段栏「路由追踪 / MTR」超出边框（`global.css`）**：
+  - `.seg-3.seg-4` 在窄屏（`<= 640px`）自动折叠为对称 2×2 网格，并为分段按钮与 `.chip` 胶囊补充防溢出与防折字保护，确保所有按钮完整收敛在容器边框内。
+- **修复移动端顶栏主题切换按钮被右边界裁切及触屏悬浮提示残留遮挡（`global.css` + `Tooltip.tsx`）**：
+  - 修正移动端样式层叠顺序，消除 `.search-trigger-compact` 的 `176px` 宽度覆盖导致右侧图标被顶出屏幕边缘的问题，并恢复移动端页面标题显示；
+  - 在触屏设备上自动禁用点击触发的悬浮 Tooltip（仅桌面鼠标悬停与键盘焦点显示），避免点击切换主题时黑色提示框遮挡相邻按钮。
+- **修复 Android 浅色主题下系统状态栏图标白底白字看不清（`MainActivity.kt` + `themes.xml` + `AppContext` + `index.html`）**：
+  - 在 Android `themes.xml` 默认启用 `android:windowLightStatusBar` 与浅色系统栏背景，并在 `MainActivity.kt` 新增 `NetPulseAndroid.setSystemBarTheme(isDark)` 桥接接口（调用 `WindowCompat.getInsetsController` 实时同步状态栏与导航栏明暗图标及配色，兼顾 Android 7–16 与主流国产 ROM），随浅/深色主题切换实时生效；同步动态更新 `<meta name="theme-color">`，Android `versionCode` 升级至 `3000101`。
+
 ## v3.0.0 — 2026-12-27
 
 ### NetPulse v3.0 正式发布：Rust + Tauri v2 五端同源架构、模块化扩展平台与官方文本编辑器

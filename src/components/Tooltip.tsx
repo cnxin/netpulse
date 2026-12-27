@@ -27,8 +27,14 @@ export const Tooltip: React.FC<{
   const [open, setOpen] = useState(false);
   const arrowRef = useRef<SVGSVGElement | null>(null);
 
+  const isTouchPrimary =
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    !window.matchMedia('(hover: hover) and (pointer: fine)').matches;
+  const effectiveDisabled = disabled || isTouchPrimary;
+
   const { refs, floatingStyles, context } = useFloating({
-    open: !disabled && open,
+    open: !effectiveDisabled && open,
     onOpenChange: setOpen,
     placement,
     strategy: 'fixed',
@@ -41,8 +47,8 @@ export const Tooltip: React.FC<{
     ],
   });
 
-  const hover = useHover(context, { move: false, delay: { open: delay, close: 40 } });
-  const focus = useFocus(context);
+  const hover = useHover(context, { mouseOnly: true, move: false, delay: { open: delay, close: 40 } });
+  const focus = useFocus(context, { visibleOnly: true });
   const dismiss = useDismiss(context);
   const role = useRole(context, { role: 'tooltip' });
   const { getReferenceProps, getFloatingProps } = useInteractions([hover, focus, dismiss, role]);
@@ -50,7 +56,7 @@ export const Tooltip: React.FC<{
   const childRef = (children as unknown as { ref?: React.Ref<HTMLElement> }).ref ?? null;
   const mergedRef = useMergeRefs([refs.setReference, childRef]);
 
-  if (disabled || !content) return children;
+  if (effectiveDisabled || !content) return children;
 
   return (
     <>

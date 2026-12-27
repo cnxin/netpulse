@@ -189,14 +189,9 @@ export const ToolboxPage: React.FC = () => {
       >
         {hasDot(t) && <span className="tool-update-dot" title="近期已升级（点击进入后消除）" aria-label="近期已升级" />}
         <div className="row" style={{ justifyContent: 'space-between', gap: 8 }}>
-          <div className="row" style={{ gap: 10, minWidth: 0, flex: 1 }}>
-            <span className={`tool-icon ${t.tone}`}>
-              <ToolGlyph id={t.id} size={17} />
-            </span>
-            <span className="tool-card-title" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-              {t.title}
-            </span>
-          </div>
+          <span className={`tool-icon ${t.tone}`}>
+            <ToolGlyph id={t.id} size={17} />
+          </span>
           <div className="row" style={{ gap: 4, flexShrink: 0 }}>
             <Pill tone={t.mode === 'native' ? 'accent' : t.mode === 'offline' ? 'ok' : 'neutral'} sq>
               {t.mode === 'offline' ? '纯离线' : t.mode === 'native' ? '本地直连' : '联网'}
@@ -217,6 +212,7 @@ export const ToolboxPage: React.FC = () => {
             </button>
           </div>
         </div>
+        <div className="tool-sub-title">{t.title}</div>
         <div className="tool-sub-desc">{t.subtitle}</div>
       </a>
     );
@@ -295,18 +291,14 @@ export const ToolboxPage: React.FC = () => {
               }}
             >
               <div className="row" style={{ justifyContent: 'space-between', gap: 8 }}>
-                <div className="row" style={{ gap: 10, minWidth: 0, flex: 1 }}>
-                  <span className="tool-icon accent"><Activity size={17} /></span>
-                  <span className="tool-card-title" style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                    连通诊断 (Ping / TCPing / MTR)
-                  </span>
-                </div>
+                <span className="tool-icon accent"><Activity size={17} /></span>
                 <div className="row" style={{ gap: 4, flexShrink: 0 }}>
                   <Pill tone="accent" sq>核心诊断</Pill>
                   <button
                     type="button"
                     className={`tool-pin-btn${isToolPinned('probe') ? ' pinned' : ''}`}
                     title={isToolPinned('probe') ? '取消固定到首页概览' : '固定到首页概览'}
+                    aria-label={isToolPinned('probe') ? '取消固定到首页概览' : '固定到首页概览'}
                     onClick={(e) => {
                       e.preventDefault();
                       e.stopPropagation();
@@ -319,7 +311,8 @@ export const ToolboxPage: React.FC = () => {
                   </button>
                 </div>
               </div>
-              <div className="tool-sub-desc">真 ICMP Ping、任意端口 TCPing 与 WinMTR 级持续实时多跳 MTR 分析</div>
+              <div className="tool-sub-title">连通诊断 (Ping / TCPing / MTR)</div>
+              <div className="tool-sub-desc">真实 ICMP Ping、任意端口 TCPing 与持续实时多跳 MTR 分析</div>
             </a>
           )}
           {moduleTools.map(renderToolCard)}

@@ -2,6 +2,18 @@
 
 本文件记录 **NetPulse** 每个版本的变更内容；GitHub Actions 在检测到版本升级时会自动生成对应标签的 GitHub Release 与全平台产物及校验文件。
 
+## v3.2.0 — 2026-12-27
+
+### 首屏打包瘦身（主入口按需拆分）与官方文本编辑器双栏分屏 / 实时逐行 Diff 合并
+- **首屏冷启动体积大幅瘦身（`App.tsx` + `Layout.tsx` + `vite.config.ts`）**：
+  - 将 `ProbePage`、`ToolboxPage`、`SettingsPage`、`ExtensionsPage`、`PluginRunnerPage`、`DesktopPage`、`NewTabPage` 与 `CommandPalette`（`Ctrl+K` 面板）全部切换为按需懒加载，仅保留首屏「网络概览」同步直出；
+  - 将 `@dnd-kit/*`、`@floating-ui/react + sonner + cmdk`、`@codemirror/*` 与 `@xterm/*` 拆分为独立可长效缓存的供应商分包，显著降低移动端 WebView 与纯静态 Web 首次加载解析耗时。
+- **官方文本与配置编辑器升级（`TextEditorPage.tsx`）**：
+  - **双栏分屏编辑（「分屏」）**：支持左右双独立 CodeMirror 6 实例对照修改两个打开的文档标签；仅打开单个文档时一键自动生成可编辑右栏对比副本，窄屏下自动纵向堆叠不溢出；
+  - **编辑器内多标签实时对比与逐行合并（「实时对比」）**：实时高亮左右标签的新增/删除/修改行并统计变更数，支持单行 `←`（右→左采纳）与 `→`（左→右同步）原地合并，以及一键交换左右或切回分屏继续编辑。
+- **自动化布局守卫扩展（`scripts/layout-check.mjs`）**：
+  - 新增桌面端文本编辑器「分屏双实例渲染 + 实时对比模式」自动巡检与零横向溢出断言；Android `versionCode` 升级至 `3000120`。
+
 ## v3.1.0 — 2026-12-27
 
 ### 扩展平台 Phase 2、首批官方实用 `.nppkg` 扩展、CLI 规则包互通与移动端深度打磨

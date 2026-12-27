@@ -5,13 +5,14 @@ import { PluginProvider } from './context/PluginContext';
 import { TabScopeProvider } from './context/TabScopeContext';
 import { Layout } from './components/Layout';
 import { OverviewPage } from './pages/OverviewPage';
-import { ProbePage } from './pages/ProbePage';
-import { ToolboxPage } from './pages/ToolboxPage';
-import { DesktopPage } from './pages/DesktopPage';
-import { SettingsPage } from './pages/SettingsPage';
-import { NewTabPage } from './pages/NewTabPage';
-import { ExtensionsPage } from './pages/ExtensionsPage';
-import { PluginRunnerPage } from './pages/PluginRunnerPage';
+
+const ProbePage = lazy(() => import('./pages/ProbePage').then((m) => ({ default: m.ProbePage })));
+const ToolboxPage = lazy(() => import('./pages/ToolboxPage').then((m) => ({ default: m.ToolboxPage })));
+const DesktopPage = lazy(() => import('./pages/DesktopPage').then((m) => ({ default: m.DesktopPage })));
+const SettingsPage = lazy(() => import('./pages/SettingsPage').then((m) => ({ default: m.SettingsPage })));
+const NewTabPage = lazy(() => import('./pages/NewTabPage').then((m) => ({ default: m.NewTabPage })));
+const ExtensionsPage = lazy(() => import('./pages/ExtensionsPage').then((m) => ({ default: m.ExtensionsPage })));
+const PluginRunnerPage = lazy(() => import('./pages/PluginRunnerPage').then((m) => ({ default: m.PluginRunnerPage })));
 
 const DnsPage = lazy(() => import('./pages/tools/DnsPage').then((m) => ({ default: m.DnsPage })));
 const SiteCheckPage = lazy(() => import('./pages/tools/SiteCheckPage').then((m) => ({ default: m.SiteCheckPage })));
@@ -152,7 +153,7 @@ const WorkspaceTabPane: React.FC<{
       aria-hidden={!isActive}
     >
       <TabScopeProvider value={scopeValue}>
-        <Suspense fallback={<div className="card"><div className="empty-state">加载工具模块中...</div></div>}>
+        <Suspense fallback={<div className="card" data-loading="true"><div className="empty-state">加载工具模块中...</div></div>}>
           {renderPathPage(tab.path)}
         </Suspense>
       </TabScopeProvider>

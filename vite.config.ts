@@ -17,9 +17,20 @@ export default defineConfig({
       output: {
         manualChunks: {
           react: ['react', 'react-dom'],
+          dnd: ['@dnd-kit/core', '@dnd-kit/sortable', '@dnd-kit/modifiers', '@dnd-kit/utilities'],
+          'ui-overlay': ['@floating-ui/react', 'sonner', 'cmdk'],
           icons: ['lucide-react'],
           table: ['@tanstack/react-table'],
           datepicker: ['react-day-picker'],
+          codemirror: [
+            '@codemirror/state',
+            '@codemirror/view',
+            '@codemirror/commands',
+            '@codemirror/search',
+            '@codemirror/language',
+            '@lezer/highlight',
+          ],
+          xterm: ['@xterm/xterm', '@xterm/addon-fit'],
         },
       },
     },

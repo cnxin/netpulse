@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useState } from 'react';
 import {
   DndContext,
   DragOverlay,
@@ -54,9 +54,10 @@ import {
 import { useApp, type TabActivity, type WorkbenchTab } from '../context/AppContext';
 import { formatClockInZone, useClock } from '../context/ClockContext';
 import { usePlugins } from '../context/PluginContext';
-import { CommandPalette } from './CommandPalette';
 import { Tooltip } from './Tooltip';
 import { ToolGlyph } from './ui';
+
+const CommandPalette = lazy(() => import('./CommandPalette').then((m) => ({ default: m.CommandPalette })));
 
 const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent);
 
@@ -155,6 +156,7 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
     canGoBack,
     navigate,
     goBack,
+    paletteOpen,
     setPaletteOpen,
     monitorRunning,
     monitorTargets,
@@ -620,7 +622,11 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
         </a>
       </nav>
 
-      <CommandPalette />
+      {paletteOpen && (
+        <Suspense fallback={null}>
+          <CommandPalette />
+        </Suspense>
+      )}
       <Toaster
         theme={theme}
         position={isMobile ? 'bottom-center' : 'bottom-right'}

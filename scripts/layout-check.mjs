@@ -428,6 +428,31 @@ async function main() {
       await auditCurrentRoute(cdp.evaluate, 'desktop-1280', hash);
     }
 
+    // Verify Text Editor dual-pane split & inline live diff modes on desktop
+    await waitForRouteSettled(cdp.evaluate, '#/tools/text-editor');
+    const splitCheck = await cdp.evaluate(`(async () => {
+      const findBtn = (label) => Array.from(document.querySelectorAll('button')).find((b) => b.textContent?.trim() === label);
+      const splitBtn = findBtn('分屏');
+      const diffBtn = findBtn('实时对比');
+      if (!splitBtn || !diffBtn) return { ok: false, reason: 'split/diff buttons missing' };
+      splitBtn.click();
+      await new Promise((r) => setTimeout(r, 250));
+      const editorsInSplit = document.querySelectorAll('.cm-editor').length;
+      const splitOverflow = document.documentElement.scrollWidth > window.innerWidth + 1;
+      diffBtn.click();
+      await new Promise((r) => setTimeout(r, 250));
+      const hasExitDiff = Boolean(findBtn('退出对比'));
+      const diffOverflow = document.documentElement.scrollWidth > window.innerWidth + 1;
+      findBtn('退出对比')?.click();
+      await new Promise((r) => setTimeout(r, 150));
+      return { ok: true, editorsInSplit, splitOverflow, hasExitDiff, diffOverflow };
+    })()`);
+    assert.equal(splitCheck.ok, true, `TextEditor split/diff check failed: ${JSON.stringify(splitCheck)}`);
+    assert.equal(splitCheck.editorsInSplit, 2, `Expected 2 CodeMirror instances in split mode, got ${splitCheck.editorsInSplit}`);
+    assert.equal(splitCheck.splitOverflow, false, 'TextEditor split mode caused horizontal overflow');
+    assert.equal(splitCheck.hasExitDiff, true, 'TextEditor inline diff mode did not activate');
+    assert.equal(splitCheck.diffOverflow, false, 'TextEditor inline diff mode caused horizontal overflow');
+
     assert.equal(
       cdp.exceptions.length,
       0,

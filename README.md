@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/cnxin/netpulse/releases/latest"><img src="https://img.shields.io/badge/release-v3.1.0-2563eb?style=flat-square" alt="Release v3.1.0" /></a>
+  <a href="https://github.com/cnxin/netpulse/releases/latest"><img src="https://img.shields.io/badge/release-v3.2.0-2563eb?style=flat-square" alt="Release v3.2.0" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-10b981?style=flat-square" alt="MIT License" /></a>
   <img src="https://img.shields.io/badge/engine-Rust%20%2B%20Tauri%20v2-f97316?style=flat-square" alt="Rust + Tauri v2" />
   <img src="https://img.shields.io/badge/platforms-Win%20%7C%20macOS%20%7C%20Linux%20%7C%20Android%20%7C%20iOS%20%7C%20CLI-6366f1?style=flat-square" alt="Cross-Platform" />
@@ -78,12 +78,12 @@
 
 | 平台 | 交付产物 | 核心特性与说明 |
 | :--- | :--- | :--- |
-| **Windows x64** | `NetPulse-v3.1.0-windows-x64.exe`（绿色单文件）<br />`NetPulse-v3.1.0-windows-x64-setup.exe`（安装包） | 复用系统 WebView2，单文件约 10 MB；支持进程内原子自更新与失败回滚、系统托盘常驻、Npcap 实时抓包与发包 |
-| **macOS Apple Silicon** | `NetPulse-v3.1.0-macos-arm64.zip` | 原生 `.app` 应用包，完整桌面端网络诊断、抓包、终端、托盘通知与大文件拖拽 |
-| **Linux x86_64** | `NetPulse-v3.1.0-linux-amd64.deb`<br />`NetPulse-v3.1.0-linux-x86_64.tar.gz` | 适配 Ubuntu / Debian 及主流桌面发行版，支持 libpcap 抓包与本地文件读写 |
-| **Android arm64** | `NetPulse-v3.1.0-android.apk`（正式签名） | 移动端自适应界面；原生读取网关/DNS/Wi-Fi 链路、SSH 触屏虚拟按键、应用内校验直装升级与浅/深色状态栏自适应 |
-| **iOS arm64** | `NetPulse-v3.1.0-ios-unsigned.ipa` | 无签名 IPA，适用于自签或企业内部测试分发 |
-| **独立 CLI / TUI** | `netpulse-cli-v3.1.0-{linux-x86_64-musl,linux-aarch64-musl,windows-x64,macos-arm64}` | 零运行时依赖静态二进制；支持 `--json` / `--jsonl` / `--csv`、声明式规则包 `--rules-file` 与 9 页签全屏 `netpulse tui` |
+| **Windows x64** | `NetPulse-v3.2.0-windows-x64.exe`（绿色单文件）<br />`NetPulse-v3.2.0-windows-x64-setup.exe`（安装包） | 复用系统 WebView2，单文件约 10 MB；支持进程内原子自更新与失败回滚、系统托盘常驻、Npcap 实时抓包与发包 |
+| **macOS Apple Silicon** | `NetPulse-v3.2.0-macos-arm64.zip` | 原生 `.app` 应用包，完整桌面端网络诊断、抓包、终端、托盘通知与大文件拖拽 |
+| **Linux x86_64** | `NetPulse-v3.2.0-linux-amd64.deb`<br />`NetPulse-v3.2.0-linux-x86_64.tar.gz` | 适配 Ubuntu / Debian 及主流桌面发行版，支持 libpcap 抓包与本地文件读写 |
+| **Android arm64** | `NetPulse-v3.2.0-android.apk`（正式签名） | 移动端自适应界面；原生读取网关/DNS/Wi-Fi 链路、SSH 触屏虚拟按键、应用内校验直装升级与浅/深色状态栏自适应 |
+| **iOS arm64** | `NetPulse-v3.2.0-ios-unsigned.ipa` | 无签名 IPA，适用于自签或企业内部测试分发 |
+| **独立 CLI / TUI** | `netpulse-cli-v3.2.0-{linux-x86_64-musl,linux-aarch64-musl,windows-x64,macos-arm64}` | 零运行时依赖静态二进制；支持 `--json` / `--jsonl` / `--csv`、声明式规则包 `--rules-file` 与 9 页签全屏 `netpulse tui` |
 
 ---
 
@@ -119,7 +119,7 @@
 NetPulse v3.0 正式升级为可扩展的模块化网工平台，在左侧 **「扩展中心」** 统一管理：
 
 - **官方内置扩展 — 文本与配置编辑器（`com.netpulse.text-editor`）**：
-  - 基于 CodeMirror 6 构建，支持多标签原地编辑与草稿自动恢复、`Alt+拖拽` 矩形列块选择、`Ctrl+D` 多光标编辑、缩进与花括号代码折叠、行号区书签星标与 `F2` 跳转；
+  - 基于 CodeMirror 6 构建，支持多标签原地编辑与草稿自动恢复、**双栏分屏编辑**、**多标签实时 Diff 与逐行合并**、`Alt+拖拽` 矩形列块选择、`Ctrl+D` 多光标编辑、缩进与花括号代码折叠、行号区书签星标与 `F2` 跳转；
   - 支持普通 / 通配符 / 正则（含 `$1` 捕获组）查找替换与匹配行一键标为书签、列插入递增序号、多厂商网络配置 / JSON / YAML / INI / Shell 语法高亮；
   - 原生读写本地文本文件（最大 32 MB，自动识别并保留 UTF-8 / UTF-8 BOM / GBK / UTF-16 与 LF / CRLF 原子写回），超 32 MB 文件一键移交「大日志工作台」流式查看，并无缝联动体检 Lint、对比 Diff 与终端慢发。
 - **官方内置规则包 — 政企与等保加固规则包（`com.netpulse.rules.enterprise-baseline`）**：

@@ -1,9 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  ArrowLeftRight,
   Bookmark,
   ChevronDown,
   ChevronUp,
   Columns,
+  Columns2,
   Copy,
   FileCode2,
   FilePlus2,
@@ -37,6 +39,7 @@ import { usePlugins } from '../../context/PluginContext';
 import { isTauriNative, nativeBridge, type RecentLogFileEntry } from '../../services/nativeBridge';
 import { readStorage, writeStorage } from '../../utils/format';
 import { runTextCleanPipeline } from '../../utils/logWorkbench';
+import { computeConfigDiff, type DiffRow } from '../../utils/configDiff';
 import { writeDiffHandoff, writeLintHandoff, writeTerminalScriptHandoff } from '../../utils/terminalHelpers';
 import { Banner, PageHeader, Pill } from '../../components/ui';
 import { FileDropZone } from '../../components/FileDropZone';
@@ -142,6 +145,8 @@ export const TextEditorPage: React.FC = () => {
   const [wordWrap, setWordWrap] = useState(true);
   const [showWhitespace, setShowWhitespace] = useState(false);
   const [fontSize, setFontSize] = useState(13);
+  const [splitMode, setSplitMode] = useState<'single' | 'split' | 'diff'>('single');
+  const [secondaryId, setSecondaryId] = useState<string>('');
 
   // Panels
   const [showFind, setShowFind] = useState(false);
@@ -170,6 +175,25 @@ export const TextEditorPage: React.FC = () => {
     () => tabs.find((t) => t.id === activeId) ?? tabs[0],
     [tabs, activeId],
   );
+
+  const secondaryTab = useMemo(() => {
+    const others = tabs.filter((t) => t.id !== activeTab?.id);
+    if (others.length === 0) return null;
+    return others.find((t) => t.id === secondaryId) ?? others[0];
+  }, [tabs, activeTab?.id, secondaryId]);
+
+  const liveDiff = useMemo(() => {
+    if (splitMode !== 'diff' || !activeTab || !secondaryTab) return null;
+    return computeConfigDiff(activeTab.content, secondaryTab.content, {
+      ignoreBlank: false,
+      ignoreComments: false,
+      ignoreCase: false,
+      ignoreDynamicHeaders: false,
+      ignoreExtraWhitespace: false,
+      ignoreSecrets: false,
+      trimTrailing: false,
+    });
+  }, [splitMode, activeTab, secondaryTab]);
 
   // Persist reasonable-size drafts locally so accidental tab/window close never loses unsaved edits
   useEffect(() => {
@@ -206,6 +230,92 @@ export const TextEditorPage: React.FC = () => {
       );
     },
     [activeTab?.id],
+  );
+
+  const handleSecondaryDocChange = useCallback(
+    (next: string) => {
+      if (!secondaryTab) return;
+      const targetId = secondaryTab.id;
+      setTabs((prev) =>
+        prev.map((t) =>
+          t.id === targetId
+            ? { ...t, content: next, dirty: next !== t.savedContent }
+            : t,
+        ),
+      );
+    },
+    [secondaryTab],
+  );
+
+  const toggleSplitMode = useCallback(
+    (target: 'split' | 'diff') => {
+      if (splitMode === target) {
+        setSplitMode('single');
+        return;
+      }
+      if (!activeTab) return;
+      const existingOther = tabs.find((t) => t.id !== activeTab.id);
+      if (existingOther) {
+        setSecondaryId(existingOther.id);
+        setSplitMode(target);
+        return;
+      }
+      // Automatically spawn a companion editable copy tab so 1-click split / diff works immediately
+      const dotIdx = activeTab.title.lastIndexOf('.');
+      const copyTitle =
+        dotIdx > 0
+          ? `${activeTab.title.slice(0, dotIdx)}-对比副本${activeTab.title.slice(dotIdx)}`
+          : `${activeTab.title}-对比副本`;
+      const copyTab: EditorDocTab = {
+        id: makeTabId(),
+        title: copyTitle,
+        path: null,
+        content: activeTab.content,
+        savedContent: activeTab.content,
+        charset: activeTab.charset,
+        lineEnding: activeTab.lineEnding,
+        language: activeTab.language,
+        dirty: false,
+      };
+      setTabs((prev) => [...prev, copyTab]);
+      setSecondaryId(copyTab.id);
+      setSplitMode(target);
+      toast(`已创建右栏对比副本「${copyTitle}」，可直接分屏编辑或比对差异`);
+    },
+    [splitMode, activeTab, tabs, toast],
+  );
+
+  const applyDiffRow = useCallback(
+    (row: DiffRow, direction: 'rightToLeft' | 'leftToRight') => {
+      if (!activeTab || !secondaryTab) return;
+      const targetTab = direction === 'rightToLeft' ? activeTab : secondaryTab;
+      const targetLine = direction === 'rightToLeft' ? row.leftLine : row.rightLine;
+      const sourceText = direction === 'rightToLeft' ? row.rightText : row.leftText;
+      const lines = targetTab.content.split('\n');
+
+      if (targetLine !== undefined && sourceText !== undefined) {
+        // Modify existing line
+        lines[targetLine - 1] = sourceText;
+      } else if (targetLine !== undefined && sourceText === undefined) {
+        // Remove extra line
+        lines.splice(targetLine - 1, 1);
+      } else if (targetLine === undefined && sourceText !== undefined) {
+        // Insert missing line near corresponding line index
+        const anchor = Math.max(0, Math.min(lines.length, (direction === 'rightToLeft' ? row.rightLine ?? lines.length + 1 : row.leftLine ?? lines.length + 1) - 1));
+        lines.splice(anchor, 0, sourceText);
+      } else {
+        return;
+      }
+
+      const nextContent = lines.join('\n');
+      setTabs((prev) =>
+        prev.map((t) =>
+          t.id === targetTab.id ? { ...t, content: nextContent, dirty: nextContent !== t.savedContent } : t,
+        ),
+      );
+      toast(direction === 'rightToLeft' ? '已将右侧变更采纳到左侧文档' : '已将左侧内容同步到右侧文档');
+    },
+    [activeTab, secondaryTab, toast],
   );
 
   const openNativePath = useCallback(
@@ -719,6 +829,22 @@ export const TextEditorPage: React.FC = () => {
             >
               <ListOrdered size={13} /> 列插序号
             </button>
+            <button
+              type="button"
+              className={`btn btn-sm${splitMode === 'split' ? ' btn-primary' : ''}`}
+              onClick={() => toggleSplitMode('split')}
+              title="双栏分屏对照编辑两个标签文档"
+            >
+              <Columns2 size={13} /> 分屏
+            </button>
+            <button
+              type="button"
+              className={`btn btn-sm${splitMode === 'diff' ? ' btn-primary' : ''}`}
+              onClick={() => toggleSplitMode('diff')}
+              title="在编辑器内即时对比两个标签差异并逐行合并"
+            >
+              <GitCompareArrows size={13} /> 实时对比
+            </button>
             <select
               className="select select-sm"
               defaultValue=""
@@ -1029,34 +1155,274 @@ export const TextEditorPage: React.FC = () => {
           </div>
         )}
 
-        {/* 6. Main CodeMirror 6 Editor Surface */}
-        <div style={{ height: 'calc(100vh - 340px)', minHeight: 420 }}>
-          {activeTab && (
-            <CodeMirrorEditor
-              ref={editorRef}
-              docId={activeTab.id}
-              value={activeTab.content}
-              language={activeTab.language}
-              wordWrap={wordWrap}
-              showWhitespace={showWhitespace}
-              fontSize={fontSize}
-              onChange={handleDocChange}
-              onCursorChange={setCursor}
-              onShortcut={(act) => {
-                if (act === 'save') void handleSave();
-                else if (act === 'saveAs') void handleSaveAs();
-                else if (act === 'open') void handleOpenFile();
-                else if (act === 'find') {
-                  setShowFind(true);
-                  setShowReplace(false);
-                } else if (act === 'replace') {
-                  setShowFind(true);
-                  setShowReplace(true);
-                } else if (act === 'goto') setShowGoto(true);
+        {/* 6. Main CodeMirror 6 Editor Surface (Single / Dual Split / Inline Live Diff) */}
+        {splitMode === 'diff' && activeTab && secondaryTab && liveDiff ? (
+          <div style={{ display: 'flex', flexDirection: 'column', minHeight: 420, maxHeight: 'calc(100vh - 300px)' }}>
+            <div
+              className="row-wrap"
+              style={{
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                gap: 8,
+                padding: '8px 12px',
+                background: 'var(--surface-2)',
+                borderBottom: '1px solid var(--border)',
               }}
-            />
-          )}
-        </div>
+            >
+              <div className="row-wrap" style={{ gap: 6, alignItems: 'center' }}>
+                <strong style={{ fontSize: 12.5 }}>左：{activeTab.title}</strong>
+                <span style={{ color: 'var(--muted)' }}>↔</span>
+                <select
+                  className="select select-sm mono"
+                  value={secondaryTab.id}
+                  onChange={(e) => setSecondaryId(e.target.value)}
+                  aria-label="选择右侧对比标签"
+                >
+                  {tabs
+                    .filter((t) => t.id !== activeTab.id)
+                    .map((t) => (
+                      <option key={t.id} value={t.id}>
+                        右：{t.title}
+                      </option>
+                    ))}
+                </select>
+                <Pill tone="ok" mono sq>+{liveDiff.added}</Pill>
+                <Pill tone="err" mono sq>-{liveDiff.removed}</Pill>
+                <Pill tone="warn" mono sq>~{liveDiff.modified}</Pill>
+              </div>
+              <div className="row-wrap" style={{ gap: 6 }}>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => {
+                    setActiveId(secondaryTab.id);
+                    setSecondaryId(activeTab.id);
+                  }}
+                >
+                  <ArrowLeftRight size={13} /> 交换左右
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => setSplitMode('split')}
+                >
+                  <Columns2 size={13} /> 切到分屏编辑
+                </button>
+                <button type="button" className="btn btn-sm" onClick={() => setSplitMode('single')}>
+                  退出对比
+                </button>
+              </div>
+            </div>
+
+            <div className="mono" style={{ flex: 1, overflow: 'auto', fontSize: 12.2, lineHeight: 1.55 }}>
+              {liveDiff.rows.every((r) => r.kind === 'equal') ? (
+                <div className="empty-state">两份文档内容完全一致，可直接切回分屏编辑修改右侧副本查看实时差异。</div>
+              ) : (
+                liveDiff.rows.map((r, idx) => {
+                  const changed = r.kind !== 'equal';
+                  const lBg = r.kind === 'removed' || r.kind === 'modified' ? 'var(--err-soft)' : 'transparent';
+                  const rBg = r.kind === 'added' || r.kind === 'modified' ? 'var(--ok-soft)' : 'transparent';
+                  return (
+                    <div
+                      key={idx}
+                      style={{
+                        display: 'grid',
+                        gridTemplateColumns: '38px minmax(0,1fr) 74px 38px minmax(0,1fr)',
+                        minWidth: 620,
+                        borderBottom: '1px solid var(--border)',
+                        alignItems: 'stretch',
+                      }}
+                    >
+                      <span style={{ textAlign: 'right', padding: '2px 6px', color: 'var(--muted)', background: 'var(--surface-2)', userSelect: 'none' }}>
+                        {r.leftLine ?? ''}
+                      </span>
+                      <span style={{ padding: '2px 8px', background: lBg, whiteSpace: 'pre-wrap', wordBreak: 'break-all' }}>
+                        {r.leftText ?? ''}
+                      </span>
+                      <span
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'center',
+                          gap: 3,
+                          background: 'var(--surface-2)',
+                          borderLeft: '1px solid var(--border)',
+                          borderRight: '1px solid var(--border)',
+                          padding: '1px 2px',
+                        }}
+                      >
+                        {changed && (
+                          <>
+                            <button
+                              type="button"
+                              className="btn btn-sm"
+                              style={{ height: 22, padding: '0 5px', fontSize: 11 }}
+                              title="采纳右侧此行到左侧"
+                              onClick={() => applyDiffRow(r, 'rightToLeft')}
+                            >
+                              ←
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-sm"
+                              style={{ height: 22, padding: '0 5px', fontSize: 11 }}
+                              title="同步左侧此行到右侧"
+                              onClick={() => applyDiffRow(r, 'leftToRight')}
+                            >
+                              →
+                            </button>
+                          </>
+                        )}
+                      </span>
+                      <span style={{ textAlign: 'right', padding: '2px 6px', color: 'var(--muted)', background: 'var(--surface-2)', userSelect: 'none' }}>
+                        {r.rightLine ?? ''}
+                      </span>
+                      <span style={{ padding: '2px 8px', background: rBg, whiteSpace: 'pre-wrap', wordBreak: 'break-all' }}>
+                        {r.rightText ?? ''}
+                      </span>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </div>
+        ) : splitMode === 'split' && activeTab && secondaryTab ? (
+          <div
+            style={{
+              display: 'grid',
+              gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 360px), 1fr))',
+              minHeight: 420,
+              height: 'calc(100vh - 340px)',
+            }}
+          >
+            <div style={{ minWidth: 0, height: '100%', borderRight: '1px solid var(--border)', display: 'flex', flexDirection: 'column' }}>
+              <div
+                className="row"
+                style={{
+                  justifyContent: 'space-between',
+                  padding: '5px 10px',
+                  background: 'var(--surface-2)',
+                  borderBottom: '1px solid var(--border)',
+                  fontSize: 12,
+                }}
+              >
+                <strong className="mono">{activeTab.title}{activeTab.dirty ? ' *' : ''}</strong>
+                <span style={{ color: 'var(--muted)' }}>主编辑栏</span>
+              </div>
+              <div style={{ flex: 1, minHeight: 0 }}>
+                <CodeMirrorEditor
+                  ref={editorRef}
+                  docId={activeTab.id}
+                  value={activeTab.content}
+                  language={activeTab.language}
+                  wordWrap={wordWrap}
+                  showWhitespace={showWhitespace}
+                  fontSize={fontSize}
+                  onChange={handleDocChange}
+                  onCursorChange={setCursor}
+                  onShortcut={(act) => {
+                    if (act === 'save') void handleSave();
+                    else if (act === 'saveAs') void handleSaveAs();
+                    else if (act === 'open') void handleOpenFile();
+                    else if (act === 'find') {
+                      setShowFind(true);
+                      setShowReplace(false);
+                    } else if (act === 'replace') {
+                      setShowFind(true);
+                      setShowReplace(true);
+                    } else if (act === 'goto') setShowGoto(true);
+                  }}
+                />
+              </div>
+            </div>
+
+            <div style={{ minWidth: 0, height: '100%', display: 'flex', flexDirection: 'column' }}>
+              <div
+                className="row-wrap"
+                style={{
+                  justifyContent: 'space-between',
+                  gap: 6,
+                  padding: '4px 10px',
+                  background: 'var(--surface-2)',
+                  borderBottom: '1px solid var(--border)',
+                  fontSize: 12,
+                }}
+              >
+                <select
+                  className="select select-sm mono"
+                  style={{ maxWidth: 210 }}
+                  value={secondaryTab.id}
+                  onChange={(e) => setSecondaryId(e.target.value)}
+                  aria-label="选择右栏编辑文档"
+                >
+                  {tabs
+                    .filter((t) => t.id !== activeTab.id)
+                    .map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.title}{t.dirty ? ' *' : ''}
+                      </option>
+                    ))}
+                </select>
+                <div className="row" style={{ gap: 4 }}>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => setSplitMode('diff')}
+                  >
+                    <GitCompareArrows size={12} /> 对比差异
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => setSplitMode('single')}
+                    title="关闭分屏"
+                  >
+                    <X size={12} />
+                  </button>
+                </div>
+              </div>
+              <div style={{ flex: 1, minHeight: 0 }}>
+                <CodeMirrorEditor
+                  docId={`split_${secondaryTab.id}`}
+                  value={secondaryTab.content}
+                  language={secondaryTab.language}
+                  wordWrap={wordWrap}
+                  showWhitespace={showWhitespace}
+                  fontSize={fontSize}
+                  onChange={handleSecondaryDocChange}
+                />
+              </div>
+            </div>
+          </div>
+        ) : (
+          <div style={{ height: 'calc(100vh - 340px)', minHeight: 420 }}>
+            {activeTab && (
+              <CodeMirrorEditor
+                ref={editorRef}
+                docId={activeTab.id}
+                value={activeTab.content}
+                language={activeTab.language}
+                wordWrap={wordWrap}
+                showWhitespace={showWhitespace}
+                fontSize={fontSize}
+                onChange={handleDocChange}
+                onCursorChange={setCursor}
+                onShortcut={(act) => {
+                  if (act === 'save') void handleSave();
+                  else if (act === 'saveAs') void handleSaveAs();
+                  else if (act === 'open') void handleOpenFile();
+                  else if (act === 'find') {
+                    setShowFind(true);
+                    setShowReplace(false);
+                  } else if (act === 'replace') {
+                    setShowFind(true);
+                    setShowReplace(true);
+                  } else if (act === 'goto') setShowGoto(true);
+                }}
+              />
+            )}
+          </div>
+        )}
 
         {/* 7. Bottom IDE-Style Status Bar */}
         <div

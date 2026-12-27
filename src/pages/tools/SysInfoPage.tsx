@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Cpu, Network, Plus, Radio, RefreshCw, Route, Search, Shield, SlidersHorizontal, Trash2, Zap } from 'lucide-react';
 import { OUI_VENDORS } from '../../data/reference';
 import {
+  isMobileNative,
   isTauriNative,
   nativeBridge,
   type ApplyIpProfileResult,
@@ -30,6 +31,7 @@ const STORAGE_IP_PROFILES = 'np_v3_custom_ip_profiles_v1';
 export const SysInfoPage: React.FC = () => {
   const { toast } = useApp();
   const native = isTauriNative();
+  const mobileNative = isMobileNative();
   const [tab, setTab] = useState<SysTab>(() => (native ? 'net' : 'profiles'));
   const [info, setInfo] = useState<NativeSystemNetInfo | null>(null);
   const [rp, setRp] = useState<RoutesAndPortsResult | null>(null);
@@ -262,7 +264,13 @@ export const SysInfoPage: React.FC = () => {
             <StatBox
               label="默认网关"
               value={info.defaultGateway ? <Copyable value={info.defaultGateway} label="已复制默认网关" /> : '—'}
-              sub={primaryIface ? `出接口 ${primaryIface.name}` : undefined}
+              sub={
+                info.dnsServers && info.dnsServers.length > 0
+                  ? `DNS ${info.dnsServers.slice(0, 2).join(', ')}`
+                  : primaryIface
+                    ? `出接口 ${primaryIface.name}`
+                    : undefined
+              }
               tone="accent"
             />
             <StatBox
@@ -282,9 +290,11 @@ export const SysInfoPage: React.FC = () => {
               <button type="button" className={`seg-btn${tab === 'net' ? ' active' : ''}`} onClick={() => setTab('net')}>
                 <Network size={13} /> 网卡与代理 ({info.interfaces.length})
               </button>
-              <button type="button" className={`seg-btn${tab === 'profiles' ? ' active' : ''}`} onClick={() => setTab('profiles')}>
-                <SlidersHorizontal size={13} /> IP 方案切换 ({allProfiles.length})
-              </button>
+              {!mobileNative && (
+                <button type="button" className={`seg-btn${tab === 'profiles' ? ' active' : ''}`} onClick={() => setTab('profiles')}>
+                  <SlidersHorizontal size={13} /> IP 方案切换 ({allProfiles.length})
+                </button>
+              )}
               <button type="button" className={`seg-btn${tab === 'routes' ? ' active' : ''}`} onClick={() => setTab('routes')}>
                 <Route size={13} /> 路由表 ({rp?.routes.length ?? 0})
               </button>

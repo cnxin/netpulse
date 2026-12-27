@@ -63,7 +63,9 @@ export const ConfigDiffPage: React.FC = () => {
   const [beforeName, setBeforeName] = useState('before.cfg');
   const [afterName, setAfterName] = useState('after.cfg');
   const [showInputs, setShowInputs] = useState(true);
-  const [viewMode, setViewMode] = useState<'split' | 'unified'>('split');
+  const [viewMode, setViewMode] = useState<'split' | 'unified'>(() =>
+    typeof window !== 'undefined' && window.innerWidth <= 640 ? 'unified' : 'split',
+  );
   const [ignoreBlank, setIgnoreBlank] = useState(true);
   const [ignoreDynamicHeaders, setIgnoreDynamicHeaders] = useState(true);
   const [ignoreComments, setIgnoreComments] = useState(false);
@@ -312,7 +314,7 @@ export const ConfigDiffPage: React.FC = () => {
                 const lBg = hit ? 'var(--warn-soft)' : r.kind === 'removed' || r.kind === 'modified' ? 'var(--err-soft)' : 'transparent';
                 const rBg = hit ? 'var(--warn-soft)' : r.kind === 'added' || r.kind === 'modified' ? 'var(--ok-soft)' : 'transparent';
                 return (
-                  <div key={item.rowIndex} id={`np-diff-r-${item.rowIndex}`} style={{ display: 'grid', gridTemplateColumns: '42px minmax(0,1fr) 42px minmax(0,1fr)', borderBottom: '1px solid var(--border)' }}>
+                  <div key={item.rowIndex} id={`np-diff-r-${item.rowIndex}`} style={{ display: 'grid', gridTemplateColumns: '42px minmax(0,1fr) 42px minmax(0,1fr)', minWidth: 560, borderBottom: '1px solid var(--border)' }}>
                     <span style={{ textAlign: 'right', padding: '1px 6px', color: 'var(--muted)', background: 'var(--surface-2)', userSelect: 'none' }}>{r.leftLine ?? ''}</span>
                     <span style={{ padding: '1px 8px', background: lBg, whiteSpace: 'pre-wrap', wordBreak: 'break-all', borderRight: '1px solid var(--border)' }}>{renderSpans(r.leftText, r.leftSpans, 'rgba(239,68,68,0.28)', syntaxHighlight)}</span>
                     <span style={{ textAlign: 'right', padding: '1px 6px', color: 'var(--muted)', background: 'var(--surface-2)', userSelect: 'none' }}>{r.rightLine ?? ''}</span>

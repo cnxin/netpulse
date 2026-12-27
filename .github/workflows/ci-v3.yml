@@ -36,11 +36,12 @@ jobs:
           node-version: "22"
           cache: npm
 
-      - name: Install npm dependencies, test & build
+      - name: Install npm dependencies, test, build & layout guard
         run: |
           npm ci
           npm test
           npm run build
+          npm run test:layout
 
   build_windows:
     name: Windows x64 (Test + Single EXE + NSIS)
@@ -422,9 +423,13 @@ jobs:
                       package com.cnxin.netpulse
 
                       import android.content.ActivityNotFoundException
+                      import android.content.Context
                       import android.content.Intent
                       import android.graphics.Color
+                      import android.net.ConnectivityManager
+                      import android.net.NetworkCapabilities
                       import android.net.Uri
+                      import android.net.wifi.WifiManager
                       import android.os.Build
                       import android.os.Bundle
                       import android.provider.Settings
@@ -435,7 +440,11 @@ jobs:
                       import androidx.activity.OnBackPressedCallback
                       import androidx.core.content.FileProvider
                       import androidx.core.view.WindowCompat
+                      import org.json.JSONArray
+                      import org.json.JSONObject
                       import java.io.File
+                      import java.net.Inet4Address
+                      import java.net.Inet6Address
 
                       class MainActivity : TauriActivity() {
                         private var bridgeInstalled = false
@@ -571,6 +580,101 @@ jobs:
                           }
                         }
 
+                        @Suppress("DEPRECATION")
+                        private fun getNetworkInfoJsonNative(): String {
+                          val obj = JSONObject()
+                          try {
+                            val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+                            val activeNet = cm?.activeNetwork
+                            val lp = if (activeNet != null) cm.getLinkProperties(activeNet) else null
+                            val caps = if (activeNet != null) cm.getNetworkCapabilities(activeNet) else null
+
+                            lp?.interfaceName?.takeIf { it.isNotBlank() }?.let { obj.put("interfaceName", it) }
+
+                            val transport = when {
+                              caps == null -> "other"
+                              caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "wifi"
+                              caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET) -> "ethernet"
+                              caps.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "cellular"
+                              caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) -> "vpn"
+                              else -> "other"
+                            }
+                            obj.put("transport", transport)
+
+                            if (lp != null) {
+                              var ipv4Gw: String? = null
+                              var anyGw: String? = null
+                              for (route in lp.routes) {
+                                val gw = route.gateway ?: continue
+                                if (gw.isAnyLocalAddress) continue
+                                val host = gw.hostAddress ?: continue
+                                if (route.isDefaultRoute && gw is Inet4Address) {
+                                  ipv4Gw = host
+                                  break
+                                }
+                                if (ipv4Gw == null && gw is Inet4Address) {
+                                  ipv4Gw = host
+                                }
+                                if (anyGw == null) {
+                                  anyGw = host
+                                }
+                              }
+                              (ipv4Gw ?: anyGw)?.let { obj.put("defaultGateway", it) }
+
+                              for (la in lp.linkAddresses) {
+                                val addr = la.address ?: continue
+                                if (addr.isLoopbackAddress) continue
+                                if (addr is Inet4Address && !obj.has("primaryIpv4")) {
+                                  addr.hostAddress?.let { obj.put("primaryIpv4", it) }
+                                  obj.put("primaryPrefix", la.prefixLength)
+                                } else if (addr is Inet6Address && !addr.isLinkLocalAddress && !obj.has("primaryIpv6")) {
+                                  addr.hostAddress?.substringBefore('%')?.let { obj.put("primaryIpv6", it) }
+                                }
+                              }
+
+                              val dnsArr = JSONArray()
+                              for (dns in lp.dnsServers) {
+                                dns.hostAddress?.substringBefore('%')?.takeIf { it.isNotBlank() }?.let { dnsArr.put(it) }
+                              }
+                              obj.put("dnsServers", dnsArr)
+
+                              val proxyInfo = lp.httpProxy
+                              if (proxyInfo != null && !proxyInfo.host.isNullOrBlank() && proxyInfo.port > 0) {
+                                obj.put("httpProxy", "http://${proxyInfo.host}:${proxyInfo.port}")
+                              }
+                            }
+
+                            if (!obj.has("httpProxy")) {
+                              val sysHost = System.getProperty("http.proxyHost")?.trim()
+                              val sysPort = System.getProperty("http.proxyPort")?.trim()
+                              if (!sysHost.isNullOrEmpty() && !sysPort.isNullOrEmpty()) {
+                                obj.put("httpProxy", "http://$sysHost:$sysPort")
+                              }
+                            }
+
+                            if (transport == "wifi") {
+                              try {
+                                val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+                                val wi = wm?.connectionInfo
+                                if (wi != null) {
+                                  if (wi.rssi in -120..-1) obj.put("wifiRssi", wi.rssi)
+                                  if (wi.linkSpeed > 0) obj.put("wifiLinkSpeedMbps", wi.linkSpeed)
+                                  if (wi.frequency > 2000) obj.put("wifiFreqMhz", wi.frequency)
+                                  val rawSsid = wi.ssid?.trim()?.removeSurrounding("\"")
+                                  if (!rawSsid.isNullOrEmpty() && rawSsid != "<unknown ssid>") {
+                                    obj.put("wifiSsid", rawSsid)
+                                  }
+                                }
+                              } catch (_: Exception) {
+                                // Ignore OEM Wi-Fi permission restrictions
+                              }
+                            }
+                          } catch (_: Exception) {
+                            // Never throw across JavascriptInterface boundary
+                          }
+                          return obj.toString()
+                        }
+
                         private inner class NetPulseAndroidBridge {
                           @JavascriptInterface
                           fun openExternalUrl(url: String?): Boolean {
@@ -585,6 +689,11 @@ jobs:
                           @JavascriptInterface
                           fun setSystemBarTheme(isDark: Boolean) {
                             applySystemBarTheme(isDark)
+                          }
+
+                          @JavascriptInterface
+                          fun getNetworkInfoJson(): String {
+                            return getNetworkInfoJsonNative()
                           }
                         }
 

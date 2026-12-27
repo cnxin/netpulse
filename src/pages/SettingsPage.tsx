@@ -22,6 +22,7 @@ import {
 import { useApp } from '../context/AppContext';
 import {
   installAndroidApk,
+  isMobileNative,
   isTauriNative,
   nativeBridge,
   openExternalUrl,
@@ -262,7 +263,7 @@ export const SettingsPage: React.FC = () => {
   const os = runtime?.os ?? '';
   const isAndroid = os === 'android';
   const isIos = os === 'ios';
-  const isMobileOs = isAndroid || isIos;
+  const isMobileOs = isAndroid || isIos || isMobileNative();
 
   const platformUpdateSummary = isAndroid
     ? 'Android 端支持代理/镜像断点下载与 SHA-256 强制复验后一键唤起系统安装器覆盖升级，亦支持跳转系统外部浏览器下载 APK。'

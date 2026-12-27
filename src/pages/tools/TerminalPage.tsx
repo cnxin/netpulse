@@ -38,6 +38,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  isMobileNative,
   isTauriNative,
   nativeBridge,
   type LinuxStatsSnapshot,
@@ -360,6 +361,7 @@ function sleep(ms: number): Promise<void> {
 
 export const TerminalPage: React.FC = () => {
   const native = isTauriNative();
+  const mobileNative = isMobileNative();
   const { toast, navigate, route, setTabActivity } = useApp();
   const tabScope = useTabScope();
   const isPageVisible = tabScope ? tabScope.isActive : route.path === '/tools/terminal';
@@ -1814,20 +1816,24 @@ export const TerminalPage: React.FC = () => {
               >
                 <TerminalIcon size={13} /> Telnet
               </button>
-              <button
-                type="button"
-                className={`seg-btn${protocol === 'serial' ? ' active' : ''}`}
-                onClick={() => switchProtocol('serial')}
-              >
-                <Usb size={13} /> 串口 Console
-              </button>
-              <button
-                type="button"
-                className={`seg-btn${protocol === 'local' ? ' active' : ''}`}
-                onClick={() => switchProtocol('local')}
-              >
-                <HardDrive size={13} /> 本地 Shell
-              </button>
+              {!mobileNative && (
+                <>
+                  <button
+                    type="button"
+                    className={`seg-btn${protocol === 'serial' ? ' active' : ''}`}
+                    onClick={() => switchProtocol('serial')}
+                  >
+                    <Usb size={13} /> 串口 Console
+                  </button>
+                  <button
+                    type="button"
+                    className={`seg-btn${protocol === 'local' ? ' active' : ''}`}
+                    onClick={() => switchProtocol('local')}
+                  >
+                    <HardDrive size={13} /> 本地 Shell
+                  </button>
+                </>
+              )}
             </div>
 
             <div className="row-wrap" style={{ gap: 6, alignItems: 'center' }}>
@@ -3557,6 +3563,43 @@ export const TerminalPage: React.FC = () => {
               </div>
             )}
           </div>
+
+          {/* Mobile Touch Virtual Key Bar (Esc / Tab / Ctrl+C / Arrows / Pipe) */}
+          {activeTab && activeTab.status === 'open' && (
+            <div className="term-touch-keys" role="toolbar" aria-label="移动端终端虚拟按键">
+              {(
+                [
+                  { label: 'Esc', seq: '\x1b' },
+                  { label: 'Tab', seq: '\t' },
+                  { label: 'Ctrl+C', seq: '\x03' },
+                  { label: 'Ctrl+D', seq: '\x04' },
+                  { label: 'Ctrl+Z', seq: '\x1a' },
+                  { label: 'Ctrl+L', seq: '\x0c' },
+                  { label: '↑', seq: '\x1b[A' },
+                  { label: '↓', seq: '\x1b[B' },
+                  { label: '←', seq: '\x1b[D' },
+                  { label: '→', seq: '\x1b[C' },
+                  { label: '|', seq: '|' },
+                  { label: '/', seq: '/' },
+                  { label: '-', seq: '-' },
+                  { label: '~', seq: '~' },
+                  { label: '↵', seq: '\r' },
+                ] as const
+              ).map((k) => (
+                <button
+                  key={k.label}
+                  type="button"
+                  className="term-touch-key mono"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => {
+                    void nativeBridge.termWrite(activeTab.sessionId, k.seq).catch(() => {});
+                  }}
+                >
+                  {k.label}
+                </button>
+              ))}
+            </div>
+          )}
 
           {/* Redesigned Compact 2-Row Bottom Command & Quick-Buttons Dock */}
           {!showBottomBar ? (

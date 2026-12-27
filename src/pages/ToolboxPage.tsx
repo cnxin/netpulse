@@ -5,8 +5,10 @@ import {
   Calculator,
   ChevronRight,
   Compass,
+  FilePenLine,
   Globe,
   Pin,
+  Puzzle,
   Radar,
   Search,
   Wrench,
@@ -48,7 +50,9 @@ export const ToolboxPage: React.FC = () => {
     isToolPinned,
     togglePinTool,
   } = useApp();
-  const { enabledUiExtensions, isBuiltinEnabled } = usePlugins();
+  const { extensions, enabledUiExtensions, isBuiltinEnabled } = usePlugins();
+  const enabledExtCount = extensions.filter((e) => e.enabled).length;
+  const textEditorEnabled = isBuiltinEnabled('com.netpulse.text-editor');
   const tabScope = useTabScope();
   const effectiveRoute = tabScope?.tabRoute ?? route;
   const [recentIds, setRecentIds] = useState<string[]>(() => {
@@ -362,6 +366,39 @@ export const ToolboxPage: React.FC = () => {
           );
         })}
       </div>
+
+      <section className="mobile-quick-strip" aria-label="移动端快捷入口">
+        <button
+          type="button"
+          className="mobile-quick-card"
+          onClick={() => navigate('/extensions')}
+        >
+          <span className="tool-icon violet" style={{ width: 32, height: 32, borderRadius: 9 }}>
+            <Puzzle size={16} />
+          </span>
+          <div style={{ minWidth: 0, flex: 1, textAlign: 'left' }}>
+            <div className="recent-card-title">扩展中心</div>
+            <div className="recent-card-sub">已启用 {enabledExtCount} 项</div>
+          </div>
+          <ChevronRight size={14} style={{ color: 'var(--muted)', flexShrink: 0 }} />
+        </button>
+        {textEditorEnabled && (
+          <button
+            type="button"
+            className="mobile-quick-card"
+            onClick={() => navigate('/tools/text-editor')}
+          >
+            <span className="tool-icon accent" style={{ width: 32, height: 32, borderRadius: 9 }}>
+              <FilePenLine size={16} />
+            </span>
+            <div style={{ minWidth: 0, flex: 1, textAlign: 'left' }}>
+              <div className="recent-card-title">文本编辑器</div>
+              <div className="recent-card-sub">官方配置编辑</div>
+            </div>
+            <ChevronRight size={14} style={{ color: 'var(--muted)', flexShrink: 0 }} />
+          </button>
+        )}
+      </section>
 
       <section className="recent-section">
         <div className="recent-label">最近 / 常用直达</div>

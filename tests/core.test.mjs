@@ -33,6 +33,13 @@ import {
   parsePluginRulesBundle,
 } from '../src/utils/pluginSdk.ts';
 import {
+  mergeAndroidSystemInfo,
+  mergeAndroidWifiAnalysis,
+  parseAndroidNetworkInfoJson,
+  rssiToSignalPct,
+  wifiFreqToBandAndChannel,
+} from '../src/utils/mobileBridge.ts';
+import {
   analyzePasteText,
   cleanCopiedSelection,
   consumeLintHandoff,
@@ -1230,5 +1237,75 @@ describe('Qianyue / Colasoft / EverEdit / UltraEdit iteration utilities', () => 
     assert.ok(injected.includes('--bg: #0b1220;'));
     assert.ok(injected.includes('window.netpulse = Object.freeze'));
     assert.ok(injected.includes('"tok_123"'));
+  });
+
+  it('parses Android native ConnectivityManager JSON and merges gateway, DNS, proxy & Wi-Fi link info', () => {
+    const parsed = parseAndroidNetworkInfoJson(
+      JSON.stringify({
+        interfaceName: 'wlan0',
+        transport: 'wifi',
+        defaultGateway: '10.44.199.1',
+        primaryIpv4: '10.44.199.244',
+        primaryPrefix: 24,
+        dnsServers: ['223.5.5.5', '119.29.29.29'],
+        httpProxy: 'http://127.0.0.1:7890',
+        wifiSsid: 'Office-5G',
+        wifiRssi: -58,
+        wifiLinkSpeedMbps: 866,
+        wifiFreqMhz: 5745,
+      }),
+    );
+    assert.ok(parsed);
+    assert.equal(parsed.defaultGateway, '10.44.199.1');
+    assert.deepEqual(wifiFreqToBandAndChannel(5745), { band: '5 GHz', channel: 149 });
+    assert.equal(rssiToSignalPct(-58), 84);
+
+    const mergedSys = mergeAndroidSystemInfo(
+      {
+        os: 'android',
+        arch: 'aarch64',
+        hostname: 'localhost',
+        primaryIpv4: '10.44.199.244',
+        primaryMask: null,
+        primaryCidr: null,
+        defaultGateway: null,
+        proxy: { httpEnabled: false, httpProxy: null, httpsEnabled: false, httpsProxy: null, pacEnabled: false, pacUrl: null },
+        interfaces: [],
+        arpEntries: [],
+      },
+      parsed,
+    );
+    assert.equal(mergedSys.defaultGateway, '10.44.199.1');
+    assert.equal(mergedSys.primaryMask, '255.255.255.0');
+    assert.equal(mergedSys.primaryCidr, '10.44.199.0/24');
+    assert.deepEqual(mergedSys.dnsServers, ['223.5.5.5', '119.29.29.29']);
+    assert.equal(mergedSys.proxy.httpsProxy, 'http://127.0.0.1:7890');
+    assert.equal(mergedSys.interfaces[0].name, 'wlan0');
+
+    const mergedWifi = mergeAndroidWifiAnalysis(
+      {
+        os: 'android',
+        supported: false,
+        current: {
+          interface: null, macAddress: null, countryCode: null, ssid: null, bssid: null,
+          phyMode: null, security: null, channel: null, band: null, widthMhz: null,
+          rssiDbm: null, noiseDbm: null, snrDb: null, signalPct: null, txRateMbps: null,
+          mcsIndex: null, connected: false,
+        },
+        networks: [],
+        channels2g: [],
+        channels5g: [],
+        recommended2g: [],
+        recommended5g: [],
+        elapsedMs: 1,
+        note: null,
+      },
+      parsed,
+    );
+    assert.equal(mergedWifi.supported, true);
+    assert.equal(mergedWifi.current.connected, true);
+    assert.equal(mergedWifi.current.ssid, 'Office-5G');
+    assert.equal(mergedWifi.current.channel, 149);
+    assert.equal(mergedWifi.current.txRateMbps, 866);
   });
 });

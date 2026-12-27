@@ -1,4 +1,10 @@
 import { Channel, invoke } from '@tauri-apps/api/core';
+import {
+  mergeAndroidSystemInfo,
+  mergeAndroidWifiAnalysis,
+  parseAndroidNetworkInfoJson,
+  type AndroidNativeNetworkInfo,
+} from '../utils/mobileBridge';
 
 export function isTauriNative(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
@@ -8,12 +14,36 @@ export interface NetPulseAndroidBridge {
   openExternalUrl?: (url: string) => boolean;
   installApk?: (filePath: string) => string;
   setSystemBarTheme?: (isDark: boolean) => void;
+  getNetworkInfoJson?: () => string;
 }
 
 export function getAndroidBridge(): NetPulseAndroidBridge | null {
   if (typeof window === 'undefined') return null;
   const bridge = (window as unknown as { NetPulseAndroid?: NetPulseAndroidBridge }).NetPulseAndroid;
   return bridge && typeof bridge === 'object' ? bridge : null;
+}
+
+export function isMobileNative(): boolean {
+  if (!isTauriNative()) return false;
+  if (getAndroidBridge()) return true;
+  if (typeof navigator !== 'undefined') {
+    return /Android|iPhone|iPad|iPod/i.test(navigator.userAgent || '');
+  }
+  return false;
+}
+
+export function isDesktopNative(): boolean {
+  return isTauriNative() && !isMobileNative();
+}
+
+export function getAndroidNetworkInfo(): AndroidNativeNetworkInfo | null {
+  const android = getAndroidBridge();
+  if (!android?.getNetworkInfoJson) return null;
+  try {
+    return parseAndroidNetworkInfoJson(android.getNetworkInfoJson());
+  } catch {
+    return null;
+  }
 }
 
 export function isSafeExternalUrl(raw: string): boolean {
@@ -920,6 +950,7 @@ export interface NativeSystemNetInfo {
   primaryMask: string | null;
   primaryCidr: string | null;
   defaultGateway: string | null;
+  dnsServers?: string[];
   proxy: SystemProxyInfo;
   interfaces: LocalInterfaceRow[];
   arpEntries: ArpRow[];
@@ -1608,7 +1639,10 @@ export const nativeBridge = {
     invoke<NativePortScanResult>('native_port_scan', { host, ports, timeoutMs, concurrency }),
   lanScan: (cidr: string, timeoutMs = 350, concurrency = 96) =>
     invoke<NativeLanScanResult>('native_lan_scan', { cidr, timeoutMs, concurrency }),
-  systemInfo: () => invoke<NativeSystemNetInfo>('native_system_info'),
+  systemInfo: async () => {
+    const info = await invoke<NativeSystemNetInfo>('native_system_info');
+    return mergeAndroidSystemInfo(info, getAndroidNetworkInfo());
+  },
   applyIpProfile: (req: ApplyIpProfileRequest) =>
     invoke<ApplyIpProfileResult>('native_apply_ip_profile', { req }),
   routesAndPorts: () => invoke<RoutesAndPortsResult>('native_routes_and_ports'),
@@ -1767,7 +1801,10 @@ export const nativeBridge = {
   capturePoll: (sinceId?: number) => invoke<CapturePollResult>('native_capture_poll', { sinceId }),
   captureExportHar: () => invoke<string>('native_capture_export_har'),
   activeConnections: () => invoke<ActiveConnectionRow[]>('native_active_connections'),
-  wifiScan: () => invoke<WifiAnalysisResult>('native_wifi_scan'),
+  wifiScan: async () => {
+    const res = await invoke<WifiAnalysisResult>('native_wifi_scan');
+    return mergeAndroidWifiAnalysis(res, getAndroidNetworkInfo());
+  },
   termListSerialPorts: () => invoke<SerialPortRow[]>('native_term_list_serial_ports'),
   termOpen: (req: TermOpenRequest, onEvent: (ev: TermStreamEvent) => void) => {
     const channel = new Channel<TermStreamEvent>();

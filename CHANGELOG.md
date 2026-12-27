@@ -2,6 +2,21 @@
 
 本文件记录 **NetPulse** 每个版本的变更内容；GitHub Actions 在检测到版本升级时会自动生成对应标签的 GitHub Release 与全平台产物及校验文件。
 
+## v3.0.2 — 2026-12-27
+
+### 移动端深度打磨、Android 原生网关/DNS/Wi-Fi 桥接、终端触屏按键条与自动化布局回归守卫
+- **Android 原生网络信息桥接（`MainActivity.kt` + `mobileBridge.ts` + `nativeBridge.ts`）**：
+  - 在 `NetPulseAndroid` 桥接中新增 `getNetworkInfoJson()`，通过 Android `ConnectivityManager.getLinkProperties()` 与 `WifiManager` 读取真实 **默认网关、DNS 服务器、系统代理、当前网卡与 Wi-Fi 信号/频段/协商速率**，解决 Android 10+ 下概览页默认网关显示 `—` 的问题，并自动融合到「网络概览」「本机网络信息」与「Wi-Fi 链路分析」。
+- **桌面原生与移动原生能力清晰分层（`isMobileNative()`）**：
+  - 移动端「工具箱」首屏新增一键直达 **「扩展中心」** 与 **「文本编辑器」** 的快捷入口；
+  - 在手机端自动隐藏仅桌面端可用的「串口 Console」「本地 Shell」「Npcap/BPF 本机网卡抓包」「网卡 IP 方案切换」与「托盘驻留」入口，界面更聚焦清爽。
+- **手机端高频运维体验优化**：
+  - **SSH / Telnet 终端触屏虚拟按键条（`TerminalPage`）**：移动端会话底部新增可横滑虚拟快捷栏（`Esc`、`Tab`、`Ctrl+C/D/Z/L`、方向键、`|`、`/`、`-`、`~`、`↵`），手机机房应急排障不再缺按键；
+  - **连通诊断窄屏输入栏（`ProbePage`）**：`<= 640px` 屏幕下目标输入框自动独占第一行全宽，避免长域名/URL 被挤压截断；
+  - **配置对比窄屏默认单栏（`ConfigDiffPage`）**：`<= 640px` 自动以 Unified 单栏模式展开，显式切换并排双栏时亦支持流畅横向滚动不挤字。
+- **零依赖自动化布局回归守卫接入 CI（`scripts/layout-check.mjs` + `ci-v3.yml`）**：
+  - 新增 `npm run test:layout`，使用无头 Chrome (CDP) 同时巡检 **手机 `360×800`（触屏仿真）** 与 **桌面 `1280×820`** 共 19 个核心视图，自动校验零横向溢出、顶栏按钮零裁切、工具标题零挤压、分段按钮零越界、浅/深色主题切换及零触屏残留 Tooltip，并接入 GitHub Actions 每次构建强制拦截；Android `versionCode` 升级至 `3000102`。
+
 ## v3.0.1 — 2026-12-27
 
 ### 移动端窄屏排版全面修复与 Android 系统状态栏浅/深色自适应

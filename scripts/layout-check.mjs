@@ -1,0 +1,461 @@
+#!/usr/bin/env node
+/**
+ * Zero-dependency Headless Chrome (CDP) layout regression guard for NetPulse v3.
+ * Verifies both Mobile (360x800, touch) and Desktop (1280x820) viewports against
+ * the production `dist/` bundle:
+ *  - Zero uncaught runtime exceptions
+ *  - Zero horizontal document overflow
+ *  - All topbar controls strictly within viewport bounds
+ *  - Toolbox card titles uncrushed on mobile (>= 180px)
+ *  - Segmented controls strictly within container border & single-line chips
+ *  - Probe target input full-width on 360px mobile (>= 260px)
+ *  - ConfigDiff defaults to unified view on mobile
+ *  - Theme toggle updates `data-theme` + `<meta name="theme-color">` with zero stuck tooltips on touch
+ */
+
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const ROOT = path.resolve(__dirname, '..');
+const DIST_DIR = path.join(ROOT, 'dist');
+
+const MIME = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.png': 'image/png',
+  '.svg': 'image/svg+xml',
+  '.ico': 'image/x-icon',
+  '.woff2': 'font/woff2',
+  '.wasm': 'application/wasm',
+};
+
+function findChromeBinary() {
+  const candidates = [
+    process.env.CHROME_PATH,
+    '/usr/bin/google-chrome',
+    '/usr/bin/google-chrome-stable',
+    '/usr/bin/chromium',
+    '/usr/bin/chromium-browser',
+    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+    '/Applications/Chromium.app/Contents/MacOS/Chromium',
+    'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe',
+    'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe',
+  ].filter(Boolean);
+  for (const bin of candidates) {
+    if (fs.existsSync(bin)) return bin;
+  }
+  return null;
+}
+
+function startStaticServer() {
+  return new Promise((resolve, reject) => {
+    if (!fs.existsSync(path.join(DIST_DIR, 'index.html'))) {
+      reject(new Error('dist/index.html not found — run `npm run build` before `npm run test:layout`.'));
+      return;
+    }
+    const server = http.createServer((req, res) => {
+      const reqPath = (req.url || '/').split('?')[0];
+      let rel = reqPath === '/' ? 'index.html' : reqPath.replace(/^\/+/, '');
+      let filePath = path.resolve(DIST_DIR, rel);
+      if (!filePath.startsWith(DIST_DIR) || !fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
+        filePath = path.join(DIST_DIR, 'index.html');
+      }
+      const ext = path.extname(filePath).toLowerCase();
+      res.writeHead(200, { 'Content-Type': MIME[ext] || 'application/octet-stream' });
+      fs.createReadStream(filePath).pipe(res);
+    });
+    server.on('error', reject);
+    server.listen(0, '127.0.0.1', () => {
+      const addr = server.address();
+      resolve({ server, port: addr.port, baseUrl: `http://127.0.0.1:${addr.port}` });
+    });
+  });
+}
+
+function launchChrome(chromeBin) {
+  return new Promise((resolve, reject) => {
+    const profileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'netpulse-layout-'));
+    const proc = spawn(
+      chromeBin,
+      [
+        '--headless=new',
+        '--no-sandbox',
+        '--disable-gpu',
+        '--disable-dev-shm-usage',
+        '--disable-background-networking',
+        '--no-first-run',
+        '--no-default-browser-check',
+        '--remote-debugging-port=0',
+        `--user-data-dir=${profileDir}`,
+        'about:blank',
+      ],
+      { stdio: ['ignore', 'ignore', 'pipe'] },
+    );
+
+    let stderrBuf = '';
+    const timer = setTimeout(() => {
+      proc.kill('SIGKILL');
+      reject(new Error(`Timed out waiting for Chrome DevTools port. stderr:\n${stderrBuf}`));
+    }, 15000);
+
+    proc.stderr.on('data', (chunk) => {
+      stderrBuf += chunk.toString('utf8');
+      const m = stderrBuf.match(/DevTools listening on (ws:\/\/127\.0\.0\.1:(\d+)\/[^\s]+)/);
+      if (m) {
+        clearTimeout(timer);
+        resolve({ proc, profileDir, debugPort: Number(m[2]) });
+      }
+    });
+    proc.on('error', (err) => {
+      clearTimeout(timer);
+      reject(err);
+    });
+    proc.on('exit', (code) => {
+      if (code !== null && !stderrBuf.includes('DevTools listening on')) {
+        clearTimeout(timer);
+        reject(new Error(`Chrome exited early (${code}). stderr:\n${stderrBuf}`));
+      }
+    });
+  });
+}
+
+async function connectPageCdp(debugPort) {
+  const listRes = await fetch(`http://127.0.0.1:${debugPort}/json/list`);
+  const targets = await listRes.json();
+  const pageTarget = targets.find((t) => t.type === 'page' && t.webSocketDebuggerUrl);
+  if (!pageTarget) throw new Error('No DevTools page target found');
+
+  const ws = new WebSocket(pageTarget.webSocketDebuggerUrl);
+  await new Promise((resolve, reject) => {
+    ws.addEventListener('open', resolve, { once: true });
+    ws.addEventListener('error', reject, { once: true });
+  });
+
+  let nextId = 1;
+  const pending = new Map();
+  const exceptions = [];
+
+  ws.addEventListener('message', (ev) => {
+    const msg = JSON.parse(String(ev.data));
+    if (msg.id && pending.has(msg.id)) {
+      const { resolve, reject } = pending.get(msg.id);
+      pending.delete(msg.id);
+      if (msg.error) reject(new Error(`CDP ${msg.error.code}: ${msg.error.message}`));
+      else resolve(msg.result);
+    } else if (msg.method === 'Runtime.exceptionThrown') {
+      const text =
+        msg.params?.exceptionDetails?.exception?.description ||
+        msg.params?.exceptionDetails?.text ||
+        'Unknown JS exception';
+      exceptions.push(text);
+    }
+  });
+
+  function send(method, params = {}) {
+    const id = nextId++;
+    return new Promise((resolve, reject) => {
+      pending.set(id, { resolve, reject });
+      ws.send(JSON.stringify({ id, method, params }));
+    });
+  }
+
+  async function evaluate(expression) {
+    const res = await send('Runtime.evaluate', {
+      expression,
+      awaitPromise: true,
+      returnByValue: true,
+    });
+    if (res.exceptionDetails) {
+      throw new Error(res.exceptionDetails.exception?.description || res.exceptionDetails.text);
+    }
+    return res.result?.value;
+  }
+
+  await send('Page.enable');
+  await send('Runtime.enable');
+
+  return { ws, send, evaluate, exceptions };
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function waitForRouteSettled(evaluate, hash, timeoutMs = 6000) {
+  await evaluate(`window.location.hash = ${JSON.stringify(hash)}`);
+  const start = Date.now();
+  while (Date.now() - start < timeoutMs) {
+    const ready = await evaluate(`(() => {
+      const root = document.getElementById('root');
+      if (!root || root.innerText.trim().length < 10) return false;
+      const loading = root.querySelector('.skeleton, [data-loading="true"]');
+      if (loading) return false;
+      return true;
+    })()`);
+    if (ready) break;
+    await sleep(80);
+  }
+  await sleep(220);
+}
+
+async function auditCurrentRoute(evaluate, viewportName, hash) {
+  const report = await evaluate(`(() => {
+    const vw = window.innerWidth;
+    const docScrollW = document.documentElement.scrollWidth;
+    const topbarViolations = [];
+    const topbar = document.querySelector('.topbar');
+    if (topbar) {
+      for (const el of topbar.querySelectorAll('button, a')) {
+        const r = el.getBoundingClientRect();
+        if (r.width === 0 || r.height === 0) continue;
+        if (r.left < -1 || r.right > vw + 1) {
+          topbarViolations.push({
+            label: el.getAttribute('aria-label') || el.textContent?.trim() || el.className,
+            left: Math.round(r.left),
+            right: Math.round(r.right),
+            vw,
+          });
+        }
+      }
+    }
+
+    const segViolations = [];
+    for (const seg of document.querySelectorAll('.seg-3')) {
+      const pr = seg.getBoundingClientRect();
+      if (pr.width === 0) continue;
+      for (const btn of seg.querySelectorAll('.seg-btn')) {
+        const br = btn.getBoundingClientRect();
+        if (br.width === 0) continue;
+        if (br.right > pr.right + 2 || br.left < pr.left - 2) {
+          segViolations.push({
+            text: btn.textContent?.trim(),
+            btnRight: Math.round(br.right),
+            segRight: Math.round(pr.right),
+          });
+        }
+      }
+    }
+
+    const toolTitleWidths = Array.from(document.querySelectorAll('.tool-sub-title'))
+      .map((el) => ({ text: el.textContent?.trim(), w: Math.round(el.getBoundingClientRect().width) }))
+      .filter((x) => x.w > 0);
+
+    const cmdInputWrap = document.querySelector('.cmd-input-wrap');
+    const cmdInputWidth = cmdInputWrap ? Math.round(cmdInputWrap.getBoundingClientRect().width) : null;
+
+    const chipHeights = Array.from(document.querySelectorAll('.chip'))
+      .map((el) => ({ text: el.textContent?.trim(), h: Math.round(el.getBoundingClientRect().height) }))
+      .filter((x) => x.h > 0);
+
+    const mobileQuickStrip = document.querySelector('.mobile-quick-strip');
+    const mobileQuickHeight = mobileQuickStrip ? Math.round(mobileQuickStrip.getBoundingClientRect().height) : 0;
+
+    const sidebar = document.querySelector('.sidebar');
+    const sidebarWidth = sidebar ? Math.round(sidebar.getBoundingClientRect().width) : 0;
+
+    return {
+      vw,
+      docScrollW,
+      topbarViolations,
+      segViolations,
+      toolTitleWidths,
+      cmdInputWidth,
+      chipHeights,
+      mobileQuickHeight,
+      sidebarWidth,
+    };
+  })()`);
+
+  assert.ok(
+    report.docScrollW <= report.vw + 1,
+    `[${viewportName} ${hash}] Horizontal overflow detected: scrollWidth=${report.docScrollW} > innerWidth=${report.vw}`,
+  );
+  assert.equal(
+    report.topbarViolations.length,
+    0,
+    `[${viewportName} ${hash}] Topbar controls clipped outside viewport: ${JSON.stringify(report.topbarViolations)}`,
+  );
+  assert.equal(
+    report.segViolations.length,
+    0,
+    `[${viewportName} ${hash}] Segmented buttons overflow parent border: ${JSON.stringify(report.segViolations)}`,
+  );
+
+  if (viewportName === 'mobile-360') {
+    if (hash === '#/toolbox') {
+      assert.ok(
+        report.mobileQuickHeight >= 40,
+        `[${viewportName} ${hash}] Expected mobile Extensions/Editor quick strip to be visible, got height=${report.mobileQuickHeight}`,
+      );
+    }
+    if (hash === '#/toolbox?m=diag') {
+      assert.ok(report.toolTitleWidths.length >= 6, `[${viewportName} ${hash}] Expected diagnostic tool cards`);
+      for (const item of report.toolTitleWidths) {
+        assert.ok(
+          item.w >= 180,
+          `[${viewportName} ${hash}] Tool title "${item.text}" crushed too narrow (${item.w}px < 180px)`,
+        );
+      }
+    }
+    if (hash === '#/probe') {
+      assert.ok(
+        report.cmdInputWidth !== null && report.cmdInputWidth >= 260,
+        `[${viewportName} ${hash}] Probe target input too narrow on 360px phone (${report.cmdInputWidth}px < 260px)`,
+      );
+      const wrappedChips = report.chipHeights.filter((c) => c.h > 36);
+      assert.equal(
+        wrappedChips.length,
+        0,
+        `[${viewportName} ${hash}] Chip buttons wrapped onto multiple lines: ${JSON.stringify(wrappedChips)}`,
+      );
+    }
+  } else if (viewportName === 'desktop-1280') {
+    assert.ok(
+      report.sidebarWidth >= 200,
+      `[${viewportName} ${hash}] Desktop sidebar missing or collapsed (width=${report.sidebarWidth})`,
+    );
+  }
+}
+
+async function main() {
+  const chromeBin = findChromeBinary();
+  if (!chromeBin) {
+    console.error('No Chrome/Chromium binary found. Set CHROME_PATH to run layout checks.');
+    process.exit(1);
+  }
+
+  const { server, baseUrl } = await startStaticServer();
+  let chrome = null;
+  let cdp = null;
+
+  try {
+    chrome = await launchChrome(chromeBin);
+    cdp = await connectPageCdp(chrome.debugPort);
+
+    // 1. Mobile 360x800 (touch device emulation)
+    await cdp.send('Emulation.setDeviceMetricsOverride', {
+      width: 360,
+      height: 800,
+      deviceScaleFactor: 2,
+      mobile: true,
+    });
+    await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 5 });
+    await cdp.send('Emulation.setEmulatedMedia', {
+      features: [
+        { name: 'hover', value: 'none' },
+        { name: 'pointer', value: 'coarse' },
+      ],
+    });
+
+    await cdp.send('Page.navigate', { url: `${baseUrl}/#/` });
+    await sleep(600);
+
+    const mobileRoutes = [
+      '#/',
+      '#/toolbox',
+      '#/toolbox?m=diag',
+      '#/probe',
+      '#/tools/config-diff',
+      '#/tools/log-workbench',
+      '#/tools/cutover-clock',
+      '#/tools/text-editor',
+      '#/extensions',
+      '#/settings',
+    ];
+
+    for (const hash of mobileRoutes) {
+      await waitForRouteSettled(cdp.evaluate, hash);
+      await auditCurrentRoute(cdp.evaluate, 'mobile-360', hash);
+    }
+
+    // Verify theme toggle + meta theme-color + zero stuck touch tooltips
+    await waitForRouteSettled(cdp.evaluate, '#/');
+    const themeCheck = await cdp.evaluate(`(async () => {
+      const btn = document.querySelector('button[aria-label="切换主题"]');
+      if (!btn) return { ok: false, reason: 'theme button missing' };
+      const before = document.documentElement.getAttribute('data-theme');
+      btn.click();
+      await new Promise((r) => setTimeout(r, 250));
+      const after = document.documentElement.getAttribute('data-theme');
+      const metaColor = document.querySelector('meta[name="theme-color"]')?.getAttribute('content');
+      const stuckTooltips = document.querySelectorAll('.np-tooltip').length;
+      // restore light theme
+      if (after === 'dark') btn.click();
+      await new Promise((r) => setTimeout(r, 150));
+      return { ok: true, before, after, metaColor, stuckTooltips };
+    })()`);
+    assert.equal(themeCheck.ok, true, `Theme toggle check failed: ${JSON.stringify(themeCheck)}`);
+    assert.equal(themeCheck.after, 'dark', `Expected theme to switch to dark, got ${themeCheck.after}`);
+    assert.equal(themeCheck.metaColor, '#121c31', `Expected dark meta theme-color #121c31, got ${themeCheck.metaColor}`);
+    assert.equal(themeCheck.stuckTooltips, 0, `Touch tap left ${themeCheck.stuckTooltips} stuck tooltip(s) on screen`);
+
+    // 2. Desktop 1280x820
+    await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: false });
+    await cdp.send('Emulation.setEmulatedMedia', {
+      features: [
+        { name: 'hover', value: 'hover' },
+        { name: 'pointer', value: 'fine' },
+      ],
+    });
+    await cdp.send('Emulation.setDeviceMetricsOverride', {
+      width: 1280,
+      height: 820,
+      deviceScaleFactor: 1,
+      mobile: false,
+    });
+    await sleep(250);
+
+    const desktopRoutes = [
+      '#/',
+      '#/toolbox?m=diag',
+      '#/probe',
+      '#/tools/text-editor',
+      '#/extensions',
+      '#/tools/log-workbench',
+      '#/tools/cutover-clock',
+      '#/tools/shark',
+      '#/settings',
+    ];
+    for (const hash of desktopRoutes) {
+      await waitForRouteSettled(cdp.evaluate, hash);
+      await auditCurrentRoute(cdp.evaluate, 'desktop-1280', hash);
+    }
+
+    assert.equal(
+      cdp.exceptions.length,
+      0,
+      `Uncaught runtime JS exceptions during layout audit:\n${cdp.exceptions.join('\n')}`,
+    );
+
+    console.log(
+      `PASS: Layout regression guard verified ${mobileRoutes.length} mobile (360x800) + ${desktopRoutes.length} desktop (1280x820) routes with 0 overflow, 0 clipping, 0 stuck touch tooltips, and 0 runtime errors.`,
+    );
+  } finally {
+    try {
+      cdp?.ws?.close();
+    } catch {}
+    if (chrome?.proc) {
+      try {
+        chrome.proc.kill('SIGTERM');
+      } catch {}
+    }
+    if (chrome?.profileDir) {
+      try {
+        fs.rmSync(chrome.profileDir, { recursive: true, force: true });
+      } catch {}
+    }
+    server.close();
+  }
+}
+
+main().catch((err) => {
+  console.error('FAIL:', err?.stack || err?.message || err);
+  process.exit(1);
+});

@@ -24,6 +24,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  isMobileNative,
   isTauriNative,
   nativeBridge,
   type SharkEnvInfo,
@@ -163,10 +164,11 @@ export const SharkPage: React.FC = () => {
   const { toast } = useApp();
   const tabScope = useTabScope();
   const native = isTauriNative();
+  const mobileNative = isMobileNative();
 
   const [envInfo, setEnvInfo] = useState<SharkEnvInfo | null>(null);
   const [interfaces, setInterfaces] = useState<SharkInterface[]>([]);
-  const [mode, setMode] = useState<CaptureMode>(() => (native ? 'local' : 'builder'));
+  const [mode, setMode] = useState<CaptureMode>(() => (mobileNative ? 'ssh' : native ? 'local' : 'builder'));
   const [builderCfg, setBuilderCfg] = useState<PacketBuilderConfig>(DEFAULT_PACKET_CONFIG);
   const [injectCount, setInjectCount] = useState(1);
   const [injectIntervalMs, setInjectIntervalMs] = useState(100);
@@ -1008,13 +1010,15 @@ export const SharkPage: React.FC = () => {
       <div className="card" style={{ padding: 14 }}>
         <div className="row-wrap" style={{ justifyContent: 'space-between', gap: 8, marginBottom: 10 }}>
           <div className="seg" style={{ flexWrap: 'wrap' }}>
-            <button
-              type="button"
-              className={`seg-btn${mode === 'local' ? ' active' : ''}`}
-              onClick={() => setMode('local')}
-            >
-              <Waves size={13} /> 本机网卡 (Npcap / BPF)
-            </button>
+            {!mobileNative && (
+              <button
+                type="button"
+                className={`seg-btn${mode === 'local' ? ' active' : ''}`}
+                onClick={() => setMode('local')}
+              >
+                <Waves size={13} /> 本机网卡 (Npcap / BPF)
+              </button>
+            )}
             <button
               type="button"
               className={`seg-btn${mode === 'ssh' ? ' active' : ''}`}

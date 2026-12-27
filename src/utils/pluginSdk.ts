@@ -8,6 +8,8 @@ export type PluginPermission =
   | 'clipboard'
   | 'storage:plugin'
   | 'net:ping'
+  | 'net:tcping'
+  | 'net:tls'
   | 'net:http'
   | 'net:snmp'
   | 'handoff:diff'
@@ -61,8 +63,20 @@ export const PLUGIN_PERMISSION_META: Record<PluginPermission, PermissionMeta> = 
   'net:ping': {
     id: 'net:ping',
     label: '网络连通探测',
-    description: '调用宿主 ICMP Ping / TCPing 能力探测目标主机',
+    description: '调用宿主 ICMP Ping 能力探测目标主机',
     risk: 'medium',
+  },
+  'net:tcping': {
+    id: 'net:tcping',
+    label: 'TCP 端口探测',
+    description: '调用宿主 TCPing 探测指定主机端口连通性与握手延迟',
+    risk: 'medium',
+  },
+  'net:tls': {
+    id: 'net:tls',
+    label: 'TLS 证书检测',
+    description: '调用宿主探测目标站点的 TLS 证书链、有效期与 SAN 域名',
+    risk: 'low',
   },
   'net:http': {
     id: 'net:http',
@@ -113,6 +127,28 @@ export interface PluginRulesBundle {
   pluginName: string;
   lintRules: CustomLintRuleDef[];
   batchPresets: CustomBatchPresetDef[];
+}
+
+export function comparePluginSemver(a: string, b: string): number {
+  const parse = (raw: string) =>
+    raw
+      .trim()
+      .replace(/^v/i, '')
+      .split('-')[0]
+      .split('.')
+      .slice(0, 3)
+      .map((s) => {
+        const n = parseInt(s, 10);
+        return Number.isFinite(n) ? n : 0;
+      });
+  const pa = parse(a);
+  const pb = parse(b);
+  for (let i = 0; i < 3; i++) {
+    const da = pa[i] ?? 0;
+    const db = pb[i] ?? 0;
+    if (da !== db) return da > db ? 1 : -1;
+  }
+  return 0;
 }
 
 export function parsePluginRulesBundle(
@@ -585,7 +621,7 @@ ${varsCss}
 
   window.netpulse = Object.freeze({
     pluginId: PLUGIN_ID,
-    sdkVersion: 1,
+    sdkVersion: 2,
     theme: {
       current: ${JSON.stringify(themePayload.theme)},
       onChange: function(fn) { if (typeof fn === 'function') themeListeners.push(fn); }
@@ -609,6 +645,8 @@ ${varsCss}
     },
     net: {
       ping: function(host, count) { return callHost('net.ping', { host: String(host || ''), count: count || 3 }); },
+      tcping: function(host, port) { return callHost('net.tcping', { host: String(host || ''), port: Number(port || 443) }); },
+      tlsInspect: function(host, port) { return callHost('net.tlsInspect', { host: String(host || ''), port: Number(port || 443) }); },
       httpFetch: function(url, method, headers, body) {
         return callHost('net.httpFetch', { url: url, method: method || 'GET', headers: headers || {}, body: body });
       }

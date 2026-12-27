@@ -1,0 +1,168 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>机房跳纤标签与工单核对卡</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; padding: 16px;
+      background: var(--bg, #f5f7fa); color: var(--ink, #1a1f29);
+      font-family: var(--font-sans, system-ui, sans-serif); font-size: 13px;
+    }
+    .wrap { display: flex; flex-direction: column; gap: 12px; max-width: 1120px; margin: 0 auto; }
+    .card {
+      background: var(--surface, #fff); border: 1px solid var(--border, #e5e9f0);
+      border-radius: 14px; padding: 14px 16px; display: flex; flex-direction: column; gap: 10px;
+    }
+    .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .textarea {
+      width: 100%; min-height: 115px; border: 1px solid var(--border, #e5e9f0);
+      border-radius: 9px; background: var(--surface-2, #f1f3f7); color: var(--ink, #1a1f29);
+      font-family: var(--font-mono, monospace); font-size: 12.2px; padding: 8px 10px; line-height: 1.5;
+    }
+    .btn {
+      height: 32px; padding: 0 12px; border-radius: 8px;
+      border: 1px solid var(--border, #e5e9f0); background: var(--surface, #fff);
+      color: var(--ink, #1a1f29); font-size: 12.5px; font-weight: 600; cursor: pointer;
+    }
+    .btn-primary { background: var(--accent, #2f6bff); border-color: var(--accent, #2f6bff); color: #fff; }
+    .label-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 10px; }
+    .cable-card {
+      border: 1.5px dashed var(--border-strong, #cbd5e1);
+      border-radius: 10px; padding: 10px 12px; background: var(--surface-2, #f8fafc);
+      display: flex; flex-direction: column; gap: 5px;
+    }
+    .mono { font-family: var(--font-mono, monospace); }
+    .muted { color: var(--muted, #667085); font-size: 12px; }
+    .tag { display: inline-flex; padding: 1px 7px; border-radius: 6px; font-size: 11px; font-weight: 700; background: var(--accent-soft, #ebf1ff); color: var(--accent, #2f6bff); }
+    @media print {
+      .no-print { display: none !important; }
+      body { background: #fff; color: #000; padding: 0; }
+      .card { border: 0; padding: 0; }
+      .cable-card { break-inside: avoid; background: #fff; border: 1px solid #000; }
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="card no-print">
+      <div class="row" style="justify-content: space-between;">
+        <div>
+          <strong style="font-size: 15px;">机房跳纤标签与工单核对卡</strong>
+          <div class="muted">每行格式（支持直接从 Excel 复制粘贴）：<code>本端设备  本端端口  对端设备  对端端口  用途/VLAN</code></div>
+        </div>
+        <div class="row">
+          <button class="btn btn-primary" id="btnPrint">打印标签页</button>
+          <button class="btn" id="btnCopySvg">复制 SVG</button>
+          <button class="btn" id="btnCopyMd">复制核对表</button>
+        </div>
+      </div>
+      <textarea class="textarea" id="linesInput" spellcheck="false"></textarea>
+    </div>
+
+    <div class="card">
+      <div class="row no-print" style="justify-content: space-between;">
+        <strong>标签预览（共 <span id="cnt">0</span> 条链路）</strong>
+        <span class="muted">A/B 两端已自动按标准 <code>FROM → TO</code> 镜像标注</span>
+      </div>
+      <div class="label-grid" id="grid"></div>
+    </div>
+  </div>
+
+  <script>
+    const SAMPLE_LINKS = [
+      'SW-CORE-A01\t10GE1/0/1\tFW-EDGE-01\t10GE1/0/3\t互联上联 · VLAN 100',
+      'SW-CORE-A01\t10GE1/0/2\tSW-ACC-F3-01\t10GE1/0/49\t3F 办公汇聚 · Trunk',
+      'SW-CORE-A02\t10GE1/0/2\tSW-ACC-F3-01\t10GE1/0/50\t3F 备链汇聚 · Trunk',
+      'SW-CORE-A01\tGE0/0/24\tOOB-SW-01\tGE0/0/1\t带外管理口 · 10.99.0.1'
+    ].join('\n');
+
+    let parsedLinks = [];
+
+    function esc(s) {
+      return String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    }
+
+    function render() {
+      const raw = document.getElementById('linesInput').value;
+      const items = [];
+      for (const line of raw.split(/\r?\n/)) {
+        const t = line.trim();
+        if (!t || t.startsWith('#')) continue;
+        const cols = t.includes('\t') ? t.split('\t') : t.split(/[,，|]+/);
+        if (cols.length < 4) continue;
+        items.push({
+          aDev: (cols[0] || '').trim(),
+          aPort: (cols[1] || '').trim(),
+          bDev: (cols[2] || '').trim(),
+          bPort: (cols[3] || '').trim(),
+          note: (cols[4] || '业务互联').trim(),
+        });
+      }
+      parsedLinks = items;
+      document.getElementById('cnt').textContent = String(items.length);
+      document.getElementById('grid').innerHTML = items.map((x, idx) => `
+        <div class="cable-card">
+          <div class="row" style="justify-content: space-between;">
+            <span class="tag">#${String(idx + 1).padStart(2, '0')} · ${esc(x.note)}</span>
+            <span class="muted mono">A ↔ B</span>
+          </div>
+          <div class="mono" style="font-size:12.5px; font-weight:700;">A: ${esc(x.aDev)} : ${esc(x.aPort)}</div>
+          <div class="mono" style="font-size:12.5px; font-weight:700;">B: ${esc(x.bDev)} : ${esc(x.bPort)}</div>
+        </div>
+      `).join('');
+
+      if (window.netpulse && window.netpulse.storage) {
+        window.netpulse.storage.set('links', raw).catch(() => {});
+      }
+    }
+
+    function buildSvg() {
+      const cardW = 360, cardH = 86, gap = 12, cols = 2, pad = 16;
+      const rows = Math.max(1, Math.ceil(parsedLinks.length / cols));
+      const w = pad * 2 + cols * cardW + (cols - 1) * gap;
+      const h = pad * 2 + rows * cardH + (rows - 1) * gap;
+      const nodes = parsedLinks.map((x, i) => {
+        const c = i % cols, r = Math.floor(i / cols);
+        const x0 = pad + c * (cardW + gap), y0 = pad + r * (cardH + gap);
+        return `
+          <g transform="translate(${x0},${y0})">
+            <rect width="${cardW}" height="${cardH}" rx="8" fill="#ffffff" stroke="#1e293b" stroke-width="1.2" stroke-dasharray="4 3"/>
+            <text x="12" y="22" font-family="sans-serif" font-size="11" font-weight="700" fill="#2563eb">#${String(i + 1).padStart(2, '0')}  ${esc(x.note)}</text>
+            <text x="12" y="47" font-family="monospace" font-size="13" font-weight="700" fill="#0f172a">A: ${esc(x.aDev)} : ${esc(x.aPort)}</text>
+            <text x="12" y="70" font-family="monospace" font-size="13" font-weight="700" fill="#0f172a">B: ${esc(x.bDev)} : ${esc(x.bPort)}</text>
+          </g>`;
+      }).join('');
+      return `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}"><rect width="100%" height="100%" fill="#f8fafc"/>${nodes}</svg>`;
+    }
+
+    document.getElementById('linesInput').addEventListener('input', render);
+    document.getElementById('btnPrint').addEventListener('click', () => window.print());
+    document.getElementById('btnCopySvg').addEventListener('click', async () => {
+      await window.netpulse.clipboard.write(buildSvg());
+      await window.netpulse.ui.toast('已复制可打印标签 SVG 源码');
+    });
+    document.getElementById('btnCopyMd').addEventListener('click', async () => {
+      const md = [
+        '| 编号 | 本端设备 | 本端端口 | 对端设备 | 对端端口 | 用途/VLAN | 核对 |',
+        '| :--- | :--- | :--- | :--- | :--- | :--- | :---: |',
+        ...parsedLinks.map((x, i) => `| #${String(i + 1).padStart(2, '0')} | \`${x.aDev}\` | \`${x.aPort}\` | \`${x.bDev}\` | \`${x.bPort}\` | ${x.note} | [ ] |`)
+      ].join('\n');
+      await window.netpulse.clipboard.write(md);
+      await window.netpulse.ui.toast('已复制 Markdown 割接核对表');
+    });
+
+    (async () => {
+      try {
+        const saved = await window.netpulse.storage.get('links');
+        document.getElementById('linesInput').value = saved || SAMPLE_LINKS;
+      } catch {
+        document.getElementById('linesInput').value = SAMPLE_LINKS;
+      }
+      render();
+    })();
+  </script>
+</body>
+</html>

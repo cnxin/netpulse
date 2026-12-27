@@ -489,13 +489,19 @@ enum Commands {
         action: LogAction,
     },
 
-    /// 离线网络设备配置安全基线体检（支持华为/华三/思科/国产防火墙，适合 CI 门禁）
+    /// 离线网络设备配置安全基线体检（支持华为/华三/思科/国产防火墙与自定义规则包，适合 CI 门禁）
     Lint {
         /// 配置文件路径（自动识别 UTF-8 / GBK / UTF-16）
         path: String,
         /// 指定厂商（auto / huawei / h3c / cisco / juniper / huawei-usg）
         #[arg(long)]
         vendor: Option<String>,
+        /// 额外加载的声明式规则包文件（JSON 格式，与 GUI 规则扩展同源）
+        #[arg(long = "rules-file")]
+        rules_file: Option<String>,
+        /// 不自动加载本机已启用的 NetPulse 规则扩展
+        #[arg(long)]
+        no_plugins: bool,
         /// 最低及格分阈值（低于该分数以非零退出码退出，适合 CI）
         #[arg(long)]
         fail_below: Option<u8>,
@@ -1082,8 +1088,10 @@ async fn main() {
         Some(Commands::Lint {
             path,
             vendor,
+            rules_file,
+            no_plugins,
             fail_below,
-        }) => commands::cmd_lint(printer, path, vendor, fail_below),
+        }) => commands::cmd_lint(printer, path, vendor, rules_file, no_plugins, fail_below),
         Some(Commands::Shark { action }) => match action {
             SharkAction::Inspect { path } => commands::cmd_shark_inspect(printer, path),
         },

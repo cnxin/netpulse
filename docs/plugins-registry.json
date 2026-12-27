@@ -4,6 +4,93 @@
   "updatedAt": "2026-12-27",
   "plugins": [
     {
+      "id": "com.netpulse.ext.acl-converter",
+      "name": "多厂商 ACL 策略双向互转助手",
+      "shortTitle": "ACL 互转",
+      "version": "1.0.0",
+      "author": "NetPulse 官方",
+      "kind": "ui",
+      "category": "ops",
+      "description": "在思科 IOS / 华为 VRP / 华三 Comware 高级 ACL 语法间自动解析并双向转换，支持端口/网段通配符与规则号重排，一键送入体检、对比或终端慢发。",
+      "downloadUrl": "https://raw.githubusercontent.com/cnxin/netpulse/v3/docs/extensions/com.netpulse.ext.acl-converter-1.0.0.nppkg",
+      "sha256": "ded181620fb8b94a76ba67606de8bd74275cac07cca10dda08e5b8d12cc13f6d",
+      "sizeBytes": 18503,
+      "minAppVersion": "3.0.0",
+      "permissions": [
+        "clipboard",
+        "storage:plugin",
+        "handoff:diff",
+        "handoff:lint",
+        "handoff:terminal"
+      ],
+      "keywords": [
+        "acl",
+        "cisco",
+        "huawei",
+        "h3c",
+        "convert",
+        "策略",
+        "转换",
+        "规则"
+      ]
+    },
+    {
+      "id": "com.netpulse.ext.cutover-label",
+      "name": "机房跳纤标签与工单核对卡",
+      "shortTitle": "跳纤标签",
+      "version": "1.0.0",
+      "author": "NetPulse 官方",
+      "kind": "ui",
+      "category": "ops",
+      "description": "支持从 Excel/TSV 批量粘贴互联清单，即时生成高对比度机房跳纤标签 SVG 排版（支持直接打印或下载）及 Markdown 割接核对表。",
+      "downloadUrl": "https://raw.githubusercontent.com/cnxin/netpulse/v3/docs/extensions/com.netpulse.ext.cutover-label-1.0.0.nppkg",
+      "sha256": "caecb6d3878c2ac1cb1c4cbc07038b22a649faf14b92a4d05d3fdfc91a9698bf",
+      "sizeBytes": 8939,
+      "minAppVersion": "3.0.0",
+      "permissions": [
+        "clipboard",
+        "storage:plugin"
+      ],
+      "keywords": [
+        "label",
+        "fiber",
+        "cable",
+        "cutover",
+        "标签",
+        "跳纤",
+        "机房",
+        "核对"
+      ]
+    },
+    {
+      "id": "com.netpulse.ext.ipam-planner",
+      "name": "IPAM 子网规划与割接分表生成器",
+      "shortTitle": "IPAM 规划",
+      "version": "1.0.0",
+      "author": "NetPulse 官方",
+      "kind": "ui",
+      "category": "calc",
+      "description": "输入总网段与各业务 VLAN 主机需求，自动执行无重叠 VLSM 分配并计算网关、可用范围与利用率，支持导出 Markdown 割接表、CSV 及批量 Vlanif 脚本。",
+      "downloadUrl": "https://raw.githubusercontent.com/cnxin/netpulse/v3/docs/extensions/com.netpulse.ext.ipam-planner-1.0.0.nppkg",
+      "sha256": "dc799a2b48ef9796a04246907128bc8f04e68e86e1ba542aed5445a7edc88c4f",
+      "sizeBytes": 11973,
+      "minAppVersion": "3.0.0",
+      "permissions": [
+        "clipboard",
+        "storage:plugin",
+        "handoff:terminal"
+      ],
+      "keywords": [
+        "ipam",
+        "vlsm",
+        "subnet",
+        "vlan",
+        "规划",
+        "割接表",
+        "子网"
+      ]
+    },
+    {
       "id": "com.netpulse.sample.quick-probe",
       "name": "多节点快捷拨测卡片（示例扩展）",
       "shortTitle": "快捷拨测示例",
@@ -11,11 +98,24 @@
       "author": "NetPulse 官方示例",
       "kind": "ui",
       "category": "diag",
-      "description": "标准沙盒 UI 扩展开发示例：演示通过 window.netpulse SDK 继承主题色、隔离持久化、调用宿主 Ping 与剪贴板。",
-      "downloadUrl": "https://github.com/cnxin/netpulse/releases",
+      "description": "标准沙盒 UI 扩展开发示例：演示如何通过 window.netpulse SDK 继承主题色、持久化自定义节点、调用宿主 Ping 并一键送入配置对比。",
+      "downloadUrl": "https://raw.githubusercontent.com/cnxin/netpulse/v3/docs/extensions/com.netpulse.sample.quick-probe-1.0.0.nppkg",
+      "sha256": "5dc13886a672aea69bccbd8ac37e6cf919fb7d6499c0b4522f7ba83bb3d58ed2",
+      "sizeBytes": 6778,
       "minAppVersion": "3.0.0",
-      "permissions": ["storage:plugin", "net:ping", "clipboard"],
-      "keywords": ["sample", "ping", "plugin", "示例"]
+      "permissions": [
+        "storage:plugin",
+        "net:ping",
+        "clipboard"
+      ],
+      "keywords": [
+        "sample",
+        "plugin",
+        "demo",
+        "ping",
+        "示例",
+        "插件"
+      ]
     }
   ]
 }

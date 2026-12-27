@@ -1,0 +1,262 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>IPAM 子网规划与割接分表生成器</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; padding: 16px;
+      background: var(--bg, #f5f7fa); color: var(--ink, #1a1f29);
+      font-family: var(--font-sans, system-ui, sans-serif); font-size: 13px;
+    }
+    .wrap { display: flex; flex-direction: column; gap: 12px; max-width: 1120px; margin: 0 auto; }
+    .card {
+      background: var(--surface, #fff); border: 1px solid var(--border, #e5e9f0);
+      border-radius: 14px; padding: 14px 16px; display: flex; flex-direction: column; gap: 10px;
+    }
+    .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .input, .select, .textarea {
+      border: 1px solid var(--border, #e5e9f0); border-radius: 8px;
+      background: var(--surface-2, #f1f3f7); color: var(--ink, #1a1f29);
+      font-size: 12.5px; padding: 6px 10px; outline: none;
+    }
+    .textarea { width: 100%; min-height: 115px; font-family: var(--font-mono, monospace); line-height: 1.5; }
+    .btn {
+      height: 32px; padding: 0 12px; border-radius: 8px;
+      border: 1px solid var(--border, #e5e9f0); background: var(--surface, #fff);
+      color: var(--ink, #1a1f29); font-size: 12.5px; font-weight: 600; cursor: pointer;
+    }
+    .btn-primary { background: var(--accent, #2f6bff); border-color: var(--accent, #2f6bff); color: #fff; }
+    .table-wrap { overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; font-size: 12.2px; }
+    th, td { padding: 8px 10px; border-bottom: 1px solid var(--border, #e5e9f0); text-align: left; white-space: nowrap; }
+    th { color: var(--muted, #667085); font-weight: 600; background: var(--surface-2, #f1f3f7); }
+    .mono { font-family: var(--font-mono, monospace); }
+    .pill { display: inline-flex; padding: 2px 8px; border-radius: 999px; font-size: 11.5px; font-weight: 600; background: var(--accent-soft, #ebf1ff); color: var(--accent, #2f6bff); }
+    .err { color: var(--err, #dc2626); font-weight: 600; }
+    .muted { color: var(--muted, #667085); font-size: 12px; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="card">
+      <div class="row" style="justify-content: space-between;">
+        <div>
+          <strong style="font-size: 15px;">IPAM 子网规划与割接分表生成器</strong>
+          <div class="muted">每行格式：<code>业务名称, VLAN, 所需主机数(或 /前缀)</code>，自动按块从大到小无重叠分配 VLSM 网段。</div>
+        </div>
+        <div class="row">
+          <button class="btn btn-primary" id="btnCopyMd">复制 Markdown 表</button>
+          <button class="btn" id="btnCopyCsv">复制 CSV</button>
+          <button class="btn" id="btnSendVlanif">送入终端生成 Vlanif</button>
+        </div>
+      </div>
+      <div class="row">
+        <label class="muted">总网段 (CIDR)</label>
+        <input class="input mono" id="supernet" value="10.100.0.0/20" style="width:165px;" />
+        <label class="muted">网关位置</label>
+        <select class="select" id="gwMode">
+          <option value="last">末个可用 IP (.254)</option>
+          <option value="first">首个可用 IP (.1)</option>
+        </select>
+        <span class="pill" id="summaryPill">就绪</span>
+      </div>
+      <textarea class="textarea" id="demands" spellcheck="false"></textarea>
+      <div id="errBox" class="err" style="display:none;"></div>
+    </div>
+
+    <div class="card">
+      <strong>分配结果表</strong>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>业务区</th><th>VLAN</th><th>网段 CIDR</th><th>子网掩码</th>
+              <th>默认网关</th><th>可用地址范围</th><th>可用数 / 需求</th>
+            </tr>
+          </thead>
+          <tbody id="tbody"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const DEFAULT_DEMANDS = [
+      '研发办公区, 10, 480',
+      '无线办公终端, 20, 400',
+      '服务器业务区, 30, 180',
+      '网络设备管理, 99, 60',
+      '防火墙互联口, 100, /30',
+      '核心上联互联, 101, /30'
+    ].join('\n');
+
+    function ipToInt(ip) {
+      const p = ip.trim().split('.').map(Number);
+      if (p.length !== 4 || p.some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return null;
+      return (((p[0] << 24) | (p[1] << 16) | (p[2] << 8) | p[3]) >>> 0);
+    }
+    function intToIp(n) {
+      return [(n >>> 24) & 255, (n >>> 16) & 255, (n >>> 8) & 255, n & 255].join('.');
+    }
+    function prefixToMask(pre) {
+      const m = pre === 0 ? 0 : (0xffffffff << (32 - pre)) >>> 0;
+      return intToIp(m);
+    }
+    function hostsToPrefix(hosts) {
+      if (hosts <= 2) return 30;
+      let bits = Math.ceil(Math.log2(hosts + 2));
+      return Math.max(8, Math.min(30, 32 - bits));
+    }
+
+    let lastRows = [];
+
+    function recalc() {
+      const errBox = document.getElementById('errBox');
+      errBox.style.display = 'none';
+      const superStr = document.getElementById('supernet').value.trim();
+      const gwMode = document.getElementById('gwMode').value;
+      const raw = document.getElementById('demands').value;
+
+      const m = superStr.match(/^(\d+\.\d+\.\d+\.\d+)\/(\d+)$/);
+      const baseIp = m ? ipToInt(m[1]) : null;
+      const superPrefix = m ? parseInt(m[2], 10) : -1;
+      if (baseIp === null || superPrefix < 8 || superPrefix > 30) {
+        errBox.textContent = '总网段格式错误，请输入合法 IPv4 CIDR（如 10.100.0.0/20）';
+        errBox.style.display = 'block';
+        return;
+      }
+      const superMask = (0xffffffff << (32 - superPrefix)) >>> 0;
+      const superStart = (baseIp & superMask) >>> 0;
+      const superSize = Math.pow(2, 32 - superPrefix);
+      const superEnd = superStart + superSize - 1;
+
+      const reqs = [];
+      for (const line of raw.split(/\r?\n/)) {
+        const s = line.trim();
+        if (!s || s.startsWith('#')) continue;
+        const parts = s.split(/[,\t，|]+/).map((x) => x.trim());
+        const name = parts[0] || '未命名';
+        const vlan = parts[1] || '-';
+        const spec = parts[2] || '30';
+        let prefix = 24;
+        let needHosts = 0;
+        if (spec.startsWith('/')) {
+          prefix = Math.max(8, Math.min(31, parseInt(spec.slice(1), 10) || 24));
+          needHosts = prefix === 31 ? 2 : Math.pow(2, 32 - prefix) - 2;
+        } else {
+          needHosts = Math.max(1, parseInt(spec, 10) || 10);
+          prefix = hostsToPrefix(needHosts);
+        }
+        reqs.push({ name, vlan, prefix, needHosts, size: Math.pow(2, 32 - prefix) });
+      }
+      reqs.sort((a, b) => b.size - a.size);
+
+      let cursor = superStart;
+      const rows = [];
+      let usedAddrs = 0;
+      for (const r of reqs) {
+        const aligned = Math.ceil(cursor / r.size) * r.size;
+        const end = aligned + r.size - 1;
+        if (end > superEnd) {
+          errBox.textContent = `总网段空间不足：无法为「${r.name}」(/${r.prefix}) 分配连续地址块`;
+          errBox.style.display = 'block';
+          break;
+        }
+        const usable = r.prefix === 31 ? 2 : Math.max(0, r.size - 2);
+        const firstUsable = r.prefix === 31 ? aligned : aligned + 1;
+        const lastUsable = r.prefix === 31 ? end : end - 1;
+        const gw = gwMode === 'first' ? firstUsable : lastUsable;
+        rows.push({
+          name: r.name,
+          vlan: r.vlan,
+          cidr: `${intToIp(aligned)}/${r.prefix}`,
+          mask: prefixToMask(r.prefix),
+          prefix: r.prefix,
+          gw: intToIp(gw),
+          range: `${intToIp(firstUsable)} ~ ${intToIp(lastUsable)}`,
+          usable,
+          needHosts: r.needHosts,
+        });
+        cursor = end + 1;
+        usedAddrs += r.size;
+      }
+
+      lastRows = rows;
+      const pct = ((usedAddrs / superSize) * 100).toFixed(1);
+      document.getElementById('summaryPill').textContent = `已分配 ${rows.length} 段 · 占用 ${pct}% (${usedAddrs}/${superSize})`;
+
+      const tbody = document.getElementById('tbody');
+      tbody.innerHTML = rows.map((r) => `
+        <tr>
+          <td><strong>${r.name.replace(/</g, '&lt;')}</strong></td>
+          <td class="mono">${r.vlan.replace(/</g, '&lt;')}</td>
+          <td class="mono">${r.cidr}</td>
+          <td class="mono">${r.mask}</td>
+          <td class="mono">${r.gw}</td>
+          <td class="mono">${r.range}</td>
+          <td class="mono">${r.usable} / ${r.needHosts}</td>
+        </tr>
+      `).join('');
+
+      if (window.netpulse && window.netpulse.storage) {
+        window.netpulse.storage.set('plan', { superStr, gwMode, raw }).catch(() => {});
+      }
+    }
+
+    ['supernet', 'gwMode', 'demands'].forEach((id) => {
+      document.getElementById(id).addEventListener('input', recalc);
+      document.getElementById(id).addEventListener('change', recalc);
+    });
+
+    document.getElementById('btnCopyMd').addEventListener('click', async () => {
+      const lines = [
+        '| 业务区 | VLAN | 网段 CIDR | 子网掩码 | 默认网关 | 可用范围 |',
+        '| :--- | :--- | :--- | :--- | :--- | :--- |',
+        ...lastRows.map((r) => `| ${r.name} | ${r.vlan} | \`${r.cidr}\` | \`${r.mask}\` | \`${r.gw}\` | \`${r.range}\` |`)
+      ];
+      await window.netpulse.clipboard.write(lines.join('\n'));
+      await window.netpulse.ui.toast('已复制 Markdown 割接规划表');
+    });
+
+    document.getElementById('btnCopyCsv').addEventListener('click', async () => {
+      const lines = [
+        '业务区,VLAN,网段CIDR,子网掩码,默认网关,可用范围,可用主机数',
+        ...lastRows.map((r) => `"${r.name}","${r.vlan}",${r.cidr},${r.mask},${r.gw},"${r.range}",${r.usable}`)
+      ];
+      await window.netpulse.clipboard.write(lines.join('\n'));
+      await window.netpulse.ui.toast('已复制 CSV 规划数据');
+    });
+
+    document.getElementById('btnSendVlanif').addEventListener('click', async () => {
+      const script = lastRows
+        .filter((r) => /^\d+$/.test(r.vlan))
+        .map((r) => `vlan ${r.vlan}\n description ${r.name}\ninterface Vlanif${r.vlan}\n description ${r.name}\n ip address ${r.gw} ${r.mask}\n#`)
+        .join('\n');
+      if (!script) {
+        await window.netpulse.ui.toast('未找到数字 VLAN 编号');
+        return;
+      }
+      await window.netpulse.handoff.toTerminal(script, 'IPAM Vlanif 批量脚本');
+    });
+
+    (async () => {
+      try {
+        const saved = await window.netpulse.storage.get('plan');
+        if (saved && saved.raw) {
+          document.getElementById('supernet').value = saved.superStr || '10.100.0.0/20';
+          document.getElementById('gwMode').value = saved.gwMode || 'last';
+          document.getElementById('demands').value = saved.raw;
+        } else {
+          document.getElementById('demands').value = DEFAULT_DEMANDS;
+        }
+      } catch {
+        document.getElementById('demands').value = DEFAULT_DEMANDS;
+      }
+      recalc();
+    })();
+  </script>
+</body>
+</html>

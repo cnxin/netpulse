@@ -1,8 +1,64 @@
 //! Offline network configuration security baseline auditor for CLI / CI pipelines.
 //! Covers Huawei VRP, H3C Comware, Cisco IOS/NX-OS, Ruijie, Juniper, and domestic firewalls.
 
-use regex::Regex;
-use serde::Serialize;
+use regex::{Regex, RegexBuilder};
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CustomLintRule {
+    pub id: String,
+    #[serde(default = "default_custom_severity")]
+    pub severity: String, // critical | high | medium | low
+    pub title: String,
+    #[serde(default)]
+    pub description: String,
+    #[serde(default)]
+    pub fix: String,
+    pub pattern: String,
+    #[serde(default)]
+    pub must_contain: bool,
+    #[serde(default)]
+    pub vendor: Option<String>,
+}
+
+fn default_custom_severity() -> String {
+    "medium".to_string()
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RulesBundleEnvelope {
+    #[serde(default)]
+    lint_rules: Vec<CustomLintRule>,
+}
+
+/// Parses a NetPulse declarative `rules.json` file (either `{ "lintRules": [...] }` or `[...]`).
+pub fn parse_custom_rules_json(raw: &str) -> Result<Vec<CustomLintRule>, String> {
+    let trimmed = raw.trim().trim_start_matches('\u{FEFF}');
+    if trimmed.is_empty() {
+        return Ok(Vec::new());
+    }
+    if trimmed.starts_with('[') {
+        serde_json::from_str::<Vec<CustomLintRule>>(trimmed)
+            .map_err(|e| format!("解析自定义规则数组失败: {e}"))
+    } else {
+        let env: RulesBundleEnvelope = serde_json::from_str(trimmed)
+            .map_err(|e| format!("解析规则包 JSON 失败: {e}"))?;
+        Ok(env.lint_rules)
+    }
+}
+
+/// Loads all custom lint rules from enabled declarative `rules` plugins on disk.
+pub fn load_enabled_plugin_lint_rules() -> Vec<CustomLintRule> {
+    let mut rules = Vec::new();
+    for (_id, _name, json) in crate::plugins::load_enabled_rules_bundles() {
+        if let Ok(parsed) = parse_custom_rules_json(&json) {
+            rules.extend(parsed);
+        }
+    }
+    rules
+}
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -97,6 +153,14 @@ fn redact_snippet(raw: &str) -> String {
 }
 
 pub fn analyze_config_text(content: &str, vendor_hint: Option<&str>) -> ConfigLintReport {
+    analyze_config_text_with_rules(content, vendor_hint, &[])
+}
+
+pub fn analyze_config_text_with_rules(
+    content: &str,
+    vendor_hint: Option<&str>,
+    extra_rules: &[CustomLintRule],
+) -> ConfigLintReport {
     let normalized = content.replace("\r\n", "\n");
     let lines: Vec<&str> = normalized.lines().collect();
     let vendor = match vendor_hint.map(str::trim).filter(|s| !s.is_empty() && *s != "auto") {
@@ -273,6 +337,60 @@ pub fn analyze_config_text(content: &str, vendor_hint: Option<&str>) -> ConfigLi
         });
     }
 
+    // Evaluate declarative custom rules (from `--rules-file` or enabled `rules` plugins)
+    for rule in extra_rules {
+        if rule.id.trim().is_empty() || rule.pattern.trim().is_empty() {
+            continue;
+        }
+        if let Some(v) = rule.vendor.as_deref().map(str::trim).filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("all")) {
+            if !vendor.eq_ignore_ascii_case(v) && !vendor.starts_with(&v.to_ascii_lowercase()) {
+                continue;
+            }
+        }
+        let Ok(re) = RegexBuilder::new(&rule.pattern).case_insensitive(true).build() else {
+            continue;
+        };
+        let sev = match rule.severity.trim().to_ascii_lowercase().as_str() {
+            "critical" => "critical",
+            "high" => "high",
+            "low" => "low",
+            _ => "medium",
+        };
+        let detail = if rule.description.trim().is_empty() {
+            rule.title.clone()
+        } else {
+            rule.description.clone()
+        };
+        let fix = if rule.fix.trim().is_empty() {
+            "请按组织合规基线核查并整改对应配置项。".to_string()
+        } else {
+            rule.fix.clone()
+        };
+        if rule.must_contain {
+            if find_first_active_match(&lines, &re).is_none() {
+                findings.push(LintFinding {
+                    id: rule.id.clone(),
+                    severity: sev.to_string(),
+                    title: rule.title.clone(),
+                    detail,
+                    remediation: fix,
+                    line_no: None,
+                    snippet: None,
+                });
+            }
+        } else if let Some((ln, snip)) = find_first_active_match(&lines, &re) {
+            findings.push(LintFinding {
+                id: rule.id.clone(),
+                severity: sev.to_string(),
+                title: rule.title.clone(),
+                detail,
+                remediation: fix,
+                line_no: Some(ln),
+                snippet: Some(redact_snippet(&snip)),
+            });
+        }
+    }
+
     let mut penalty: u32 = 0;
     let (mut critical, mut high, mut medium, mut low) = (0, 0, 0, 0);
     for f in &findings {
@@ -311,6 +429,14 @@ pub fn analyze_config_text(content: &str, vendor_hint: Option<&str>) -> ConfigLi
 
 /// Reads a config file from disk (auto-detecting UTF-8 / GB18030 / UTF-16) and runs baseline lint.
 pub fn analyze_config_file(path: &str, vendor_hint: Option<&str>) -> Result<ConfigLintReport, String> {
+    analyze_config_file_with_rules(path, vendor_hint, &[])
+}
+
+pub fn analyze_config_file_with_rules(
+    path: &str,
+    vendor_hint: Option<&str>,
+    extra_rules: &[CustomLintRule],
+) -> Result<ConfigLintReport, String> {
     let raw = std::fs::read(path.trim()).map_err(|e| format!("读取配置文件失败 `{}`: {e}", path))?;
     let sample_len = raw.len().min(64 * 1024);
     let (cs, _) = crate::log_reader::detect_bytes_charset(&raw[..sample_len]);
@@ -322,7 +448,11 @@ pub fn analyze_config_file(path: &str, vendor_hint: Option<&str>) -> Result<Conf
         _ => encoding_rs::UTF_8,
     };
     let (decoded, _, _) = enc.decode(&raw);
-    Ok(analyze_config_text(decoded.trim_start_matches('\u{FEFF}'), vendor_hint))
+    Ok(analyze_config_text_with_rules(
+        decoded.trim_start_matches('\u{FEFF}'),
+        vendor_hint,
+        extra_rules,
+    ))
 }
 
 #[cfg(test)]
@@ -367,5 +497,50 @@ user-interface vty 0 4
         let rep_good = analyze_config_text(good, None);
         assert_eq!(rep_good.score, 100);
         assert!(rep_good.findings.is_empty());
+    }
+
+    #[test]
+    fn evaluates_declarative_plugin_rules_including_must_contain() {
+        let rules_json = r#"{
+          "lintRules": [
+            {
+              "id": "CORP-001",
+              "severity": "high",
+              "title": "禁止使用默认 test 账号",
+              "description": "发现未清理的测试账号",
+              "fix": "删除 local-user test",
+              "pattern": "^\\s*local-user\\s+test\\b",
+              "mustContain": false
+            },
+            {
+              "id": "CORP-002",
+              "severity": "medium",
+              "title": "必须开启 DHCP Snooping",
+              "description": "接入交换机需启用 dhcp snooping enable",
+              "fix": "全局执行 dhcp snooping enable",
+              "pattern": "^\\s*dhcp\\s+snooping\\s+enable\\b",
+              "mustContain": true
+            }
+          ]
+        }"#;
+        let rules = parse_custom_rules_json(rules_json).expect("parse custom rules");
+        assert_eq!(rules.len(), 2);
+
+        let cfg = "\
+sysname SW-ACCESS-01
+local-user test password simple Test1234
+undo telnet server enable
+undo http server enable
+ntp-service unicast-server 10.0.0.10
+info-center loghost 10.0.0.20
+user-interface vty 0 4
+ acl 2000 inbound
+ protocol inbound ssh
+ idle-timeout 15 0
+";
+        let rep = analyze_config_text_with_rules(cfg, None, &rules);
+        assert!(rep.findings.iter().any(|f| f.id == "CORP-001" && f.line_no == Some(2)));
+        assert!(rep.findings.iter().any(|f| f.id == "CORP-002" && f.line_no.is_none()));
+        assert!(rep.findings.iter().all(|f| !f.snippet.as_deref().unwrap_or("").contains("Test1234")));
     }
 }

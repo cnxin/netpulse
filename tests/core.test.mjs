@@ -28,6 +28,7 @@ import {
 import { computeRttStats, isValidHost, maskSensitive, parseHostPort } from '../src/utils/format.ts';
 import {
   buildNppkgZipBytes,
+  comparePluginSemver,
   ENTERPRISE_BASELINE_RULES_JSON,
   injectPluginSdkIntoHtml,
   parsePluginRulesBundle,
@@ -1236,7 +1237,13 @@ describe('Qianyue / Colasoft / EverEdit / UltraEdit iteration utilities', () => 
     );
     assert.ok(injected.includes('--bg: #0b1220;'));
     assert.ok(injected.includes('window.netpulse = Object.freeze'));
+    assert.ok(injected.includes('sdkVersion: 2'));
+    assert.ok(injected.includes('tcping:'));
+    assert.ok(injected.includes('tlsInspect:'));
     assert.ok(injected.includes('"tok_123"'));
+    assert.equal(comparePluginSemver('1.2.0', '1.1.9'), 1);
+    assert.equal(comparePluginSemver('v1.0.0', '1.0.0'), 0);
+    assert.equal(comparePluginSemver('1.0.0', '2.0.0'), -1);
   });
 
   it('parses Android native ConnectivityManager JSON and merges gateway, DNS, proxy & Wi-Fi link info', () => {

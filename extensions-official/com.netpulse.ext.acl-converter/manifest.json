@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "id": "com.netpulse.ext.acl-converter",
+  "name": "多厂商 ACL 策略双向互转助手",
+  "shortTitle": "ACL 互转",
+  "version": "1.0.0",
+  "author": "NetPulse 官方",
+  "kind": "ui",
+  "category": "ops",
+  "description": "在思科 IOS / 华为 VRP / 华三 Comware 高级 ACL 语法间自动解析并双向转换，支持端口/网段通配符与规则号重排，一键送入体检、对比或终端慢发。",
+  "minAppVersion": "3.0.0",
+  "entry": "index.html",
+  "permissions": ["clipboard", "storage:plugin", "handoff:diff", "handoff:lint", "handoff:terminal"],
+  "keywords": ["acl", "cisco", "huawei", "h3c", "convert", "策略", "转换", "规则"]
+}

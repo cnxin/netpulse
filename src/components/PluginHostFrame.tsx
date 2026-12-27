@@ -230,6 +230,28 @@ export const PluginHostFrame: React.FC<{
             reply(reqId, true, res);
             return;
           }
+          case 'net.tcping': {
+            requirePerm('net:tcping');
+            const host = String(params.host ?? '').trim();
+            const port = Math.trunc(Number(params.port ?? 443));
+            if (!host) throw new Error('目标主机不能为空');
+            if (!Number.isFinite(port) || port < 1 || port > 65535) throw new Error('端口号必须在 1–65535 之间');
+            if (!native) throw new Error('原生 TCPing 需在桌面或手机客户端运行');
+            const res = await nativeBridge.tcping(host, port, 3000);
+            reply(reqId, true, res);
+            return;
+          }
+          case 'net.tlsInspect': {
+            requirePerm('net:tls');
+            const host = String(params.host ?? '').trim();
+            const port = Math.trunc(Number(params.port ?? 443));
+            if (!host) throw new Error('目标域名不能为空');
+            if (!Number.isFinite(port) || port < 1 || port > 65535) throw new Error('端口号必须在 1–65535 之间');
+            if (!native) throw new Error('原生 TLS 证书检测需在桌面或手机客户端运行');
+            const res = await nativeBridge.tlsInspect(host, port, undefined, undefined, 8000);
+            reply(reqId, true, res);
+            return;
+          }
           case 'net.httpFetch': {
             requirePerm('net:http');
             const url = String(params.url ?? '').trim();

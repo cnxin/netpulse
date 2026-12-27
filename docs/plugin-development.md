@@ -46,6 +46,8 @@ NetPulse v3 提供两类标准化扩展形态，支持**离线 `.nppkg` 分发**
   - `clipboard`：写入系统剪贴板
   - `fs:pick`：仅读写用户通过系统文件框手动选定的文件（宿主使用不透明句柄，扩展无法访问任意磁盘路径）
   - `net:ping`：调用宿主 ICMP Ping
+  - `net:tcping`：调用宿主 TCPing 端口连通探测
+  - `net:tls`：调用宿主 TLS 证书链与有效期检测
   - `net:http`：通过宿主代理发起 HTTP/HTTPS 请求
   - `net:snmp`：调用宿主 SNMP 查询
   - `handoff:diff` / `handoff:lint` / `handoff:terminal`：将文本结果联动送入对比、体检或运维终端
@@ -67,8 +69,10 @@ window.netpulse.theme.onChange((mode) => console.log('当前主题:', mode));
 await window.netpulse.storage.set('targets', ['223.5.5.5', '119.29.29.29']);
 const targets = await window.netpulse.storage.get('targets');
 
-// 4. 调用原生 Ping（需 net:ping）
+// 4. 调用原生探测能力（SDK v2，需对应 net:* 权限）
 const res = await window.netpulse.net.ping('223.5.5.5', 3);
+const tcp = await window.netpulse.net.tcping('github.com', 443);
+const tls = await window.netpulse.net.tlsInspect('github.com', 443);
 
 // 5. 读写用户交互选定的本地文件（需 fs:pick）
 const file = await window.netpulse.fs.openFile();
@@ -105,3 +109,15 @@ await window.netpulse.handoff.toLint(configText, '来自我的扩展');
   ]
 }
 ```
+
+---
+
+## 五、CLI / CI 规则包复用与官方扩展构建
+
+- **GUI 与 CLI 共用零代码规则包**：通过「扩展中心」安装并启用的声明式规则包会被 `netpulse lint` 自动加载；在无头 CI 流水线中，也可通过 `--rules-file` 直接指定仓库内的 `rules.json`：
+
+```bash
+netpulse lint core-switch.cfg --rules-file ./team-rules.json --fail-below 85 --json
+```
+
+- **构建官方扩展目录**：源码位于 `extensions-official/`，运行 `node scripts/build-official-plugins.mjs` 即可确定性生成带 SHA-256 校验的 `docs/extensions/*.nppkg` 并更新 `docs/plugins-registry.json`。

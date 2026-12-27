@@ -24,6 +24,7 @@ import {
   SAMPLE_SANDBOX_PLUGIN_HTML,
   SAMPLE_SANDBOX_PLUGIN_MANIFEST,
   buildNppkgZipBytes,
+  comparePluginSemver,
   type CustomLintRuleDef,
   type PluginPermission,
 } from '../utils/pluginSdk';
@@ -107,7 +108,60 @@ export const ExtensionsPage: React.FC = () => {
   const [rMustContain, setRMustContain] = useState(false);
   const [rFix, setRFix] = useState('');
 
+  const installedById = useMemo(() => {
+    const m = new Map<string, UnifiedExtensionItem>();
+    for (const e of extensions) m.set(e.id, e);
+    return m;
+  }, [extensions]);
   const installedIds = useMemo(() => new Set(extensions.map((e) => e.id)), [extensions]);
+
+  const remoteLatestById = useMemo(() => {
+    const m = new Map<string, (typeof remoteCatalogs)[number]['plugins'][number]>();
+    for (const cat of remoteCatalogs) {
+      for (const item of cat.plugins) {
+        const prev = m.get(item.id);
+        if (!prev || comparePluginSemver(item.version, prev.version) > 0) {
+          m.set(item.id, item);
+        }
+      }
+    }
+    return m;
+  }, [remoteCatalogs]);
+
+  const updatableCount = useMemo(() => {
+    let n = 0;
+    for (const ext of extensions) {
+      if (ext.isBuiltin) continue;
+      const rem = remoteLatestById.get(ext.id);
+      if (rem && comparePluginSemver(rem.version, ext.version) > 0) n++;
+    }
+    return n;
+  }, [extensions, remoteLatestById]);
+
+  const handleInstallOrUpgradeMarketItem = async (
+    item: (typeof remoteCatalogs)[number]['plugins'][number],
+    isUpgrade: boolean,
+  ) => {
+    setBusyId(item.id);
+    setError(null);
+    try {
+      const proxyMode = readStorage<'system' | 'direct' | 'http'>('np_v3_proxy_mode', 'system');
+      const proxyUrl = readStorage<string>('np_v3_proxy_url', '');
+      const mirrorPrefix = readStorage<string>('np_v3_mirror_prefix', '');
+      await installFromMarketUrl(
+        item.downloadUrl,
+        item.sha256 ?? undefined,
+        proxyMode,
+        proxyMode === 'http' ? proxyUrl : undefined,
+        mirrorPrefix.trim() || undefined,
+      );
+      toast(`${isUpgrade ? '已升级' : '已安装'}「${item.name}」v${item.version}`);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusyId(null);
+    }
+  };
 
   const handleToggle = async (item: UnifiedExtensionItem) => {
     setBusyId(item.id);
@@ -330,7 +384,7 @@ export const ExtensionsPage: React.FC = () => {
         {(
           [
             ['installed', `已安装与官方扩展 (${extensions.length})`],
-            ['market', '在线扩展源'],
+            ['market', updatableCount > 0 ? `在线扩展源 (${updatableCount} 可更新)` : '在线扩展源'],
             ['local', '离线导入 / 开发调试'],
             ['builder', '零代码创建规则包'],
           ] as const
@@ -379,13 +433,19 @@ export const ExtensionsPage: React.FC = () => {
           </div>
 
           <div className="stack" style={{ gap: 10 }}>
-            {extensions.map((ext) => (
+            {extensions.map((ext) => {
+              const remoteMatch = !ext.isBuiltin ? remoteLatestById.get(ext.id) : undefined;
+              const hasUpdate = Boolean(remoteMatch && comparePluginSemver(remoteMatch.version, ext.version) > 0);
+              return (
               <div key={ext.id} className="card" style={{ opacity: ext.enabled ? 1 : 0.72 }}>
                 <div className="row-wrap" style={{ justifyContent: 'space-between', alignItems: 'flex-start', gap: 12 }}>
                   <div className="stack" style={{ gap: 6, flex: '1 1 320px' }}>
                     <div className="row-wrap" style={{ gap: 8, alignItems: 'center' }}>
                       <strong style={{ fontSize: 15 }}>{ext.name}</strong>
                       <Pill tone="accent" mono sq>v{ext.version}</Pill>
+                      {hasUpdate && remoteMatch && (
+                        <Pill tone="warn" mono sq>发现新版 v{remoteMatch.version}</Pill>
+                      )}
                       <Pill tone={ext.kind === 'rules' ? 'ok' : 'neutral'} sq>
                         {ext.kind === 'rules' ? '声明式规则包' : ext.isBuiltin ? '官方内置扩展' : '沙盒 UI 扩展'}
                       </Pill>
@@ -414,6 +474,16 @@ export const ExtensionsPage: React.FC = () => {
                   </div>
 
                   <div className="row-wrap" style={{ gap: 6, flexShrink: 0 }}>
+                    {hasUpdate && remoteMatch && native && (
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-primary"
+                        disabled={busyId === ext.id}
+                        onClick={() => void handleInstallOrUpgradeMarketItem(remoteMatch, true)}
+                      >
+                        <Download size={13} /> {busyId === ext.id ? '更新中…' : `升级 v${remoteMatch.version}`}
+                      </button>
+                    )}
                     {ext.enabled && ext.route && (
                       <button
                         type="button"
@@ -444,7 +514,8 @@ export const ExtensionsPage: React.FC = () => {
                   </div>
                 </div>
               </div>
-            ))}
+              );
+            })}
           </div>
         </div>
       )}
@@ -537,7 +608,9 @@ export const ExtensionsPage: React.FC = () => {
                   </span>
                 </div>
                 {cat.plugins.map((item) => {
-                  const installed = installedIds.has(item.id);
+                  const localExt = installedById.get(item.id);
+                  const installed = Boolean(localExt);
+                  const hasUpdate = Boolean(localExt && comparePluginSemver(item.version, localExt.version) > 0);
                   return (
                     <div
                       key={item.id}
@@ -551,37 +624,29 @@ export const ExtensionsPage: React.FC = () => {
                             <Pill tone="accent" mono sq>v{item.version}</Pill>
                             <Pill sq>{item.kind === 'rules' ? '规则包' : 'UI 扩展'}</Pill>
                             {item.sha256 && <Pill tone="ok" sq>SHA-256 校验</Pill>}
+                            {hasUpdate && localExt && (
+                              <Pill tone="warn" mono sq>可升级 (当前 v{localExt.version})</Pill>
+                            )}
+                            {installed && !hasUpdate && <Pill tone="ok" sq>已安装最新</Pill>}
                           </div>
                           <div style={{ fontSize: 12.5, color: 'var(--ink-2)' }}>{item.description}</div>
                         </div>
                         <button
                           type="button"
-                          className={`btn btn-sm${installed ? '' : ' btn-primary'}`}
+                          className={`btn btn-sm${!installed || hasUpdate ? ' btn-primary' : ''}`}
                           disabled={!native || busyId === item.id}
-                          onClick={async () => {
-                            setBusyId(item.id);
-                            setError(null);
-                            try {
-                              const proxyMode = readStorage<'system' | 'direct' | 'http'>('np_v3_proxy_mode', 'system');
-                              const proxyUrl = readStorage<string>('np_v3_proxy_url', '');
-                              const mirrorPrefix = readStorage<string>('np_v3_mirror_prefix', '');
-                              await installFromMarketUrl(
-                                item.downloadUrl,
-                                item.sha256 ?? undefined,
-                                proxyMode,
-                                proxyMode === 'http' ? proxyUrl : undefined,
-                                mirrorPrefix.trim() || undefined,
-                              );
-                              toast(`已安装「${item.name}」v${item.version}`);
-                            } catch (e) {
-                              setError(e instanceof Error ? e.message : String(e));
-                            } finally {
-                              setBusyId(null);
-                            }
-                          }}
+                          onClick={() => void handleInstallOrUpgradeMarketItem(item, hasUpdate)}
                         >
-                          {installed ? <CheckCircle2 size={13} /> : <Download size={13} />}
-                          {busyId === item.id ? '安装中…' : installed ? '重新安装 / 升级' : '安装'}
+                          {installed && !hasUpdate ? <CheckCircle2 size={13} /> : <Download size={13} />}
+                          {busyId === item.id
+                            ? hasUpdate
+                              ? '升级中…'
+                              : '安装中…'
+                            : hasUpdate
+                              ? `升级至 v${item.version}`
+                              : installed
+                                ? '重新安装'
+                                : '安装'}
                         </button>
                       </div>
                     </div>

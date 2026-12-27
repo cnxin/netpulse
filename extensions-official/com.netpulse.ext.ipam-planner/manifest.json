@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "id": "com.netpulse.ext.ipam-planner",
+  "name": "IPAM 子网规划与割接分表生成器",
+  "shortTitle": "IPAM 规划",
+  "version": "1.0.0",
+  "author": "NetPulse 官方",
+  "kind": "ui",
+  "category": "calc",
+  "description": "输入总网段与各业务 VLAN 主机需求，自动执行无重叠 VLSM 分配并计算网关、可用范围与利用率，支持导出 Markdown 割接表、CSV 及批量 Vlanif 脚本。",
+  "minAppVersion": "3.0.0",
+  "entry": "index.html",
+  "permissions": ["clipboard", "storage:plugin", "handoff:terminal"],
+  "keywords": ["ipam", "vlsm", "subnet", "vlan", "规划", "割接表", "子网"]
+}

@@ -2784,9 +2784,29 @@ pub fn cmd_lint(
     p: Printer,
     path: String,
     vendor: Option<String>,
+    rules_file: Option<String>,
+    no_plugins: bool,
     fail_below: Option<u8>,
 ) -> i32 {
-    match config_lint::analyze_config_file(&path, vendor.as_deref()) {
+    let mut extra_rules = if no_plugins {
+        Vec::new()
+    } else {
+        config_lint::load_enabled_plugin_lint_rules()
+    };
+    if let Some(rf) = rules_file.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        match std::fs::read_to_string(rf)
+            .map_err(|e| format!("读取规则包失败 `{rf}`: {e}"))
+            .and_then(|raw| config_lint::parse_custom_rules_json(&raw))
+        {
+            Ok(parsed) => extra_rules.extend(parsed),
+            Err(e) => {
+                eprintln!("错误：{e}");
+                return EXIT_BAD_ARGS;
+            }
+        }
+    }
+    let extra_count = extra_rules.len();
+    match config_lint::analyze_config_file_with_rules(&path, vendor.as_deref(), &extra_rules) {
         Ok(rep) => {
             if p.mode == OutputMode::Json || p.mode == OutputMode::Jsonl {
                 p.print_json(&rep);
@@ -2802,6 +2822,7 @@ pub fn cmd_lint(
                 p.print_kv(&[
                     ("识别厂商", rep.vendor.clone()),
                     ("总行数", rep.total_lines.to_string()),
+                    ("扩展规则", format!("{extra_count} 条")),
                     ("安全评分", score_str),
                     (
                         "风险分布",

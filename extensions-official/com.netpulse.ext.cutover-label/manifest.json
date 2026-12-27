@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "id": "com.netpulse.ext.cutover-label",
+  "name": "机房跳纤标签与工单核对卡",
+  "shortTitle": "跳纤标签",
+  "version": "1.0.0",
+  "author": "NetPulse 官方",
+  "kind": "ui",
+  "category": "ops",
+  "description": "支持从 Excel/TSV 批量粘贴互联清单，即时生成高对比度机房跳纤标签 SVG 排版（支持直接打印或下载）及 Markdown 割接核对表。",
+  "minAppVersion": "3.0.0",
+  "entry": "index.html",
+  "permissions": ["clipboard", "storage:plugin"],
+  "keywords": ["label", "fiber", "cable", "cutover", "标签", "跳纤", "机房", "核对"]
+}

@@ -660,7 +660,7 @@ jobs:
                                   if (wi.rssi in -120..-1) obj.put("wifiRssi", wi.rssi)
                                   if (wi.linkSpeed > 0) obj.put("wifiLinkSpeedMbps", wi.linkSpeed)
                                   if (wi.frequency > 2000) obj.put("wifiFreqMhz", wi.frequency)
-                                  val rawSsid = wi.ssid?.trim()?.removeSurrounding("\"")
+                                  val rawSsid = wi.ssid?.trim()?.trim('"')
                                   if (!rawSsid.isNullOrEmpty() && rawSsid != "<unknown ssid>") {
                                     obj.put("wifiSsid", rawSsid)
                                   }

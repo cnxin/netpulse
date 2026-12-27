@@ -35,6 +35,8 @@ pub const ALLOWED_PERMISSIONS: &[&str] = &[
     "clipboard",
     "storage:plugin",
     "net:ping",
+    "net:tcping",
+    "net:tls",
     "net:http",
     "net:snmp",
     "handoff:diff",
@@ -751,6 +753,26 @@ pub fn native_plugins_read_entry(id: String) -> Result<PluginEntryBundle, String
             rules_json: None,
         })
     }
+}
+
+/// Loads all installed and enabled declarative `rules` plugins (`(plugin_id, plugin_name, rules_json)`)
+/// so both GUI and `netpulse-cli lint` evaluate the exact same custom compliance rules.
+pub fn load_enabled_rules_bundles() -> Vec<(String, String, String)> {
+    let Ok(list) = native_plugins_list() else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for item in list {
+        if !item.enabled || item.manifest.kind != "rules" {
+            continue;
+        }
+        if let Ok(bundle) = native_plugins_read_entry(item.manifest.id.clone()) {
+            if let Some(json) = bundle.rules_json {
+                out.push((item.manifest.id, item.manifest.name, json));
+            }
+        }
+    }
+    out
 }
 
 fn plugin_storage_path(plugin_id: &str) -> Result<PathBuf, String> {

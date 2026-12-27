@@ -2,7 +2,25 @@
 
 本文件记录 **NetPulse** 每个版本的变更内容；GitHub Actions 在检测到版本升级时会自动生成对应标签的 GitHub Release 与全平台产物及校验文件。
 
-## v3.0.2 — 2026-12-27
+## v3.1.0 — 2026-12-27
+
+### 扩展平台 Phase 2、首批官方实用 `.nppkg` 扩展、CLI 规则包互通与移动端深度打磨
+（包含未单独发版的 `v3.0.2` 全部移动端增强并修复了其 Android Kotlin 字符串转义问题）
+- **首批 4 款官方实用 `.nppkg` 扩展正式上架在线扩展源（`extensions-official/` + `docs/extensions/` + `docs/plugins-registry.json`）**：
+  - **多厂商 ACL 策略双向互转助手（`com.netpulse.ext.acl-converter`）**：支持 Cisco IOS / 华为 VRP / 华三 Comware 扩展 ACL 自动识别与互转（处理 `host`、通配符、端口/端口范围、规则号步长），一键送入体检 Lint、对比 Diff 与终端慢发；
+  - **IPAM 子网规划与割接分表生成器（`com.netpulse.ext.ipam-planner`）**：按总网段与业务 VLAN 需求自动无重叠 VLSM 分配，一键复制 Markdown 割接表、CSV 及送入终端批量生成 Vlanif 脚本；
+  - **机房跳纤标签与工单核对卡（`com.netpulse.ext.cutover-label`）**：支持 Excel/TSV 粘贴批量生成高对比度可打印 SVG 跳纤标签与 Markdown 割接核对表；
+  - **多节点快捷拨测卡片（`com.netpulse.sample.quick-probe`）**：打包为真实可校验 `.nppkg`，配套 `npm run build:plugins` 确定性打包与 SHA-256 清单生成脚本。
+- **扩展平台 Phase 2 能力升级（`ExtensionsPage` + `PluginHostFrame` + `pluginSdk.ts` + `plugins.rs`）**：
+  - 扩展中心新增 **SemVer 版本比对与一键更新检测**：自动识别本地已装扩展与远端扩展源的版本差异，在「已安装与官方扩展」与「在线扩展源」直接展示「发现新版 vX.Y.Z」与一键升级按钮；
+  - 沙盒 `window.netpulse` SDK 升级至 **v2**，新增 `net:tcping`（`window.netpulse.net.tcping`）与 `net:tls`（`window.netpulse.net.tlsInspect`）两项最小权限网络能力。
+- **GUI 与无头 CLI / CI 声明式规则包互通（`config_lint.rs` + `netpulse-cli`）**：
+  - `netpulse lint <cfg>` 现自动加载本机已启用的零代码规则扩展（可用 `--no-plugins` 关闭），并新增 `--rules-file <rules.json>` 参数，允许团队在本地 GUI 与无头 CI 流水线中复用同一份合规规则包。
+- **移动端深度打磨、Android 原生网络信息桥接与自动化布局守卫（合入 `v3.0.2` 改动）**：
+  - Android 原生 `NetPulseAndroid.getNetworkInfoJson()` 读取真实默认网关、DNS、系统代理与 Wi-Fi 信号/频段/协商速率（并修复 Kotlin 字符串引号转义确保 Android APK 绿灯构建，Android `versionCode: 3000110`）；
+  - 移动端「工具箱」首屏新增扩展中心/文本编辑器快捷入口、自动折叠桌面专属入口、新增 SSH/Telnet 触屏虚拟按键条、窄屏两行探测输入栏与默认单栏配置对比，并接入无头 Chrome 19 路由自动化布局回归守卫（`npm run test:layout`）。
+
+## v3.0.2 — 2026-12-27（已并入 v3.1.0 发布）
 
 ### 移动端深度打磨、Android 原生网关/DNS/Wi-Fi 桥接、终端触屏按键条与自动化布局回归守卫
 - **Android 原生网络信息桥接（`MainActivity.kt` + `mobileBridge.ts` + `nativeBridge.ts`）**：

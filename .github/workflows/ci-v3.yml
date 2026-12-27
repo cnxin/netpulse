@@ -752,7 +752,7 @@ jobs:
             gh release upload "$TAG" --repo "${{ github.repository }}" --clobber release-assets/NetPulse-* release-assets/netpulse-cli-* release-assets/SHA256SUMS.txt
             exit 0
           fi
-          FLAGS=(--repo "${{ github.repository }}" --target "${{ github.sha }}" --title "NetPulse ${TAG} (GUI + CLI & Interactive TUI + Cutover Clock)" --generate-notes)
+          FLAGS=(--repo "${{ github.repository }}" --target "${{ github.sha }}" --title "NetPulse ${TAG} — Cross-Platform NetOps Workbench (5 GUI + CLI/TUI + Extensions)" --generate-notes)
           if [ "${{ steps.prep.outputs.is_prerelease }}" = "true" ]; then
             FLAGS+=(--prerelease)
           fi
@@ -842,7 +842,7 @@ jobs:
             gh release upload "$TAG" --repo "${{ github.repository }}" --clobber release-assets/NetPulse-* release-assets/netpulse-cli-* release-assets/SHA256SUMS.txt
             exit 0
           fi
-          FLAGS=(--repo "${{ github.repository }}" --target "${{ github.sha }}" --title "NetPulse ${TAG} (GUI + CLI & Interactive TUI + Cutover Clock)" --generate-notes)
+          FLAGS=(--repo "${{ github.repository }}" --target "${{ github.sha }}" --title "NetPulse ${TAG} — Cross-Platform NetOps Workbench (5 GUI + CLI/TUI + Extensions)" --generate-notes)
           if [ "${{ steps.prep.outputs.is_prerelease }}" = "true" ]; then
             FLAGS+=(--prerelease)
           fi

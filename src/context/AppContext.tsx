@@ -96,6 +96,13 @@ function describeRouteTab(path: string, moduleFilter?: string): { title: string;
   if (key === '/settings') {
     return { key, title: '设置与更新', iconId: 'settings' };
   }
+  if (key === '/extensions') {
+    return { key, title: '扩展中心', iconId: 'extensions' };
+  }
+  if (key.startsWith('/plugin/')) {
+    const pid = decodeURIComponent(key.slice('/plugin/'.length));
+    return { key, title: pid.split('.').pop() || pid, iconId: 'extensions' };
+  }
   if (key === '/desktop') {
     return {
       key,

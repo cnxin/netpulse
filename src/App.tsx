@@ -1,6 +1,7 @@
 import React, { Suspense, lazy, useCallback, useMemo } from 'react';
 import { AppProvider, useApp, type TabActivity, type WorkbenchTab } from './context/AppContext';
 import { ClockProvider } from './context/ClockContext';
+import { PluginProvider } from './context/PluginContext';
 import { TabScopeProvider } from './context/TabScopeContext';
 import { Layout } from './components/Layout';
 import { OverviewPage } from './pages/OverviewPage';
@@ -9,6 +10,8 @@ import { ToolboxPage } from './pages/ToolboxPage';
 import { DesktopPage } from './pages/DesktopPage';
 import { SettingsPage } from './pages/SettingsPage';
 import { NewTabPage } from './pages/NewTabPage';
+import { ExtensionsPage } from './pages/ExtensionsPage';
+import { PluginRunnerPage } from './pages/PluginRunnerPage';
 
 const DnsPage = lazy(() => import('./pages/tools/DnsPage').then((m) => ({ default: m.DnsPage })));
 const SiteCheckPage = lazy(() => import('./pages/tools/SiteCheckPage').then((m) => ({ default: m.SiteCheckPage })));
@@ -56,6 +59,7 @@ const SharkPage = lazy(() => import('./pages/tools/SharkPage').then((m) => ({ de
 const CutoverOpsPage = lazy(() => import('./pages/tools/CutoverOpsPage').then((m) => ({ default: m.CutoverOpsPage })));
 const CheckupPage = lazy(() => import('./pages/tools/CheckupPage').then((m) => ({ default: m.CheckupPage })));
 const LogWorkbenchPage = lazy(() => import('./pages/tools/LogWorkbenchPage').then((m) => ({ default: m.LogWorkbenchPage })));
+const TextEditorPage = lazy(() => import('./pages/tools/TextEditorPage').then((m) => ({ default: m.TextEditorPage })));
 
 function renderPathPage(p: string): React.ReactNode {
   if (p === '/new-tab') return <NewTabPage />;
@@ -63,6 +67,11 @@ function renderPathPage(p: string): React.ReactNode {
   if (p === '/toolbox') return <ToolboxPage />;
   if (p === '/settings') return <SettingsPage />;
   if (p === '/desktop') return <DesktopPage />;
+  if (p === '/extensions') return <ExtensionsPage />;
+  if (p.startsWith('/plugin/')) {
+    const pluginId = decodeURIComponent(p.slice('/plugin/'.length));
+    return <PluginRunnerPage pluginId={pluginId} />;
+  }
   if (p.startsWith('/tools/')) {
     const id = p.split('/')[2];
     switch (id) {
@@ -112,6 +121,7 @@ function renderPathPage(p: string): React.ReactNode {
       case 'cutover-ops': return <CutoverOpsPage />;
       case 'net-checkup': return <CheckupPage />;
       case 'log-workbench': return <LogWorkbenchPage />;
+      case 'text-editor': return <TextEditorPage />;
       default: return <ToolboxPage />;
     }
   }
@@ -171,10 +181,12 @@ const RouterView: React.FC = () => {
 
 export const App: React.FC = () => (
   <AppProvider>
-    <ClockProvider>
-      <Layout>
-        <RouterView />
-      </Layout>
-    </ClockProvider>
+    <PluginProvider>
+      <ClockProvider>
+        <Layout>
+          <RouterView />
+        </Layout>
+      </ClockProvider>
+    </PluginProvider>
   </AppProvider>
 );

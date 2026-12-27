@@ -3,6 +3,10 @@ use netpulse_core::clock::{self, NtpProbeResult};
 use netpulse_core::log_reader::{
     self, LogConvertRequest, LogConvertResult, LogExportRequest, LogExportResult, LogFileMeta,
     LogFilterRequest, LogFilterResult, LogHexSlice, LogLinesPage, RecentLogFileEntry,
+    TextFileContent, TextWriteRequest, TextWriteResult,
+};
+use netpulse_core::plugins::{
+    self, InstalledPlugin, PluginEntryBundle, RemoteRegistryCatalog,
 };
 use netpulse_core::vault::{self, VaultEntry, VaultEntrySummary, VaultStatus};
 use netpulse_core::net::{
@@ -984,6 +988,167 @@ async fn native_log_convert_encoding(req: LogConvertRequest) -> Result<LogConver
         .map_err(|e| format!("任务执行失败: {}", e))?
 }
 
+#[tauri::command]
+async fn native_text_read_file(
+    path: String,
+    forced_charset: Option<String>,
+) -> Result<TextFileContent, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        log_reader::native_text_read_file(path, forced_charset)
+    })
+    .await
+    .map_err(|e| format!("读取文件任务失败: {e}"))?
+}
+
+#[tauri::command]
+async fn native_text_write_file(req: TextWriteRequest) -> Result<TextWriteResult, String> {
+    tauri::async_runtime::spawn_blocking(move || log_reader::native_text_write_file(req))
+        .await
+        .map_err(|e| format!("写入文件任务失败: {e}"))?
+}
+
+#[tauri::command]
+async fn native_pick_open_file(prompt: Option<String>) -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || log_reader::native_pick_open_file(prompt))
+        .await
+        .map_err(|e| format!("打开文件对话框失败: {e}"))?
+}
+
+#[tauri::command]
+async fn native_pick_save_file(
+    suggested_name: Option<String>,
+    default_dir: Option<String>,
+) -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        log_reader::native_pick_save_file(suggested_name, default_dir)
+    })
+    .await
+    .map_err(|e| format!("保存文件对话框失败: {e}"))?
+}
+
+// --- Plugin Platform Runtime ---
+
+#[tauri::command]
+async fn native_plugins_list() -> Result<Vec<InstalledPlugin>, String> {
+    tauri::async_runtime::spawn_blocking(plugins::native_plugins_list)
+        .await
+        .map_err(|e| format!("读取扩展列表失败: {e}"))?
+}
+
+#[tauri::command]
+async fn native_plugins_install_base64(
+    content_base64: String,
+    source_label: Option<String>,
+) -> Result<InstalledPlugin, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        plugins::native_plugins_install_base64(content_base64, source_label)
+    })
+    .await
+    .map_err(|e| format!("安装扩展失败: {e}"))?
+}
+
+#[tauri::command]
+async fn native_plugins_install_file(path: String) -> Result<InstalledPlugin, String> {
+    tauri::async_runtime::spawn_blocking(move || plugins::native_plugins_install_file(path))
+        .await
+        .map_err(|e| format!("导入扩展包失败: {e}"))?
+}
+
+#[tauri::command]
+async fn native_plugins_add_dev_dir(path: String) -> Result<InstalledPlugin, String> {
+    tauri::async_runtime::spawn_blocking(move || plugins::native_plugins_add_dev_dir(path))
+        .await
+        .map_err(|e| format!("加载开发扩展目录失败: {e}"))?
+}
+
+#[tauri::command]
+async fn native_plugins_set_enabled(
+    id: String,
+    enabled: bool,
+) -> Result<Vec<InstalledPlugin>, String> {
+    tauri::async_runtime::spawn_blocking(move || plugins::native_plugins_set_enabled(id, enabled))
+        .await
+        .map_err(|e| format!("更新扩展状态失败: {e}"))?
+}
+
+#[tauri::command]
+async fn native_plugins_uninstall(id: String) -> Result<Vec<InstalledPlugin>, String> {
+    tauri::async_runtime::spawn_blocking(move || plugins::native_plugins_uninstall(id))
+        .await
+        .map_err(|e| format!("卸载扩展失败: {e}"))?
+}
+
+#[tauri::command]
+fn native_plugins_open_dir() -> Result<String, String> {
+    plugins::native_plugins_open_dir()
+}
+
+#[tauri::command]
+async fn native_plugins_read_entry(id: String) -> Result<PluginEntryBundle, String> {
+    tauri::async_runtime::spawn_blocking(move || plugins::native_plugins_read_entry(id))
+        .await
+        .map_err(|e| format!("加载扩展入口失败: {e}"))?
+}
+
+#[tauri::command]
+async fn native_plugins_storage_get(
+    plugin_id: String,
+    key: String,
+) -> Result<Option<serde_json::Value>, String> {
+    tauri::async_runtime::spawn_blocking(move || plugins::native_plugins_storage_get(plugin_id, key))
+        .await
+        .map_err(|e| format!("读取扩展存储失败: {e}"))?
+}
+
+#[tauri::command]
+async fn native_plugins_storage_set(
+    plugin_id: String,
+    key: String,
+    value: serde_json::Value,
+) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        plugins::native_plugins_storage_set(plugin_id, key, value)
+    })
+    .await
+    .map_err(|e| format!("保存扩展存储失败: {e}"))?
+}
+
+#[tauri::command]
+async fn native_plugins_storage_delete(plugin_id: String, key: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        plugins::native_plugins_storage_delete(plugin_id, key)
+    })
+    .await
+    .map_err(|e| format!("删除扩展存储失败: {e}"))?
+}
+
+#[tauri::command]
+async fn native_plugins_fetch_registry(
+    registry_url: String,
+    proxy_mode: Option<String>,
+    proxy_url: Option<String>,
+) -> Result<RemoteRegistryCatalog, String> {
+    plugins::native_plugins_fetch_registry(registry_url, proxy_mode, proxy_url).await
+}
+
+#[tauri::command]
+async fn native_plugins_install_from_url(
+    download_url: String,
+    expected_sha256: Option<String>,
+    proxy_mode: Option<String>,
+    proxy_url: Option<String>,
+    mirror_prefix: Option<String>,
+) -> Result<InstalledPlugin, String> {
+    plugins::native_plugins_install_from_url(
+        download_url,
+        expected_sha256,
+        proxy_mode,
+        proxy_url,
+        mirror_prefix,
+    )
+    .await
+}
+
 // --- Local Encrypted Credential Vault (Argon2id + AES-256-GCM) ---
 
 #[tauri::command]
@@ -1217,6 +1382,10 @@ pub fn run() {
         if let Ok(cache_dir) = app.path().app_cache_dir() {
             updater::set_updates_dir_override(cache_dir.join("updates"));
         }
+        #[cfg(any(target_os = "android", target_os = "ios"))]
+        if let Ok(data_dir) = app.path().app_data_dir() {
+            plugins::set_plugins_dir_override(data_dir.join("plugins"));
+        }
 
         std::thread::spawn(|| {
             let _ = updater::cleanup_stale_artifacts(None, env!("CARGO_PKG_VERSION"));
@@ -1403,6 +1572,23 @@ pub fn run() {
             native_log_read_hex,
             native_log_list_recent_logs,
             native_log_convert_encoding,
+            native_text_read_file,
+            native_text_write_file,
+            native_pick_open_file,
+            native_pick_save_file,
+            native_plugins_list,
+            native_plugins_install_base64,
+            native_plugins_install_file,
+            native_plugins_add_dev_dir,
+            native_plugins_set_enabled,
+            native_plugins_uninstall,
+            native_plugins_open_dir,
+            native_plugins_read_entry,
+            native_plugins_storage_get,
+            native_plugins_storage_set,
+            native_plugins_storage_delete,
+            native_plugins_fetch_registry,
+            native_plugins_install_from_url,
             native_vault_status,
             native_vault_init,
             native_vault_unlock,

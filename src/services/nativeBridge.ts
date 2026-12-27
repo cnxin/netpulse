@@ -1410,6 +1410,94 @@ export interface LogConvertResult {
   elapsedMs: number;
 }
 
+export interface TextFileContent {
+  path: string;
+  fileName: string;
+  content: string;
+  sizeBytes: number;
+  charset: string;
+  charsetLabel: string;
+  lineEnding: 'lf' | 'crlf' | 'cr';
+  lineCount: number;
+  isBinary: boolean;
+  modifiedMs: number;
+}
+
+export interface TextWriteRequest {
+  path: string;
+  content: string;
+  charset?: string;
+  lineEnding?: string;
+}
+
+export interface TextWriteResult {
+  path: string;
+  fileName: string;
+  sizeBytes: number;
+  charset: string;
+  charsetLabel: string;
+  lineEnding: string;
+  lineCount: number;
+  modifiedMs: number;
+}
+
+export interface PluginManifest {
+  schemaVersion: number;
+  id: string;
+  name: string;
+  shortTitle?: string | null;
+  version: string;
+  author?: string | null;
+  kind: 'ui' | 'rules';
+  category: 'diag' | 'discover' | 'ops' | 'inspect' | 'domain' | 'calc';
+  description: string;
+  minAppVersion?: string | null;
+  entry: string;
+  permissions: string[];
+  keywords: string[];
+}
+
+export interface InstalledPlugin {
+  manifest: PluginManifest;
+  enabled: boolean;
+  source: 'market' | 'local_pkg' | 'dev_dir' | string;
+  installDir: string;
+  installedAtMs: number;
+  sha256Hex?: string | null;
+  sizeBytes: number;
+}
+
+export interface RemoteCatalogItem {
+  id: string;
+  name: string;
+  shortTitle?: string | null;
+  version: string;
+  author?: string | null;
+  kind: 'ui' | 'rules';
+  category: 'diag' | 'discover' | 'ops' | 'inspect' | 'domain' | 'calc';
+  description: string;
+  downloadUrl: string;
+  sha256?: string | null;
+  sizeBytes?: number | null;
+  minAppVersion?: string | null;
+  permissions: string[];
+  keywords: string[];
+}
+
+export interface RemoteRegistryCatalog {
+  name: string;
+  sourceUrl: string;
+  updatedAt?: string | null;
+  plugins: RemoteCatalogItem[];
+}
+
+export interface PluginEntryBundle {
+  id: string;
+  kind: string;
+  html?: string | null;
+  rulesJson?: string | null;
+}
+
 export interface VaultEntry {
   id: string;
   title: string;
@@ -1789,6 +1877,49 @@ export const nativeBridge = {
     invoke<RecentLogFileEntry[]>('native_log_list_recent_logs'),
   logConvertEncoding: (req: LogConvertRequest) =>
     invoke<LogConvertResult>('native_log_convert_encoding', { req }),
+  textReadFile: (path: string, forcedCharset?: string) =>
+    invoke<TextFileContent>('native_text_read_file', { path, forcedCharset }),
+  textWriteFile: (req: TextWriteRequest) =>
+    invoke<TextWriteResult>('native_text_write_file', { req }),
+  pickOpenFile: (prompt?: string) =>
+    invoke<string | null>('native_pick_open_file', { prompt }),
+  pickSaveFile: (suggestedName?: string, defaultDir?: string) =>
+    invoke<string | null>('native_pick_save_file', { suggestedName, defaultDir }),
+  pluginsList: () => invoke<InstalledPlugin[]>('native_plugins_list'),
+  pluginsInstallBase64: (contentBase64: string, sourceLabel?: string) =>
+    invoke<InstalledPlugin>('native_plugins_install_base64', { contentBase64, sourceLabel }),
+  pluginsInstallFile: (path: string) =>
+    invoke<InstalledPlugin>('native_plugins_install_file', { path }),
+  pluginsAddDevDir: (path: string) =>
+    invoke<InstalledPlugin>('native_plugins_add_dev_dir', { path }),
+  pluginsSetEnabled: (id: string, enabled: boolean) =>
+    invoke<InstalledPlugin[]>('native_plugins_set_enabled', { id, enabled }),
+  pluginsUninstall: (id: string) =>
+    invoke<InstalledPlugin[]>('native_plugins_uninstall', { id }),
+  pluginsOpenDir: () => invoke<string>('native_plugins_open_dir'),
+  pluginsReadEntry: (id: string) => invoke<PluginEntryBundle>('native_plugins_read_entry', { id }),
+  pluginsStorageGet: (pluginId: string, key: string) =>
+    invoke<unknown>('native_plugins_storage_get', { pluginId, key }),
+  pluginsStorageSet: (pluginId: string, key: string, value: unknown) =>
+    invoke<void>('native_plugins_storage_set', { pluginId, key, value }),
+  pluginsStorageDelete: (pluginId: string, key: string) =>
+    invoke<void>('native_plugins_storage_delete', { pluginId, key }),
+  pluginsFetchRegistry: (registryUrl: string, proxyMode?: string, proxyUrl?: string) =>
+    invoke<RemoteRegistryCatalog>('native_plugins_fetch_registry', { registryUrl, proxyMode, proxyUrl }),
+  pluginsInstallFromUrl: (
+    downloadUrl: string,
+    expectedSha256?: string,
+    proxyMode?: string,
+    proxyUrl?: string,
+    mirrorPrefix?: string,
+  ) =>
+    invoke<InstalledPlugin>('native_plugins_install_from_url', {
+      downloadUrl,
+      expectedSha256,
+      proxyMode,
+      proxyUrl,
+      mirrorPrefix,
+    }),
   vaultStatus: () => invoke<VaultStatus>('native_vault_status'),
   vaultInit: (masterPassword: string, autoLockMins = 15) =>
     invoke<VaultStatus>('native_vault_init', { masterPassword, autoLockMins }),

@@ -27,6 +27,12 @@ import {
 } from '../src/utils/crypto.ts';
 import { computeRttStats, isValidHost, maskSensitive, parseHostPort } from '../src/utils/format.ts';
 import {
+  buildNppkgZipBytes,
+  ENTERPRISE_BASELINE_RULES_JSON,
+  injectPluginSdkIntoHtml,
+  parsePluginRulesBundle,
+} from '../src/utils/pluginSdk.ts';
+import {
   analyzePasteText,
   cleanCopiedSelection,
   consumeLintHandoff,
@@ -389,8 +395,9 @@ describe('neteng offline helpers (v1.1.0)', () => {
     assert.ok(html.includes('&lt;script&gt;'));
     assert.ok(!html.includes('<script>x</script>'));
     assert.equal(TOOL_MODULES.length, 6);
-    assert.equal(WEB_TOOLS.length, 46);
+    assert.equal(WEB_TOOLS.length, 47);
     assert.ok(WEB_TOOLS.some((t) => t.id === 'log-workbench' && t.mode === 'hybrid'), 'missing hybrid tool: log-workbench');
+    assert.ok(WEB_TOOLS.some((t) => t.id === 'text-editor' && t.mode === 'hybrid'), 'missing hybrid tool: text-editor');
     for (const id of [
       'lan-scan',
       'port-scan',
@@ -1189,5 +1196,39 @@ describe('Qianyue / Colasoft / EverEdit / UltraEdit iteration utilities', () => 
     const dhcpCmds = buildOsIpSwitchCommands('en0', dhcpProfile);
     assert.ok(dhcpCmds.macos.includes('-setdhcp "Wi-Fi"'));
     assert.ok(dhcpCmds.windows.includes('source=dhcp'));
+  });
+
+  it('builds valid .nppkg ZIP packages, parses declarative rules bundles, and injects sandbox SDK', () => {
+    const bundle = parsePluginRulesBundle(
+      'com.netpulse.rules.enterprise-baseline',
+      '政企与等保加固规则包',
+      ENTERPRISE_BASELINE_RULES_JSON,
+    );
+    assert.ok(bundle.lintRules.length >= 4);
+    assert.ok(bundle.batchPresets.length >= 2);
+
+    const zip = buildNppkgZipBytes([
+      { name: 'manifest.json', content: '{"schemaVersion":1,"id":"com.test.demo"}' },
+      { name: 'index.html', content: '<html><head></head><body>ok</body></html>' },
+    ]);
+    // Verify PK\x03\x04 local file header & PK\x05\x06 EOCD signature
+    assert.equal(zip[0], 0x50);
+    assert.equal(zip[1], 0x4b);
+    assert.equal(zip[2], 0x03);
+    assert.equal(zip[3], 0x04);
+    assert.equal(zip[zip.length - 22], 0x50);
+    assert.equal(zip[zip.length - 21], 0x4b);
+    assert.equal(zip[zip.length - 20], 0x05);
+    assert.equal(zip[zip.length - 19], 0x06);
+
+    const injected = injectPluginSdkIntoHtml(
+      '<html><head><title>Test</title></head><body>hi</body></html>',
+      'com.test.demo',
+      'tok_123',
+      { theme: 'dark', vars: { '--bg': '#0b1220', '--accent': '#2563eb' } },
+    );
+    assert.ok(injected.includes('--bg: #0b1220;'));
+    assert.ok(injected.includes('window.netpulse = Object.freeze'));
+    assert.ok(injected.includes('"tok_123"'));
   });
 });

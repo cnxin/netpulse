@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { TOOL_MODULES, WEB_TOOLS, findTool, type ModuleId, type WebToolMeta } from '../data/tools';
 import { useApp } from '../context/AppContext';
+import { usePlugins } from '../context/PluginContext';
 import { useTabScope } from '../context/TabScopeContext';
 import { isTauriNative } from '../services/nativeBridge';
 import { readStorage, writeStorage } from '../utils/format';
@@ -47,6 +48,7 @@ export const ToolboxPage: React.FC = () => {
     isToolPinned,
     togglePinTool,
   } = useApp();
+  const { enabledUiExtensions, isBuiltinEnabled } = usePlugins();
   const tabScope = useTabScope();
   const effectiveRoute = tabScope?.tabRoute ?? route;
   const [recentIds, setRecentIds] = useState<string[]>(() => {
@@ -63,15 +65,45 @@ export const ToolboxPage: React.FC = () => {
 
   const hasDot = (t: WebToolMeta) => hasUnseenToolBadge(t);
 
+  const allTools = useMemo<WebToolMeta[]>(() => {
+    const mapCat = (cat: string): ModuleId => {
+      if (cat === 'discover') return 'scan';
+      if (cat === 'inspect') return 'debug';
+      if (cat === 'diag' || cat === 'scan' || cat === 'ops' || cat === 'debug' || cat === 'domain' || cat === 'calc') {
+        return cat;
+      }
+      return 'ops';
+    };
+    const base = WEB_TOOLS.filter((t) =>
+      t.id === 'text-editor' ? isBuiltinEnabled('com.netpulse.text-editor') : true,
+    );
+    const dynamic: WebToolMeta[] = enabledUiExtensions.map((ext) => ({
+      id: `ext:${ext.id}`,
+      title: ext.name,
+      shortTitle: ext.shortTitle,
+      subtitle: ext.description || `扩展模块 · v${ext.version}`,
+      module: mapCat(ext.category),
+      tone: 'accent',
+      mode: 'hybrid',
+      modeLabel: ext.source === 'dev_dir' ? '开发扩展' : '扩展',
+      keywords: [...ext.keywords, ext.id, 'plugin', 'extension', '扩展'],
+    }));
+    return [...base, ...dynamic];
+  }, [enabledUiExtensions, isBuiltinEnabled]);
+
   const openTool = (e: React.MouseEvent, t: WebToolMeta) => {
     e.preventDefault();
     markToolBadgeSeen(t.id);
+    const wantNewTab = e.ctrlKey || e.metaKey;
+    if (t.id.startsWith('ext:')) {
+      navigate(`/plugin/${encodeURIComponent(t.id.slice(4))}`, { newTab: wantNewTab });
+      return;
+    }
     setRecentIds((prev) => {
       const next = [t.id, ...prev.filter((id) => id !== t.id)].slice(0, 4);
       writeStorage(RECENT_TOOLS_KEY, next);
       return next;
     });
-    const wantNewTab = e.ctrlKey || e.metaKey;
     navigate(`/tools/${t.id}`, { newTab: wantNewTab });
   };
 
@@ -90,18 +122,18 @@ export const ToolboxPage: React.FC = () => {
   const searchHits = useMemo(() => {
     const low = kw.trim().toLowerCase();
     if (!low) return [];
-    return WEB_TOOLS.filter(
+    return allTools.filter(
       (t) =>
         t.title.toLowerCase().includes(low) ||
         t.shortTitle.toLowerCase().includes(low) ||
         t.subtitle.toLowerCase().includes(low) ||
         t.keywords.some((k) => k.toLowerCase().includes(low)),
     );
-  }, [kw]);
+  }, [kw, allTools]);
 
   const moduleTools = useMemo(
-    () => (activeMod ? WEB_TOOLS.filter((t) => t.module === activeMod.id) : []),
-    [activeMod],
+    () => (activeMod ? allTools.filter((t) => t.module === activeMod.id) : []),
+    [activeMod, allTools],
   );
 
   const searchBox = (

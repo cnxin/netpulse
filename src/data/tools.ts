@@ -1,7 +1,7 @@
 export const RELEASES_URL = 'https://github.com/cnxin/netpulse/releases/latest';
 export const REPO_URL = 'https://github.com/cnxin/netpulse';
-export const WEB_VERSION = 'v3.0.0-alpha.22';
-export const CLIENT_VERSION = 'v3.0.0-alpha.22';
+export const WEB_VERSION = 'v3.0.0';
+export const CLIENT_VERSION = 'v3.0.0';
 
 export type Tone = 'accent' | 'ok' | 'warn' | 'err' | 'violet';
 export type ModuleId = 'diag' | 'scan' | 'ops' | 'debug' | 'domain' | 'calc';
@@ -121,7 +121,7 @@ export const WEB_TOOLS: WebToolMeta[] = [
     id: 'api-debug',
     title: 'API 调试台',
     shortTitle: 'API调试',
-    subtitle: '类 Hoppscotch REST 调试、Params / Headers / Body / Auth、历史记录与 cURL 导出',
+    subtitle: 'REST 接口调试、Params / Headers / Body / Auth、历史记录与 cURL 导出',
     module: 'debug',
     tone: 'ok',
     mode: 'browser',
@@ -176,7 +176,7 @@ export const WEB_TOOLS: WebToolMeta[] = [
     id: 'codec',
     title: '编码与加密',
     shortTitle: '编码加密',
-    subtitle: '配方管道（CyberChef 风格）+ 哈希 / HMAC / AES / 时间戳 / UUID / Base64 / URL / 进制 / JWT',
+    subtitle: '多步骤配方管道 + 哈希 / HMAC / AES / 时间戳 / UUID / Base64 / URL / 进制 / JWT',
     module: 'calc',
     tone: 'warn',
     mode: 'offline',
@@ -586,6 +586,18 @@ export const WEB_TOOLS: WebToolMeta[] = [
     badgeRev: '3.0.0-alpha.21',
     keywords: ['log', 'config', 'everedit', 'ultraedit', 'ue', 'hex', 'column', 'bookmark', 'sort', 'dedup', 'gbk', '大日志', '大文件', '配置生成', '列编辑', '书签', '清洗', '十六进制', '高亮'],
   },
+  {
+    id: 'text-editor',
+    title: '文本与配置编辑器',
+    shortTitle: '文本编辑器',
+    subtitle: '官方扩展：多标签原地编辑、Alt+拖拽列块选择、多光标、配置块折叠、正则查找替换、书签与 GBK/UTF-8 原子保存',
+    module: 'ops',
+    tone: 'accent',
+    mode: 'hybrid',
+    modeLabel: '官方扩展',
+    badgeRev: '3.0.0',
+    keywords: ['editor', 'text', 'code', 'everedit', 'ultraedit', 'column', 'replace', 'fold', '文本', '编辑器', '列块', '查找替换', '折叠', '保存'],
+  },
 ];
 
 export const CODEC_TABS: CodecTabMeta[] = [
@@ -599,7 +611,7 @@ export const CODEC_TABS: CodecTabMeta[] = [
   { id: 'html', label: 'HTML 转义', subtitle: 'HTML 实体字符转义与反转义', keywords: ['html', 'entity', '转义'] },
   { id: 'radix', label: '进制转换', subtitle: '2 / 8 / 10 / 16 / 36 / 62 任意大整数互转', keywords: ['radix', 'hex', 'binary', 'base62', '进制'] },
   { id: 'jwt', label: 'JWT / Punycode', subtitle: '本地解析 JWT 令牌载荷与 RFC 3492 中文域名互转', keywords: ['jwt', 'punycode', 'idn', 'bearer'] },
-  { id: 'recipe', label: '配方管道', subtitle: 'CyberChef 风格多步骤串联：Base64 / URL / Hex / Gzip / JSON / 正则 / 哈希', keywords: ['recipe', 'pipeline', 'cyberchef', 'gzip', '配方', '管道'] },
+  { id: 'recipe', label: '配方管道', subtitle: '多步骤串联编解码流水线：Base64 / URL / Hex / Gzip / JSON / 正则 / 哈希', keywords: ['recipe', 'pipeline', 'cyberchef', 'gzip', '配方', '管道'] },
 ];
 
 export const DESKTOP_ONLY_FEATURES: DesktopOnlyMeta[] = [

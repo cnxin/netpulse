@@ -28,6 +28,7 @@ import {
   Cpu,
   FileCode2,
   FileDiff,
+  FilePenLine,
   FileSearch,
   FolderUp,
   Gauge,
@@ -40,6 +41,7 @@ import {
   Network,
   Plug,
   Power,
+  Puzzle,
   Radar,
   Radio,
   Regex,
@@ -112,6 +114,8 @@ export const ToolGlyph: React.FC<{ id: string; size?: number }> = ({ id, size = 
     case 'cutover-ops': return <ClipboardCheck {...p} />;
     case 'net-checkup': return <ShieldCheck {...p} />;
     case 'log-workbench': return <FileCode2 {...p} />;
+    case 'text-editor': return <FilePenLine {...p} />;
+    case 'extensions': return <Puzzle {...p} />;
     default: return <Globe {...p} />;
   }
 };

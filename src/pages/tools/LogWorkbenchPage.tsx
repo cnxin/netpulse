@@ -42,6 +42,7 @@ import { copyText } from '../../utils/format';
 import { Banner, CopyButton, PageHeader, Pill, StatBox } from '../../components/ui';
 import { FileDropZone } from '../../components/FileDropZone';
 import { useApp } from '../../context/AppContext';
+import { usePlugins } from '../../context/PluginContext';
 
 type WorkbenchTab = 'log' | 'gen' | 'clean' | 'hex';
 
@@ -133,6 +134,7 @@ const HighlightedLine: React.FC<{ text: string; enabled: boolean }> = React.memo
 
 export const LogWorkbenchPage: React.FC = () => {
   const { toast, navigate } = useApp();
+  const { customBatchPresets } = usePlugins();
   const native = isTauriNative();
   const [tab, setTab] = useState<WorkbenchTab>('log');
   const tabRef = useRef<WorkbenchTab>('log');
@@ -1135,7 +1137,7 @@ export const LogWorkbenchPage: React.FC = () => {
                   <Wand2 size={13} />
                   常用预设：
                 </span>
-                {SEQUENCE_PRESETS.map((p) => (
+                {[...SEQUENCE_PRESETS, ...customBatchPresets].map((p) => (
                   <button
                     key={p.id}
                     type="button"

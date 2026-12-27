@@ -2,6 +2,31 @@
 
 本文件记录 **NetPulse** 每个版本的变更内容；GitHub Actions 在检测到版本升级时会自动生成对应标签的 GitHub Release 与全平台产物及校验文件。
 
+## v3.0.0 — 2026-12-27
+
+### NetPulse v3.0 正式发布：Rust + Tauri v2 五端同源架构、模块化扩展平台与官方文本编辑器
+
+历经 22 个 Alpha 迭代验证，**NetPulse v3.0.0 正式版**现已发布，全面转向 **Rust (`netpulse-core`) + Tauri v2 + 统一 React 18 / TypeScript 前端**，同源构建 5 端图形客户端、纯静态 Web 版与独立无头 CLI / TUI。
+
+#### v3.0.0 正式版全新亮点（相对 `alpha.21` 新增与修复）
+- **全新模块化扩展平台（插件系统 Phase 1）**：
+  - **Rust 扩展运行时（`crates/netpulse-core/src/plugins.rs`）**：支持 `schemaVersion: 1` 清单校验、`.nppkg`（ZIP）安全解包（防 Zip-Slip、拒符号链接、体积与文件数上限、可选 SHA-256 核验）、相对静态资源安全内联、每扩展独立隔离 KV 存储（2 MB 上限）、企业内网私有 `registry.json` 在线源拉取与本地目录挂载热重载调试。
+  - **前端扩展中心与沙盒宿主（`ExtensionsPage` + `PluginHostFrame` + `pluginSdk.ts`）**：左侧新增「扩展中心」（已安装与官方扩展 / 在线扩展源 / 离线导入与开发调试 / 零代码创建规则包），第三方 UI 扩展运行于受限 `<iframe>` 并通过 `window.netpulse` SDK 与宿主权限网关通信（永久隔离底层 IPC 与加密凭据保险箱；文件读写采用不透明句柄机制）；内置可运行沙盒示例扩展与一键导出 `.nppkg` 模板，并提供 [扩展开发指南](docs/plugin-development.md)。
+  - **零代码声明式规则扩展与官方规则包**：内置 **「政企与等保加固规则包」**（`com.netpulse.rules.enterprise-baseline`），启用后自动向「配置规范体检 Lint」注入 5 条等保基线规则、向「批量配置生成」注入 2 套安全加固模板。
+- **官方旗舰扩展：高级文本与配置编辑器（`com.netpulse.text-editor`）**：
+  - 基于 **CodeMirror 6** 实现多标签原地编辑与草稿自动持久化、`Alt+拖拽` 矩形列块选择、`Ctrl+D` 多光标编辑、缩进与花括号配置块折叠、行号区书签星标与 `F2` 跳转、普通/通配符/正则（支持 `$1` 捕获组）查找替换与匹配行一键标为书签、列插入递增序号、可撤销文本变换及多厂商网络配置 / JSON / YAML / INI / Shell 语法高亮；
+  - 配套 Rust 原生安全文本读写与跨平台系统文件对话框（`log_reader.rs`，最大 32 MB，自动识别并保留 UTF-8 / UTF-8 BOM / GBK / UTF-16 与 LF / CRLF 原子写回），超 32 MB 文件一键无缝移交「配置与大日志工作台」流式查看，并一键联动「体检 Lint」「对比 Diff」「终端慢发」。
+- **视觉排版、时区与隐私细节完善**：
+  - 升级全局 `.stack` 容器布局与嵌套卡片阴影去重，彻底消除设置页「应用内更新」卡片重叠问题；
+  - 重构「批量配置生成」为 4×2 规整参数网格、顶底严格对齐的模板与实时高亮预览区及底栏单行联动工具条；
+  - 统一「世界时间」城市卡片四层基线对齐，将非标准时区 `Europe/Frankfurt` 修正为 `Europe/Berlin`（`UTC+01:00`）并自动迁移历史缓存；
+  - 修复全局隐私脱敏模式下首页右上角 ASN 徽章仍显示真实编号的问题（现脱敏为 `AS****`），并清理全站文档、界面与 CLI 中的开发内部术语；
+  - 更新全套 `v3.0.0` 正式版文档与 6 张全新产品界面截图，Android 正式版升级至 `versionCode: 3000100` 确保从任意 Alpha 版本平滑覆盖升级。
+
+#### v3.0 架构与核心能力汇总
+- **五端 GUI + 纯静态 Web + 独立 CLI/TUI 同源发布**：Windows 绿色单文件 `.exe` / NSIS、macOS Apple Silicon `.app`、Linux `.deb` / `.tar.gz`、Android 正式签名 `.apk`、iOS `.ipa` 以及 4 平台静态无头 `netpulse-cli`（含 9 页签全屏 `netpulse tui`）。
+- **48 项内置网络与运维工具**：覆盖连通诊断（ICMP Payload/TTL、TCPing、多 Ping 对比墙与声效告警、并发 MTR）、NetPulse Shark 抓包分析与发包回放、全协议运维终端（SSH/SFTP/隧道/Telnet/串口）、Argon2id + AES-256-GCM 加密凭据保险箱、配置与大日志工作台、割接时钟、桌面系统托盘后台掉线监控与双源 SHA-256 断点续传应用内自更新。
+
 ## v3.0.0-alpha.22 — 2026-12-27
 
 ### 全局容器布局修复、批配与世界时间视觉对齐、法兰克福时区修正与全站文案精简

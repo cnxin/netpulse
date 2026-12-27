@@ -27,10 +27,12 @@ import {
   Download,
   Eye,
   EyeOff,
+  FilePenLine,
   Home,
   LayoutGrid,
   Moon,
   Plus,
+  Puzzle,
   Radar,
   Search,
   Settings,
@@ -51,6 +53,7 @@ import {
 } from '../data/tools';
 import { useApp, type TabActivity, type WorkbenchTab } from '../context/AppContext';
 import { formatClockInZone, useClock } from '../context/ClockContext';
+import { usePlugins } from '../context/PluginContext';
 import { CommandPalette } from './CommandPalette';
 import { Tooltip } from './Tooltip';
 import { ToolGlyph } from './ui';
@@ -63,6 +66,7 @@ function renderTabIcon(iconId?: string) {
   if (iconId === 'probe') return <Activity size={13} />;
   if (iconId === 'toolbox') return <LayoutGrid size={13} />;
   if (iconId === 'settings') return <Settings size={13} />;
+  if (iconId === 'extensions') return <Puzzle size={13} />;
   if (iconId === 'desktop') return <Download size={13} />;
   if (iconId) return <ToolGlyph id={iconId} size={13} />;
   return <LayoutGrid size={13} />;
@@ -164,6 +168,9 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
     reorderTabs,
   } = useApp();
   const clock = useClock();
+  const { extensions, isBuiltinEnabled } = usePlugins();
+  const enabledExtCount = extensions.filter((e) => e.enabled).length;
+  const textEditorEnabled = isBuiltinEnabled('com.netpulse.text-editor');
   const topClock = formatClockInZone(clock.nowUtcMs, clock.primaryTz, clock.use12h);
 
   const [draggingTabId, setDraggingTabId] = useState<string | null>(null);
@@ -209,6 +216,7 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
   const isToolbox = route.path === '/toolbox';
   const isDesktop = route.path === '/desktop';
   const isSettings = route.path === '/settings';
+  const isExtensions = route.path === '/extensions';
 
   const monDown = monitorTargets.filter((t) => monitorStates[t.id]?.lastOk === false).length;
   const monOk = monitorTargets.filter((t) => monitorStates[t.id]?.lastOk === true).length;
@@ -237,7 +245,9 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
         ? '连通诊断 / MTR'
         : isSettings
           ? '设置与更新'
-          : isDesktop
+          : isExtensions
+            ? '扩展中心'
+            : isDesktop
             ? native
               ? '本机能力与下载'
               : '客户端专属'
@@ -309,6 +319,18 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
               </a>
             </>
           )}
+          {textEditorEnabled && (
+            <a
+              href="#/tools/text-editor"
+              className={`nav-item${toolId === 'text-editor' ? ' active' : ''}`}
+              onClick={(e) => navClick(e, '/tools/text-editor')}
+              onMouseDown={(e) => navMiddleClick(e, '/tools/text-editor')}
+            >
+              <FilePenLine size={16} />
+              <span>文本编辑器</span>
+              <span className="nav-count">扩展</span>
+            </a>
+          )}
 
           <div className="nav-group-label">功能分类 · 6 类</div>
           <a
@@ -363,6 +385,16 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
             <span className="nav-count mono" style={{ fontVariantNumeric: 'tabular-nums' }}>
               {clock.countdown.active ? clock.countdownDisplay.replace(' ', '') : topClock.time.slice(0, 8)}
             </span>
+          </a>
+          <a
+            href="#/extensions"
+            className={`nav-item${isExtensions ? ' active' : ''}`}
+            onClick={(e) => navClick(e, '/extensions', undefined, true)}
+            onMouseDown={(e) => navMiddleClick(e, '/extensions')}
+          >
+            <Puzzle size={16} />
+            <span>扩展中心</span>
+            <span className="nav-count">{enabledExtCount}</span>
           </a>
           <a
             href="#/settings"

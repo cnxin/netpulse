@@ -14,6 +14,7 @@ import { Banner, CopyButton, PageHeader, Pill } from '../../components/ui';
 import { FileDropZone } from '../../components/FileDropZone';
 import { AnimatedNumber } from '../../components/AnimatedNumber';
 import { useApp } from '../../context/AppContext';
+import { usePlugins } from '../../context/PluginContext';
 import { readFileTextSmart } from '../../utils/textEncoding';
 import { consumeLintHandoff } from '../../utils/terminalHelpers';
 
@@ -21,6 +22,7 @@ const SEVERITIES: LintSeverity[] = ['critical', 'high', 'medium', 'low'];
 
 export const ConfigLintPage: React.FC = () => {
   const { toast } = useApp();
+  const { customLintRules } = usePlugins();
   const fileRef = useRef<HTMLInputElement>(null);
   const [config, setConfig] = useState(SAMPLE_HUAWEI_CONFIG);
   const [vendor, setVendor] = useState('auto');
@@ -37,7 +39,72 @@ export const ConfigLintPage: React.FC = () => {
     }
   }, [toast]);
 
-  const result = useMemo(() => (config.trim() ? analyzeConfig(config, vendor) : null), [config, vendor]);
+  const result = useMemo(() => {
+    if (!config.trim()) return null;
+    const base = analyzeConfig(config, vendor);
+    if (customLintRules.length === 0) return base;
+
+    const lines = config.split(/\r?\n/);
+    const extraFindings = [...base.findings];
+    const counts = { ...base.counts };
+    let score = base.score;
+
+    for (const rule of customLintRules) {
+      if (rule.vendor && rule.vendor !== 'all' && rule.vendor !== base.vendor) continue;
+      let re: RegExp;
+      try {
+        re = new RegExp(rule.pattern, 'im');
+      } catch {
+        continue;
+      }
+      if (rule.mustContain) {
+        if (!re.test(config)) {
+          extraFindings.push({
+            ruleId: rule.id,
+            severity: rule.severity,
+            category: `扩展 · ${rule.pluginName}`,
+            title: rule.title,
+            description: rule.description,
+            remediation: rule.fix,
+            rawEvidence: '',
+            redactedEvidence: '',
+          });
+          counts[rule.severity] = (counts[rule.severity] ?? 0) + 1;
+          score -= rule.severity === 'high' ? 10 : rule.severity === 'medium' ? 5 : 2;
+        }
+      } else {
+        for (let i = 0; i < lines.length; i++) {
+          const ln = lines[i];
+          const trimmed = ln.trim();
+          if (!trimmed || trimmed.startsWith('#') || trimmed.startsWith('!')) continue;
+          if (/^(?:undo|no)\s+/i.test(trimmed)) continue;
+          if (re.test(ln)) {
+            extraFindings.push({
+              ruleId: rule.id,
+              severity: rule.severity,
+              category: `扩展 · ${rule.pluginName}`,
+              title: rule.title,
+              description: rule.description,
+              remediation: rule.fix,
+              lineNumber: i + 1,
+              rawEvidence: trimmed,
+              redactedEvidence: trimmed,
+            });
+            counts[rule.severity] = (counts[rule.severity] ?? 0) + 1;
+            score -= rule.severity === 'high' ? 10 : rule.severity === 'medium' ? 5 : 2;
+            break;
+          }
+        }
+      }
+    }
+
+    return {
+      ...base,
+      score: Math.max(0, Math.min(100, score)),
+      counts,
+      findings: extraFindings,
+    };
+  }, [config, vendor, customLintRules]);
 
   const visible = useMemo(() => {
     if (!result) return [];

@@ -19,6 +19,7 @@ const SCAN_BUF_SIZE: usize = 128 * 1024;
 const MAX_READ_LINES: usize = 1_000;
 const MAX_FILTER_PREVIEW: usize = 2_000;
 const MAX_HEX_SLICE: usize = 4_096;
+pub const MAX_EDITABLE_BYTES: u64 = 32 * 1024 * 1024;
 const MAX_CACHED_FILES: usize = 8;
 
 #[derive(Debug, Clone, Serialize)]
@@ -1061,6 +1062,505 @@ pub fn native_log_read_hex(path: String, offset: u64, length: usize) -> Result<L
     })
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TextFileContent {
+    pub path: String,
+    pub file_name: String,
+    pub content: String,
+    pub size_bytes: u64,
+    pub charset: String,
+    pub charset_label: String,
+    pub line_ending: String, // "lf" | "crlf" | "cr"
+    pub line_count: usize,
+    pub is_binary: bool,
+    pub modified_ms: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TextWriteRequest {
+    pub path: String,
+    pub content: String,
+    pub charset: Option<String>,
+    pub line_ending: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TextWriteResult {
+    pub path: String,
+    pub file_name: String,
+    pub size_bytes: u64,
+    pub charset: String,
+    pub charset_label: String,
+    pub line_ending: String,
+    pub line_count: usize,
+    pub modified_ms: u64,
+}
+
+fn detect_dominant_eol(text: &str) -> &'static str {
+    let mut crlf = 0usize;
+    let mut lf = 0usize;
+    let mut cr = 0usize;
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'\r' {
+            if i + 1 < bytes.len() && bytes[i + 1] == b'\n' {
+                crlf += 1;
+                i += 2;
+                continue;
+            }
+            cr += 1;
+        } else if bytes[i] == b'\n' {
+            lf += 1;
+        }
+        i += 1;
+    }
+    if crlf > 0 && crlf >= lf && crlf >= cr {
+        "crlf"
+    } else if cr > 0 && cr > lf {
+        "cr"
+    } else {
+        "lf"
+    }
+}
+
+fn encode_text_with_charset(content: &str, charset: &str, line_ending: &str) -> Vec<u8> {
+    let normalized = content.replace("\r\n", "\n").replace('\r', "\n");
+    let with_eol = match line_ending {
+        "crlf" => normalized.replace('\n', "\r\n"),
+        "cr" => normalized.replace('\n', "\r"),
+        _ => normalized,
+    };
+
+    let mut out = Vec::with_capacity(with_eol.len() + 4);
+    match charset {
+        "utf-8-bom" => {
+            out.extend_from_slice(&[0xEF, 0xBB, 0xBF]);
+            out.extend_from_slice(with_eol.as_bytes());
+        }
+        "gb18030" => {
+            let (encoded, _, _) = GB18030.encode(&with_eol);
+            out.extend_from_slice(&encoded);
+        }
+        "utf-16le" => {
+            out.extend_from_slice(&[0xFF, 0xFE]);
+            for u in with_eol.encode_utf16() {
+                out.extend_from_slice(&u.to_le_bytes());
+            }
+        }
+        "utf-16be" => {
+            out.extend_from_slice(&[0xFE, 0xFF]);
+            for u in with_eol.encode_utf16() {
+                out.extend_from_slice(&u.to_be_bytes());
+            }
+        }
+        "iso-8859-1" => {
+            let (encoded, _, _) = WINDOWS_1252.encode(&with_eol);
+            out.extend_from_slice(&encoded);
+        }
+        _ => {
+            out.extend_from_slice(with_eol.as_bytes());
+        }
+    }
+    out
+}
+
+/// Reads an editable local text/config file (up to 32 MB), auto-detecting encoding & line endings.
+pub fn native_text_read_file(
+    path: String,
+    forced_charset: Option<String>,
+) -> Result<TextFileContent, String> {
+    let pb = validate_existing_file(&path)?;
+    let meta = fs::metadata(&pb).map_err(|e| format!("读取文件属性失败: {e}"))?;
+    let size_bytes = meta.len();
+    if size_bytes > MAX_EDITABLE_BYTES {
+        return Err(format!("FILE_TOO_LARGE:{size_bytes}"));
+    }
+
+    let bytes = fs::read(&pb).map_err(|e| format!("读取文件失败: {e}"))?;
+    let sample_len = bytes.len().min(64 * 1024);
+    let (detected_cs, is_binary) = detect_bytes_charset(&bytes[..sample_len]);
+    let charset = match forced_charset.as_deref().map(str::trim) {
+        Some(cs) if !cs.is_empty() && !cs.eq_ignore_ascii_case("auto") => normalize_charset(cs),
+        _ => detected_cs,
+    };
+
+    let body = match charset.as_str() {
+        "utf-8-bom" if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) => &bytes[3..],
+        "utf-16le" if bytes.starts_with(&[0xFF, 0xFE]) => &bytes[2..],
+        "utf-16be" if bytes.starts_with(&[0xFE, 0xFF]) => &bytes[2..],
+        _ => &bytes[..],
+    };
+
+    let decoded = match charset.as_str() {
+        "utf-8" | "utf-8-bom" => String::from_utf8_lossy(body).to_string(),
+        _ => {
+            let enc = encoding_for(&charset);
+            let (cow, _, _) = enc.decode(body);
+            cow.to_string()
+        }
+    };
+
+    let line_ending = detect_dominant_eol(&decoded).to_string();
+    let content = decoded.replace("\r\n", "\n").replace('\r', "\n");
+    let line_count = content.split('\n').count();
+    let modified_ms = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let file_name = pb
+        .file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| "untitled.txt".to_string());
+
+    Ok(TextFileContent {
+        path: pb.to_string_lossy().to_string(),
+        file_name,
+        content,
+        size_bytes,
+        charset_label: charset_label(&charset).to_string(),
+        charset,
+        line_ending,
+        line_count,
+        is_binary,
+        modified_ms,
+    })
+}
+
+/// Atomically writes text content back to disk using the specified charset & line ending.
+pub fn native_text_write_file(req: TextWriteRequest) -> Result<TextWriteResult, String> {
+    let raw_path = req.path.trim();
+    if raw_path.is_empty() {
+        return Err("保存路径不能为空".to_string());
+    }
+    let pb = PathBuf::from(raw_path);
+    if pb.is_dir() {
+        return Err("目标路径是目录，无法覆盖写入".to_string());
+    }
+    if let Some(parent) = pb.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent).map_err(|e| format!("创建目标目录失败: {e}"))?;
+        }
+    }
+
+    let charset = normalize_charset(req.charset.as_deref().unwrap_or("utf-8"));
+    let line_ending = match req
+        .line_ending
+        .as_deref()
+        .unwrap_or("lf")
+        .trim()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "crlf" => "crlf".to_string(),
+        "cr" => "cr".to_string(),
+        _ => "lf".to_string(),
+    };
+
+    let encoded = encode_text_with_charset(&req.content, &charset, &line_ending);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp_name = format!(".netpulse_save_{}_{}.tmp", std::process::id(), nanos);
+    let tmp_path = pb
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(|p| p.join(&tmp_name))
+        .unwrap_or_else(|| PathBuf::from(&tmp_name));
+
+    {
+        let mut f = File::create(&tmp_path).map_err(|e| format!("创建临时保存文件失败: {e}"))?;
+        f.write_all(&encoded)
+            .map_err(|e| format!("写入临时文件失败: {e}"))?;
+        let _ = f.sync_all();
+    }
+
+    if let Err(rename_err) = fs::rename(&tmp_path, &pb) {
+        if pb.exists() {
+            let bak_path = pb.with_extension(format!("np_bak_{}", std::process::id()));
+            let _ = fs::remove_file(&bak_path);
+            if fs::rename(&pb, &bak_path).is_ok() {
+                match fs::rename(&tmp_path, &pb) {
+                    Ok(()) => {
+                        let _ = fs::remove_file(&bak_path);
+                    }
+                    Err(e2) => {
+                        let _ = fs::rename(&bak_path, &pb);
+                        let _ = fs::remove_file(&tmp_path);
+                        return Err(format!("替换目标文件失败: {e2}"));
+                    }
+                }
+            } else {
+                let write_res = fs::write(&pb, &encoded);
+                let _ = fs::remove_file(&tmp_path);
+                write_res.map_err(|e2| format!("写入目标文件失败: {e2} (原错: {rename_err})"))?;
+            }
+        } else {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(format!("保存文件失败: {rename_err}"));
+        }
+    }
+
+    if let Ok(mut cache) = index_cache().lock() {
+        cache.remove(&pb.to_string_lossy().to_string());
+    }
+
+    let meta = fs::metadata(&pb).ok();
+    let modified_ms = meta
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let file_name = pb
+        .file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| "untitled.txt".to_string());
+    let line_count = req.content.replace("\r\n", "\n").split('\n').count();
+
+    Ok(TextWriteResult {
+        path: pb.to_string_lossy().to_string(),
+        file_name,
+        size_bytes: encoded.len() as u64,
+        charset_label: charset_label(&charset).to_string(),
+        charset,
+        line_ending,
+        line_count,
+        modified_ms,
+    })
+}
+
+/// Opens the native OS file picker to select an existing file (Desktop only).
+pub fn native_pick_open_file(prompt: Option<String>) -> Result<Option<String>, String> {
+    let title_str = prompt
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("打开文件")
+        .to_string();
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::ffi::OsString;
+        use std::os::windows::ffi::{OsStrExt, OsStringExt};
+        use windows_sys::Win32::UI::Controls::Dialogs::{
+            GetOpenFileNameW, OFN_EXPLORER, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OFN_PATHMUSTEXIST,
+            OPENFILENAMEW,
+        };
+
+        let mut file_buf = vec![0u16; 4096];
+        let filter: Vec<u16> = OsString::from(
+            "文本/配置/扩展包\0*.txt;*.cfg;*.conf;*.log;*.json;*.yaml;*.yml;*.toml;*.ini;*.xml;*.md;*.sh;*.ps1;*.py;*.csv;*.nppkg;*.zip\0所有文件 (*.*)\0*.*\0\0",
+        )
+        .encode_wide()
+        .collect();
+        let title: Vec<u16> = OsString::from(format!("{title_str}\0")).encode_wide().collect();
+
+        let mut ofn: OPENFILENAMEW = unsafe { std::mem::zeroed() };
+        ofn.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
+        ofn.lpstrFilter = filter.as_ptr();
+        ofn.lpstrFile = file_buf.as_mut_ptr();
+        ofn.nMaxFile = file_buf.len() as u32;
+        ofn.lpstrTitle = title.as_ptr();
+        ofn.Flags = OFN_EXPLORER | OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+
+        let ok = unsafe { GetOpenFileNameW(&mut ofn) };
+        if ok == 0 {
+            return Ok(None);
+        }
+        let end = file_buf.iter().position(|&c| c == 0).unwrap_or(file_buf.len());
+        let picked = OsString::from_wide(&file_buf[..end])
+            .to_string_lossy()
+            .to_string();
+        Ok((!picked.trim().is_empty()).then_some(picked))
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let out = std::process::Command::new("/usr/bin/osascript")
+            .args([
+                "-e",
+                "on run argv",
+                "-e",
+                "POSIX path of (choose file with prompt (item 1 of argv))",
+                "-e",
+                "end run",
+                "--",
+                &title_str,
+            ])
+            .output()
+            .map_err(|e| format!("拉起系统文件选择框失败: {e}"))?;
+        if !out.status.success() {
+            return Ok(None);
+        }
+        let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        Ok((!path.is_empty()).then_some(path))
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(out) = std::process::Command::new("zenity")
+            .args(["--file-selection", &format!("--title={title_str}")])
+            .output()
+        {
+            if out.status.success() {
+                let p = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                return Ok((!p.is_empty()).then_some(p));
+            }
+            return Ok(None);
+        }
+        if let Ok(out) = std::process::Command::new("kdialog")
+            .args(["--getopenfilename", ".", "所有文件 (*)"])
+            .output()
+        {
+            if out.status.success() {
+                let p = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                return Ok((!p.is_empty()).then_some(p));
+            }
+            return Ok(None);
+        }
+        Ok(None)
+    }
+
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let _ = title_str;
+        Ok(None)
+    }
+}
+
+/// Opens the native OS save-as file dialog (Desktop only).
+pub fn native_pick_save_file(
+    suggested_name: Option<String>,
+    default_dir: Option<String>,
+) -> Result<Option<String>, String> {
+    let default_name = suggested_name
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("config.txt")
+        .to_string();
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::ffi::OsString;
+        use std::os::windows::ffi::{OsStrExt, OsStringExt};
+        use windows_sys::Win32::UI::Controls::Dialogs::{
+            GetSaveFileNameW, OFN_EXPLORER, OFN_NOCHANGEDIR, OFN_OVERWRITEPROMPT,
+            OFN_PATHMUSTEXIST, OPENFILENAMEW,
+        };
+
+        let mut file_buf = vec![0u16; 4096];
+        let name_wide: Vec<u16> = OsString::from(&default_name).encode_wide().collect();
+        let copy_len = name_wide.len().min(file_buf.len() - 1);
+        file_buf[..copy_len].copy_from_slice(&name_wide[..copy_len]);
+
+        let init_dir_wide: Option<Vec<u16>> = default_dir
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|d| OsString::from(format!("{d}\0")).encode_wide().collect());
+        let filter: Vec<u16> = OsString::from(
+            "文本与配置文件 (*.txt;*.cfg;*.conf;*.log;*.json;*.yaml)\0*.txt;*.cfg;*.conf;*.log;*.json;*.yaml;*.yml;*.ini;*.md\0所有文件 (*.*)\0*.*\0\0",
+        )
+        .encode_wide()
+        .collect();
+        let title: Vec<u16> = OsString::from("另存为\0").encode_wide().collect();
+
+        let mut ofn: OPENFILENAMEW = unsafe { std::mem::zeroed() };
+        ofn.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
+        ofn.lpstrFilter = filter.as_ptr();
+        ofn.lpstrFile = file_buf.as_mut_ptr();
+        ofn.nMaxFile = file_buf.len() as u32;
+        if let Some(ref d) = init_dir_wide {
+            ofn.lpstrInitialDir = d.as_ptr();
+        }
+        ofn.lpstrTitle = title.as_ptr();
+        ofn.Flags = OFN_EXPLORER | OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+
+        let ok = unsafe { GetSaveFileNameW(&mut ofn) };
+        if ok == 0 {
+            return Ok(None);
+        }
+        let end = file_buf.iter().position(|&c| c == 0).unwrap_or(file_buf.len());
+        let picked = OsString::from_wide(&file_buf[..end])
+            .to_string_lossy()
+            .to_string();
+        Ok((!picked.trim().is_empty()).then_some(picked))
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let _ = default_dir;
+        let out = std::process::Command::new("/usr/bin/osascript")
+            .args([
+                "-e",
+                "on run argv",
+                "-e",
+                r#"POSIX path of (choose file name with prompt "另存为" default name (item 1 of argv))"#,
+                "-e",
+                "end run",
+                "--",
+                &default_name,
+            ])
+            .output()
+            .map_err(|e| format!("拉起保存对话框失败: {e}"))?;
+        if !out.status.success() {
+            return Ok(None);
+        }
+        let path = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        Ok((!path.is_empty()).then_some(path))
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        let seed = default_dir
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|d| PathBuf::from(d).join(&default_name).to_string_lossy().to_string())
+            .unwrap_or_else(|| default_name.clone());
+        if let Ok(out) = std::process::Command::new("zenity")
+            .args([
+                "--file-selection",
+                "--save",
+                "--confirm-overwrite",
+                "--title=另存为",
+                &format!("--filename={seed}"),
+            ])
+            .output()
+        {
+            if out.status.success() {
+                let p = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                return Ok((!p.is_empty()).then_some(p));
+            }
+            return Ok(None);
+        }
+        if let Ok(out) = std::process::Command::new("kdialog")
+            .args(["--getsavefilename", &seed])
+            .output()
+        {
+            if out.status.success() {
+                let p = String::from_utf8_lossy(&out.stdout).trim().to_string();
+                return Ok((!p.is_empty()).then_some(p));
+            }
+            return Ok(None);
+        }
+        Ok(None)
+    }
+
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let _ = (default_name, default_dir);
+        Ok(None)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1235,6 +1735,44 @@ mod tests {
         assert_eq!(conv.lines_converted, 6);
         assert_eq!(conv.target_charset, "gb18030");
         let _ = fs::remove_file(&gbk_out);
+
+        let _ = fs::remove_file(&p);
+    }
+
+    #[test]
+    fn reads_and_atomically_writes_text_files_preserving_encoding_and_eol() {
+        let p = temp_file("editor_roundtrip.cfg");
+        let sample = "sysname 核心-SW01\ninterface GigabitEthernet0/0/1\n description 办公区上联\n";
+
+        let written = native_text_write_file(TextWriteRequest {
+            path: p.to_string_lossy().to_string(),
+            content: sample.to_string(),
+            charset: Some("gb18030".to_string()),
+            line_ending: Some("crlf".to_string()),
+        })
+        .unwrap();
+        assert_eq!(written.charset, "gb18030");
+        assert_eq!(written.line_ending, "crlf");
+
+        let read_back = native_text_read_file(p.to_string_lossy().to_string(), None).unwrap();
+        assert_eq!(read_back.charset, "gb18030");
+        assert_eq!(read_back.line_ending, "crlf");
+        assert_eq!(read_back.content, sample);
+
+        let written2 = native_text_write_file(TextWriteRequest {
+            path: p.to_string_lossy().to_string(),
+            content: "hostname CORE-R1\nno ip http server\n".to_string(),
+            charset: Some("utf-8-bom".to_string()),
+            line_ending: Some("lf".to_string()),
+        })
+        .unwrap();
+        assert_eq!(written2.charset, "utf-8-bom");
+        assert_eq!(written2.line_ending, "lf");
+
+        let read_back2 = native_text_read_file(p.to_string_lossy().to_string(), None).unwrap();
+        assert_eq!(read_back2.charset, "utf-8-bom");
+        assert_eq!(read_back2.line_ending, "lf");
+        assert_eq!(read_back2.content, "hostname CORE-R1\nno ip http server\n");
 
         let _ = fs::remove_file(&p);
     }

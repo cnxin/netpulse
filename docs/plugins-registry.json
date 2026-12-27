@@ -1,0 +1,21 @@
+{
+  "name": "NetPulse 官方扩展目录",
+  "sourceUrl": "https://raw.githubusercontent.com/cnxin/netpulse/v3/docs/plugins-registry.json",
+  "updatedAt": "2026-12-27",
+  "plugins": [
+    {
+      "id": "com.netpulse.sample.quick-probe",
+      "name": "多节点快捷拨测卡片（示例扩展）",
+      "shortTitle": "快捷拨测示例",
+      "version": "1.0.0",
+      "author": "NetPulse 官方示例",
+      "kind": "ui",
+      "category": "diag",
+      "description": "标准沙盒 UI 扩展开发示例：演示通过 window.netpulse SDK 继承主题色、隔离持久化、调用宿主 Ping 与剪贴板。",
+      "downloadUrl": "https://github.com/cnxin/netpulse/releases",
+      "minAppVersion": "3.0.0",
+      "permissions": ["storage:plugin", "net:ping", "clipboard"],
+      "keywords": ["sample", "ping", "plugin", "示例"]
+    }
+  ]
+}

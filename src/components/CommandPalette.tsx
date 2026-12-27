@@ -10,6 +10,7 @@ import {
   LayoutGrid,
   Moon,
   Plus,
+  Puzzle,
   Search,
   Server,
   Settings,
@@ -17,6 +18,7 @@ import {
 } from 'lucide-react';
 import { CODEC_TABS, WEB_TOOLS } from '../data/tools';
 import { useApp } from '../context/AppContext';
+import { usePlugins } from '../context/PluginContext';
 import { isTauriNative } from '../services/nativeBridge';
 import { readStorage } from '../utils/format';
 import { ToolGlyph } from './ui';
@@ -55,6 +57,7 @@ export const CommandPalette: React.FC = () => {
     toast,
   } = useApp();
   const [search, setSearch] = useState('');
+  const { enabledUiExtensions } = usePlugins();
   const inputRef = useRef<HTMLInputElement | null>(null);
   const native = isTauriNative();
 
@@ -328,6 +331,27 @@ export const CommandPalette: React.FC = () => {
                   <div style={{ fontSize: 11.5, color: 'var(--muted)' }}>按 6 大分类浏览全部网络与运维工具</div>
                 </span>
               </Command.Item>
+              <Command.Item value="扩展中心 插件市场 离线导入 plugin extensions" onSelect={() => exec(() => navigate('/extensions'))}>
+                <span className="tool-icon accent" style={{ width: 30, height: 30, borderRadius: 8 }}><Puzzle size={15} /></span>
+                <span style={{ flex: 1 }}>
+                  <div style={{ fontSize: 13, fontWeight: 600 }}>扩展中心</div>
+                  <div style={{ fontSize: 11.5, color: 'var(--muted)' }}>管理官方扩展、订阅企业扩展源、导入 .nppkg 或热载本地开发扩展</div>
+                </span>
+              </Command.Item>
+              {enabledUiExtensions.map((ext) => (
+                <Command.Item
+                  key={ext.id}
+                  value={`${ext.name} ${ext.shortTitle} ${ext.id} ${ext.keywords.join(' ')} 扩展 plugin`}
+                  onSelect={() => exec(() => navigate(ext.route!, { newTab: true }))}
+                >
+                  <span className="tool-icon accent" style={{ width: 30, height: 30, borderRadius: 8 }}><Puzzle size={15} /></span>
+                  <span style={{ flex: 1 }}>
+                    <div style={{ fontSize: 13, fontWeight: 600 }}>{ext.name}</div>
+                    <div style={{ fontSize: 11.5, color: 'var(--muted)' }}>{ext.description}</div>
+                  </span>
+                  <span className="pill sq">扩展</span>
+                </Command.Item>
+              ))}
               <Command.Item value="设置 更新 备份 settings update" onSelect={() => exec(() => navigate('/settings'))}>
                 <span className="tool-icon accent" style={{ width: 30, height: 30, borderRadius: 8 }}><Settings size={15} /></span>
                 <span style={{ flex: 1 }}>

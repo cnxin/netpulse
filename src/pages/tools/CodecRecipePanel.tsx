@@ -296,7 +296,7 @@ export const CodecRecipePanel: React.FC = () => {
       <div className="card stack">
         <div className="row-wrap" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
           <div>
-            <strong>配方管道（CyberChef 风格）</strong>
+            <strong>多步骤编解码配方管道</strong>
             <div style={{ fontSize: 12, color: 'var(--muted)' }}>18 个纯离线可串联算子（含原生 Gzip 4 MB 安全上限、拖拽重排与逐步报错定位）</div>
           </div>
           <div className="row-wrap">

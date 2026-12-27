@@ -219,7 +219,7 @@ export const OverviewPage: React.FC = () => {
           <div className="card" style={{ padding: '12px 14px' }}>
             <div className="row" style={{ justifyContent: 'space-between', marginBottom: 4 }}>
               <span className="stat-label" style={{ margin: 0 }}>出口归属地 / ASN</span>
-              {geo?.asn && <Pill tone="accent" sq mono>{geo.asn}</Pill>}
+              {geo?.asn && <Pill tone="accent" sq mono>{privacy ? 'AS****' : geo.asn}</Pill>}
             </div>
             <div style={{ fontSize: 13, fontWeight: 600, minHeight: 24 }}>
               {geo ? (

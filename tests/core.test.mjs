@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, it } from 'node:test';
 
 import {
@@ -41,6 +42,7 @@ import {
   wifiFreqToBandAndChannel,
 } from '../src/utils/mobileBridge.ts';
 import { localizeModule, localizeTool, MODULE_EN_MAP, TOOL_EN_MAP, tr } from '../src/utils/i18n.ts';
+import { compareVersionTags, normalizeVersionTag, parseLatestReleasePayload } from '../src/utils/releaseVersion.ts';
 import {
   analyzePasteText,
   cleanCopiedSelection,
@@ -103,7 +105,7 @@ import {
   formatHtmlReport,
   generatePatchAndRollback,
 } from '../src/utils/configDiff.ts';
-import { TOOL_MODULES, WEB_TOOLS } from '../src/data/tools.ts';
+import { CLIENT_VERSION, TOOL_MODULES, WEB_TOOLS, WEB_VERSION } from '../src/data/tools.ts';
 import { analyzeConfig, formatLintHtml, formatLintMarkdown, SAMPLE_CISCO_CONFIG, SAMPLE_HUAWEI_CONFIG } from '../src/utils/configLint.ts';
 import { RECIPE_PRESETS, runRecipe } from '../src/utils/codecRecipe.ts';
 import {
@@ -1331,5 +1333,36 @@ describe('Qianyue / Colasoft / EverEdit / UltraEdit iteration utilities', () => 
       assert.ok(loc.title.length >= 3);
       assert.ok(loc.subtitle.length >= 10);
     }
+  });
+
+  it('keeps Web and Client versions strictly synchronized across all manifests and parses GitHub release tags', () => {
+    const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+    const pkgVer = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8')).version;
+    const tauriConfVer = JSON.parse(fs.readFileSync(path.join(root, 'src-tauri/tauri.conf.json'), 'utf8')).version;
+    const workspaceCargo = fs.readFileSync(path.join(root, 'Cargo.toml'), 'utf8').match(/^version\s*=\s*"([^"]+)"/m)?.[1];
+    const tauriCargo = fs.readFileSync(path.join(root, 'src-tauri/Cargo.toml'), 'utf8').match(/^version\s*=\s*"([^"]+)"/m)?.[1];
+
+    assert.equal(tauriConfVer, pkgVer, 'tauri.conf.json version must match package.json');
+    assert.equal(workspaceCargo, pkgVer, 'Cargo.toml workspace version must match package.json');
+    assert.equal(tauriCargo, pkgVer, 'src-tauri/Cargo.toml version must match package.json');
+    assert.equal(WEB_VERSION, `v${pkgVer}`, 'WEB_VERSION must match package.json');
+    assert.equal(CLIENT_VERSION, WEB_VERSION, 'CLIENT_VERSION must equal WEB_VERSION');
+
+    assert.equal(normalizeVersionTag('3.4.0'), 'v3.4.0');
+    assert.equal(normalizeVersionTag('V3.4.0'), 'v3.4.0');
+    assert.ok(compareVersionTags('v3.4.0', 'v3.3.0') > 0);
+    assert.ok(compareVersionTags('v3.10.0', 'v3.4.0') > 0);
+    assert.ok(compareVersionTags('v3.4.0', 'v3.4.0-alpha.21') > 0);
+    assert.equal(compareVersionTags('v3.4.0', '3.4.0'), 0);
+
+    const parsed = parseLatestReleasePayload({
+      tag_name: 'v3.4.0',
+      html_url: 'https://github.com/cnxin/netpulse/releases/tag/v3.4.0',
+      published_at: '2026-12-28T01:30:00Z',
+      name: 'NetPulse v3.4.0',
+    });
+    assert.equal(parsed?.tag, 'v3.4.0');
+    assert.equal(parsed?.htmlUrl, 'https://github.com/cnxin/netpulse/releases/tag/v3.4.0');
+    assert.equal(parseLatestReleasePayload({}), null);
   });
 });

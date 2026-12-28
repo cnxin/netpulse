@@ -43,14 +43,13 @@ import {
 } from 'lucide-react';
 import { isTauriNative } from '../services/nativeBridge';
 import {
-  CLIENT_VERSION,
-  RELEASES_URL,
   TOOL_MODULES,
   WEB_TOOLS,
   WEB_VERSION,
   findModule,
   findTool,
 } from '../data/tools';
+import { useLatestRelease } from '../hooks/useLatestRelease';
 import { useApp, type TabActivity, type WorkbenchTab } from '../context/AppContext';
 import { formatClockInZone, useClock } from '../context/ClockContext';
 import { usePlugins } from '../context/PluginContext';
@@ -215,6 +214,7 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
       : undefined;
 
   const native = isTauriNative();
+  const { liveClientVersion, hasNewerRelease, releaseUrl } = useLatestRelease();
   const isHome = route.path === '/' || route.path === '';
   const isNewTab = route.path === '/new-tab';
   const isProbe = route.path === '/probe';
@@ -421,16 +421,16 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
             <a href="#/desktop" className={`nav-item${isDesktop ? ' active' : ''}`} onClick={(e) => navClick(e, '/desktop')}>
               <Download size={16} />
               <span>{tr(locale, '客户端专属', 'Desktop Apps')}</span>
-              <span className="nav-count">{CLIENT_VERSION}</span>
+              <span className="nav-count">{liveClientVersion}</span>
             </a>
           )}
         </nav>
 
         <div className="sidebar-footer">
           {!native && (
-            <a href={RELEASES_URL} target="_blank" rel="noreferrer" className="sidebar-download">
+            <a href={releaseUrl} target="_blank" rel="noreferrer" className="sidebar-download">
               <Download size={14} />
-              {tr(locale, '下载桌面 / 手机客户端', 'Download Native Apps')}
+              {tr(locale, `下载客户端 ${liveClientVersion}`, `Download ${liveClientVersion}`)}
             </a>
           )}
           <div className="sidebar-meta">
@@ -452,7 +452,9 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
               >
                 {locale === 'en' ? '中' : 'EN'}
               </button>
-              <span className="mono">{WEB_VERSION}</span>
+              <span className="mono" title={hasNewerRelease ? `最新客户端 ${liveClientVersion}` : `NetPulse ${WEB_VERSION}`}>
+                {WEB_VERSION}
+              </span>
             </div>
           </div>
         </div>

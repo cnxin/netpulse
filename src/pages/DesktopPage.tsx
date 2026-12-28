@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowRight,
   CheckCircle2,
@@ -10,19 +10,22 @@ import {
   Smartphone,
   Terminal,
 } from 'lucide-react';
-import { CLIENT_VERSION, DESKTOP_ONLY_FEATURES, RELEASES_URL, REPO_URL } from '../data/tools';
+import { DESKTOP_ONLY_FEATURES, REPO_URL } from '../data/tools';
 import { isTauriNative, nativeBridge, type RuntimeInfo } from '../services/nativeBridge';
 import { useApp } from '../context/AppContext';
+import { useLatestRelease } from '../hooks/useLatestRelease';
 import { Banner, PageHeader, Pill } from '../components/ui';
 
-const PLATFORMS = [
-  { name: 'Windows (x64)', file: `NetPulse-${CLIENT_VERSION}-windows-x64.zip`, note: '绿色免安装包（内含 NetPulse.exe）及单文件直跑版 / NSIS 安装包', icon: Laptop },
-  { name: 'macOS (Apple Silicon)', file: `NetPulse-${CLIENT_VERSION}-macos-arm64.zip`, note: '原生 .app 应用包，附完整 SHA256SUMS 与 GitHub SLSA 构建溯源证明', icon: Laptop },
-  { name: 'Linux (x86_64)', file: `NetPulse-${CLIENT_VERSION}-linux-amd64.deb`, note: '提供 .deb 安装包与便携 .tar.gz，支持应用内校验更新', icon: Laptop },
-  { name: 'Android (arm64)', file: `NetPulse-${CLIENT_VERSION}-android.apk`, note: '已签名 APK，直接安装使用（免 root 支持 ICMP / MTR / LAN 扫描）', icon: Smartphone },
-  { name: 'iOS (无签名 IPA)', file: `NetPulse-${CLIENT_VERSION}-ios-unsigned.ipa`, note: '支持 Sideloadly / AltStore / SideStore 自签安装', icon: Smartphone },
-  { name: 'NetPulse CLI (命令行)', file: `netpulse-cli-${CLIENT_VERSION}-linux-x86_64-musl.tar.gz`, note: '单文件静态二进制，支持 Windows / macOS / Linux (x64 & arm64) 服务端打流与交互终端', icon: Terminal },
-];
+function buildPlatformDownloads(ver: string) {
+  return [
+    { name: 'Windows (x64)', file: `NetPulse-${ver}-windows-x64.exe`, note: '绿色单文件直跑版（约 10 MB）及 NSIS 安装包，支持原子自更新', icon: Laptop },
+    { name: 'macOS (Apple Silicon)', file: `NetPulse-${ver}-macos-arm64.zip`, note: '原生 .app 应用包，附完整 SHA256SUMS 与 GitHub SLSA 构建溯源证明', icon: Laptop },
+    { name: 'Linux (x86_64)', file: `NetPulse-${ver}-linux-amd64.deb`, note: '提供 .deb 安装包与便携 .tar.gz，支持应用内校验更新', icon: Laptop },
+    { name: 'Android (arm64)', file: `NetPulse-${ver}-android.apk`, note: '已签名 APK，直接安装使用（免 root 支持 ICMP / MTR / LAN 扫描）', icon: Smartphone },
+    { name: 'iOS (无签名 IPA)', file: `NetPulse-${ver}-ios-unsigned.ipa`, note: '支持 Sideloadly / AltStore / SideStore 自签安装', icon: Smartphone },
+    { name: 'NetPulse CLI / MCP', file: `netpulse-cli-${ver}-linux-x86_64-musl.tar.gz`, note: '零依赖静态二进制，含 9 页签全屏 TUI、CI 体检与只读 netpulse mcp 服务', icon: Terminal },
+  ];
+}
 
 const FEATURE_ROUTES: Record<string, string> = {
   '专业双端打流与 iperf3 图形封装': '/tools/bench',
@@ -42,6 +45,7 @@ const FEATURE_ROUTES: Record<string, string> = {
 export const DesktopPage: React.FC = () => {
   const native = isTauriNative();
   const { navigate } = useApp();
+  const { liveClientVersion, releaseUrl } = useLatestRelease();
   const [runtime, setRuntime] = useState<RuntimeInfo | null>(null);
 
   useEffect(() => {
@@ -49,7 +53,11 @@ export const DesktopPage: React.FC = () => {
     void nativeBridge.getRuntimeInfo().then(setRuntime).catch(() => {});
   }, [native]);
 
-  const versionText = runtime?.appVersion ? `v${runtime.appVersion}` : CLIENT_VERSION;
+  const versionText = runtime?.appVersion ? `v${runtime.appVersion}` : liveClientVersion;
+  const platforms = useMemo(
+    () => buildPlatformDownloads(native ? versionText : liveClientVersion),
+    [native, versionText, liveClientVersion],
+  );
 
   return (
     <div className="stack">
@@ -58,7 +66,7 @@ export const DesktopPage: React.FC = () => {
         subtitle={
           native
             ? `当前运行 NetPulse ${versionText} 原生桌面/移动客户端${runtime ? `（${runtime.os}/${runtime.arch}）` : ''}，全部底层网络诊断能力已在本机直接解锁可用`
-            : `NetPulse ${CLIENT_VERSION} 开源跨平台原生客户端，提供浏览器沙盒无法访问的底层网络诊断能力`
+            : `NetPulse ${liveClientVersion} 开源跨平台原生客户端，提供浏览器沙盒无法访问的底层网络诊断能力`
         }
         actions={
           <div className="row-wrap" style={{ gap: 6 }}>
@@ -159,7 +167,7 @@ export const DesktopPage: React.FC = () => {
       </div>
 
       <div className="grid-3">
-        {PLATFORMS.map((p) => {
+        {platforms.map((p) => {
           const Icon = p.icon;
           return (
             <div key={p.name} className="card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
@@ -169,7 +177,7 @@ export const DesktopPage: React.FC = () => {
               </div>
               <div className="mono" style={{ fontSize: 11, color: 'var(--muted)', wordBreak: 'break-all' }}>{p.file}</div>
               <div style={{ fontSize: 12, color: 'var(--ink-2)', flex: 1 }}>{p.note}</div>
-              <a href={RELEASES_URL} target="_blank" rel="noreferrer" className="btn btn-cta btn-sm">
+              <a href={releaseUrl} target="_blank" rel="noreferrer" className="btn btn-cta btn-sm">
                 <Download size={13} />
                 前往 Release 下载
               </a>

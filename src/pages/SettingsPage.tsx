@@ -15,7 +15,8 @@ import {
   Trash2,
   Upload,
 } from 'lucide-react';
-import { RELEASES_URL, REPO_URL, WEB_VERSION } from '../data/tools';
+import { REPO_URL, WEB_VERSION } from '../data/tools';
+import { useLatestRelease } from '../hooks/useLatestRelease';
 import {
   BACKUP_CATEGORIES,
   applyWorkspaceBackup,
@@ -105,6 +106,14 @@ function applyMirrorToUrl(officialUrl: string, mirrorPrefix: string): string {
 export const SettingsPage: React.FC = () => {
   const { theme, toggleTheme, locale, setLocale, density, setDensity, privacy, togglePrivacy, toast } = useApp();
   const native = isTauriNative();
+  const {
+    liveClientVersion,
+    release: webLatestRelease,
+    hasNewerRelease: webHasNewerRelease,
+    releaseUrl: webReleaseUrl,
+    checking: webCheckingRelease,
+    refresh: refreshWebRelease,
+  } = useLatestRelease();
 
   const [runtime, setRuntime] = useState<RuntimeInfo | null>(null);
   const [proxyMode, setProxyMode] = useState<'system' | 'direct' | 'http'>(() =>
@@ -440,10 +449,70 @@ export const SettingsPage: React.FC = () => {
         </div>
 
         {!native ? (
-          <Banner tone="accent">
-            当前运行在纯静态 Web 模式，刷新页面即可获取最新网页版；如需原生客户端请前往{' '}
-            <a href={RELEASES_URL} target="_blank" rel="noreferrer">GitHub Releases</a>。
-          </Banner>
+          <div className="stack" style={{ gap: 10 }}>
+            <div
+              className="row-wrap"
+              style={{
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                gap: 10,
+                padding: '10px 12px',
+                borderRadius: 10,
+                border: '1px solid var(--border)',
+                background: 'var(--surface-2)',
+              }}
+            >
+              <div className="stack" style={{ gap: 4, minWidth: 0 }}>
+                <div className="row-wrap" style={{ gap: 8, alignItems: 'center' }}>
+                  <span style={{ fontWeight: 600, fontSize: 13 }}>
+                    {tr(locale, 'Web 端版本', 'Web Version')} <span className="mono">{WEB_VERSION}</span>
+                  </span>
+                  <span style={{ color: 'var(--muted)' }}>·</span>
+                  <span style={{ fontWeight: 600, fontSize: 13 }}>
+                    {tr(locale, '最新客户端 Release', 'Latest Client Release')}{' '}
+                    <span className="mono">{liveClientVersion}</span>
+                  </span>
+                  {webHasNewerRelease ? (
+                    <Pill tone="warn" sq>{tr(locale, `发现新版 ${liveClientVersion}`, `New ${liveClientVersion}`)}</Pill>
+                  ) : webLatestRelease ? (
+                    <Pill tone="ok" sq>{tr(locale, '已与客户端版本同步', 'Synced with Client')}</Pill>
+                  ) : (
+                    <Pill tone="accent" sq>{tr(locale, '同源构建', 'Unified Build')}</Pill>
+                  )}
+                </div>
+                <div style={{ fontSize: 12, color: 'var(--muted)' }}>
+                  {tr(
+                    locale,
+                    '当前运行在 NetPulse v3 统一纯静态 Web 模式，版本号与客户端完全同步并自动读取 GitHub Releases 最新版本。',
+                    'Running NetPulse v3 unified static Web edition — versioned in lockstep with native clients and synced live with GitHub Releases.',
+                  )}
+                </div>
+              </div>
+              <div className="row-wrap" style={{ gap: 6 }}>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  disabled={webCheckingRelease}
+                  onClick={() => {
+                    void refreshWebRelease().then((info) => {
+                      toast(
+                        info
+                          ? tr(locale, `已获取最新客户端版本：${info.tag}`, `Latest release: ${info.tag}`)
+                          : tr(locale, '未能连接 GitHub Releases API，当前显示内置版本号', 'Could not reach GitHub API; showing bundled version'),
+                      );
+                    });
+                  }}
+                >
+                  <RefreshCw size={13} className={webCheckingRelease ? 'spin' : ''} />
+                  {tr(locale, '刷新版本', 'Check Latest')}
+                </button>
+                <a href={webReleaseUrl} target="_blank" rel="noreferrer" className="btn btn-primary btn-sm">
+                  <ExternalLink size={13} />
+                  {tr(locale, 'GitHub Releases', 'GitHub Releases')}
+                </a>
+              </div>
+            </div>
+          </div>
         ) : (
           <div className="stack" style={{ gap: 12 }}>
             <div className="row-wrap" style={{ gap: 10, alignItems: 'flex-end' }}>
@@ -935,7 +1004,7 @@ export const SettingsPage: React.FC = () => {
             <div style={{ fontSize: 12, color: 'var(--muted)', marginTop: 3 }}>
               {native
                 ? `v${runtime?.appVersion ?? WEB_VERSION.replace(/^v/, '')} · ${runtime ? `${runtime.os}/${runtime.arch}` : tr(locale, '桌面/移动客户端', 'Desktop / Mobile')} · MIT`
-                : `${WEB_VERSION} · ${tr(locale, '纯静态 Web 模式', 'Static Web Mode')} · MIT`}
+                : `Web ${WEB_VERSION} · ${tr(locale, `最新客户端 ${liveClientVersion}`, `Latest Client ${liveClientVersion}`)} · MIT`}
             </div>
           </div>
           <div className="row-wrap" style={{ gap: 6 }}>

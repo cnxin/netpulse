@@ -41,6 +41,7 @@ NetPulse 仅在你**主动触发**以下特定功能时，直接从本机发起�
 | 功能 / Feature | 触发时机 / Trigger | 目标服务 / Destination | 用途 / Purpose |
 | :--- | :--- | :--- | :--- |
 | 应用内更新 / In-App Updater | 点击「检查更新」或 `netpulse self-update` | `api.github.com` / `github.com`（及可选自配镜像） | 查询最新版本并下载官方 SHA-256 校验文件 |
+| 纯静态 Web 版客户端版本号同步 / Web Release Badge | 仅在浏览器 Web 版访问时自动查询（每 10 分钟缓存一次） | `api.github.com/repos/cnxin/netpulse/releases/latest` | 展示最新已发布的客户端版本号与下载链接（桌面/移动客户端不发此请求） |
 | 在线网络诊断 / Network Probes | 点击 Ping / TCPing / MTR / TLS / HTTP / 扫描 / SNMP | 你手动输入的 IP、域名或 URL | 由本机直连执行诊断探测 |
 | 公网 IP、归属地、DNS DoH、RDAP、ICP | 打开概览或主动查询 | 对应公共接口（如 Cloudflare / Aliyun DoH、IP Geo、RDAP 等） | 解析公开 DNS 记录、公网出口信息与归属地 |
 | 扩展市场在线目录 / Extension Registry | 在扩展中心点击「刷新目录」或安装扩展 | 官方 GitHub Pages 索引或你手动添加的索引 URL | 拉取扩展列表与 `.nppkg`（安装前强制核验 SHA-256） |

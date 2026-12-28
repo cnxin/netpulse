@@ -15,8 +15,9 @@ import {
   WifiOff,
   X,
 } from 'lucide-react';
-import { CLIENT_VERSION, RELEASES_URL, TOOL_MODULES, WEB_TOOLS, findTool, type WebToolMeta } from '../data/tools';
+import { TOOL_MODULES, WEB_TOOLS, findTool, type WebToolMeta } from '../data/tools';
 import { useApp } from '../context/AppContext';
+import { useLatestRelease } from '../hooks/useLatestRelease';
 import { localizeTool, tr } from '../utils/i18n';
 import { locationText } from '../utils/network';
 import { isTauriNative } from '../services/nativeBridge';
@@ -79,6 +80,7 @@ export const OverviewPage: React.FC = () => {
     resetPinnedToolIds,
   } = useApp();
   const native = isTauriNative();
+  const { liveClientVersion, releaseUrl } = useLatestRelease();
   const { ipv4, ipv6, geo, sysInfo, updatedAt } = overview;
 
   const [pinModalOpen, setPinModalOpen] = useState(false);
@@ -514,14 +516,14 @@ export const OverviewPage: React.FC = () => {
           <div>
             <div style={{ fontWeight: 700, fontSize: 14 }}>需要局域网扫描、Wi-Fi 信道分析、原生 MTR 或抓包？</div>
             <div style={{ fontSize: 12.5, color: 'var(--muted)', marginTop: 2 }}>
-              NetPulse {CLIENT_VERSION} 提供 Windows / macOS / Linux 原生客户端，免 root 即可访问完整底层网络能力。
+              NetPulse {liveClientVersion} 提供 Windows / macOS / Linux / Android / iOS 原生客户端与独立 CLI，免 root 即可访问完整底层网络能力。
             </div>
           </div>
           <div className="row-wrap">
             <button type="button" className="btn btn-sm" onClick={() => navigate('/desktop')}>
               查看客户端专属功能
             </button>
-            <a href={RELEASES_URL} target="_blank" rel="noreferrer" className="btn btn-sm btn-cta">
+            <a href={releaseUrl} target="_blank" rel="noreferrer" className="btn btn-sm btn-cta">
               <Download size={13} />
               前往下载
             </a>

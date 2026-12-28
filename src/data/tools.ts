@@ -1,7 +1,13 @@
-export const RELEASES_URL = 'https://github.com/cnxin/netpulse/releases/latest';
-export const REPO_URL = 'https://github.com/cnxin/netpulse';
-export const WEB_VERSION = 'v3.4.0';
-export const CLIENT_VERSION = 'v3.4.0';
+export const REPO_SLUG = 'cnxin/netpulse';
+export const RELEASES_URL = `https://github.com/${REPO_SLUG}/releases/latest`;
+export const REPO_URL = `https://github.com/${REPO_SLUG}`;
+export const LATEST_RELEASE_API_URL = `https://api.github.com/repos/${REPO_SLUG}/releases/latest`;
+export const APP_VERSION =
+  typeof __NETPULSE_VERSION__ === 'string' && __NETPULSE_VERSION__.trim()
+    ? __NETPULSE_VERSION__
+    : 'v3.4.0';
+export const WEB_VERSION = APP_VERSION;
+export const CLIENT_VERSION = APP_VERSION;
 
 export type Tone = 'accent' | 'ok' | 'warn' | 'err' | 'violet';
 export type ModuleId = 'diag' | 'scan' | 'ops' | 'debug' | 'domain' | 'calc';

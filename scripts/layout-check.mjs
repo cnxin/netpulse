@@ -260,6 +260,18 @@ async function auditCurrentRoute(evaluate, viewportName, hash) {
     const sidebar = document.querySelector('.sidebar');
     const sidebarWidth = sidebar ? Math.round(sidebar.getBoundingClientRect().width) : 0;
 
+    const clockPill = document.querySelector('.topbar-clock-pill');
+    const clockPillVisible = clockPill ? Math.round(clockPill.getBoundingClientRect().width) > 0 : false;
+
+    const hiddenMobileHeader = document.querySelector('.page-header.hide-mobile-title');
+    const mobileDupTitleHeight = hiddenMobileHeader
+      ? Math.round(hiddenMobileHeader.querySelector('.page-title')?.getBoundingClientRect().height ?? 0)
+      : 0;
+    const pageHeaderHeight = hiddenMobileHeader ? Math.round(hiddenMobileHeader.getBoundingClientRect().height) : 0;
+
+    const ideToolbar = document.querySelector('.ide-toolbar');
+    const ideToolbarHeight = ideToolbar ? Math.round(ideToolbar.getBoundingClientRect().height) : 0;
+
     return {
       vw,
       docScrollW,
@@ -270,6 +282,10 @@ async function auditCurrentRoute(evaluate, viewportName, hash) {
       chipHeights,
       mobileQuickHeight,
       sidebarWidth,
+      clockPillVisible,
+      mobileDupTitleHeight,
+      pageHeaderHeight,
+      ideToolbarHeight,
     };
   })()`);
 
@@ -289,6 +305,16 @@ async function auditCurrentRoute(evaluate, viewportName, hash) {
   );
 
   if (viewportName === 'mobile-360') {
+    assert.equal(
+      report.clockPillVisible,
+      false,
+      `[${viewportName} ${hash}] Redundant topbar clock pill should be hidden on mobile when countdown is inactive`,
+    );
+    assert.equal(
+      report.mobileDupTitleHeight,
+      0,
+      `[${viewportName} ${hash}] Duplicate mobile .page-title should be hidden below topbar (got height=${report.mobileDupTitleHeight}px)`,
+    );
     if (hash === '#/toolbox') {
       assert.ok(
         report.mobileQuickHeight >= 40,
@@ -316,11 +342,33 @@ async function auditCurrentRoute(evaluate, viewportName, hash) {
         `[${viewportName} ${hash}] Chip buttons wrapped onto multiple lines: ${JSON.stringify(wrappedChips)}`,
       );
     }
+    if (hash === '#/tools/shark') {
+      assert.ok(
+        report.pageHeaderHeight <= 86,
+        `[${viewportName} ${hash}] Mobile Shark header too tall (${report.pageHeaderHeight}px > 86px)`,
+      );
+      const wrappedChips = report.chipHeights.filter((c) => c.h > 36);
+      assert.equal(
+        wrappedChips.length,
+        0,
+        `[${viewportName} ${hash}] Shark filter chips wrapped onto multiple lines: ${JSON.stringify(wrappedChips)}`,
+      );
+    }
   } else if (viewportName === 'desktop-1280') {
     assert.ok(
       report.sidebarWidth >= 200,
       `[${viewportName} ${hash}] Desktop sidebar missing or collapsed (width=${report.sidebarWidth})`,
     );
+    if (hash === '#/tools/text-editor') {
+      assert.ok(
+        report.pageHeaderHeight > 0 && report.pageHeaderHeight <= 48,
+        `[${viewportName} ${hash}] Desktop TextEditor compact header too tall (${report.pageHeaderHeight}px > 48px)`,
+      );
+      assert.ok(
+        report.ideToolbarHeight > 0 && report.ideToolbarHeight <= 44,
+        `[${viewportName} ${hash}] Desktop TextEditor IDE toolbar wrapped beyond 1 row (${report.ideToolbarHeight}px > 44px)`,
+      );
+    }
   }
 }
 
@@ -362,6 +410,8 @@ async function main() {
       '#/toolbox',
       '#/toolbox?m=diag',
       '#/probe',
+      '#/tools/icp',
+      '#/tools/shark',
       '#/tools/config-diff',
       '#/tools/topology',
       '#/tools/log-workbench',
@@ -374,6 +424,24 @@ async function main() {
     for (const hash of mobileRoutes) {
       await waitForRouteSettled(cdp.evaluate, hash);
       await auditCurrentRoute(cdp.evaluate, 'mobile-360', hash);
+    }
+
+    // Verify ICP mobile advanced form inputs are full-width (not half-width auto)
+    await waitForRouteSettled(cdp.evaluate, '#/tools/icp');
+    const icpMobileCheck = await cdp.evaluate(`(async () => {
+      const trig = document.querySelector('.collapsible-trigger');
+      if (!trig) return { ok: false, reason: 'collapsible trigger missing' };
+      trig.click();
+      await new Promise((r) => setTimeout(r, 150));
+      const inputs = Array.from(document.querySelectorAll('.card input.input-sm')).map((el) =>
+        Math.round(el.getBoundingClientRect().width),
+      );
+      return { ok: true, inputs };
+    })()`);
+    assert.equal(icpMobileCheck.ok, true, `ICP mobile form check failed: ${JSON.stringify(icpMobileCheck)}`);
+    assert.ok(icpMobileCheck.inputs.length >= 2, `Expected >=2 ICP advanced inputs, got ${JSON.stringify(icpMobileCheck.inputs)}`);
+    for (const w of icpMobileCheck.inputs) {
+      assert.ok(w >= 260, `ICP mobile input shrunk too narrow (${w}px < 260px)`);
     }
 
     // Verify theme toggle + meta theme-color + zero stuck touch tooltips
@@ -430,8 +498,22 @@ async function main() {
       await auditCurrentRoute(cdp.evaluate, 'desktop-1280', hash);
     }
 
-    // Verify Text Editor dual-pane split & inline live diff modes on desktop
+    // Verify Text Editor compact info popover + dual-pane split & inline live diff modes on desktop
     await waitForRouteSettled(cdp.evaluate, '#/tools/text-editor');
+    const infoPopoverCheck = await cdp.evaluate(`(async () => {
+      const infoBtn = document.querySelector('.page-info-btn');
+      if (!infoBtn) return { ok: false, reason: 'page-info-btn missing' };
+      infoBtn.click();
+      await new Promise((r) => setTimeout(r, 150));
+      const pop = document.querySelector('.np-info-popover');
+      const bodyLen = pop?.querySelector('.np-info-popover-body')?.textContent?.trim().length ?? 0;
+      infoBtn.click();
+      await new Promise((r) => setTimeout(r, 100));
+      return { ok: true, hasPopover: Boolean(pop), bodyLen };
+    })()`);
+    assert.equal(infoPopoverCheck.ok, true, `PageHeader info popover check failed: ${JSON.stringify(infoPopoverCheck)}`);
+    assert.equal(infoPopoverCheck.hasPopover, true, 'Expected .np-info-popover to open on click');
+    assert.ok(infoPopoverCheck.bodyLen >= 10, `Expected module description inside popover, got len=${infoPopoverCheck.bodyLen}`);
     const splitCheck = await cdp.evaluate(`(async () => {
       const findBtn = (label) => Array.from(document.querySelectorAll('button')).find((b) => b.textContent?.trim() === label);
       const splitBtn = findBtn('分屏');

@@ -14,7 +14,8 @@ export type PluginPermission =
   | 'net:snmp'
   | 'handoff:diff'
   | 'handoff:lint'
-  | 'handoff:terminal';
+  | 'handoff:terminal'
+  | 'handoff:topology';
 
 export interface PermissionMeta {
   id: PluginPermission;
@@ -54,6 +55,12 @@ export const PLUGIN_PERMISSION_META: Record<PluginPermission, PermissionMeta> = 
     description: '将脚本送入「运维终端」批量发送框（需人工确认执行，且无法读取凭据）',
     risk: 'medium',
   },
+  'handoff:topology': {
+    id: 'handoff:topology',
+    label: '联动网络拓扑',
+    description: '将解析的设备节点与邻居链路推送至「网络拓扑发现」画布渲染与导出',
+    risk: 'low',
+  },
   'fs:pick': {
     id: 'fs:pick',
     label: '用户选定文件读写',
@@ -87,10 +94,144 @@ export const PLUGIN_PERMISSION_META: Record<PluginPermission, PermissionMeta> = 
   'net:snmp': {
     id: 'net:snmp',
     label: 'SNMP 查询',
-    description: '调用宿主 SNMP GET 查询网络设备 OID',
+    description: '调用宿主 SNMP GET / WALK 查询网络设备 OID（凭据仅存当前会话内存）',
     risk: 'medium',
   },
 };
+
+export interface PermissionRiskSummary {
+  level: 'none' | 'low' | 'medium';
+  mediumPerms: string[];
+  lowPerms: string[];
+}
+
+export function inspectPluginPermissions(permissions: string[]): PermissionRiskSummary {
+  const mediumPerms: string[] = [];
+  const lowPerms: string[] = [];
+  for (const p of permissions) {
+    const meta = PLUGIN_PERMISSION_META[p as PluginPermission];
+    if (!meta || meta.risk === 'medium') mediumPerms.push(p);
+    else lowPerms.push(p);
+  }
+  const level = mediumPerms.length > 0 ? 'medium' : lowPerms.length > 0 ? 'low' : 'none';
+  return { level, mediumPerms, lowPerms };
+}
+
+export function resolveEffectivePermissions(declared: string[], revoked: string[] = []): string[] {
+  if (!revoked || revoked.length === 0) return [...declared];
+  const rev = new Set(revoked);
+  return declared.filter((p) => !rev.has(p));
+}
+
+export type WorkspacePresetId = 'all' | 'netops' | 'diag-lite' | 'dev-debug';
+
+export interface WorkspacePresetMeta {
+  id: WorkspacePresetId;
+  label: string;
+  description: string;
+  /** When `null`, enables all tools; otherwise keeps ONLY these built-in tool IDs visible. */
+  keepToolIds: string[] | null;
+}
+
+export const WORKSPACE_TRIM_PRESETS: WorkspacePresetMeta[] = [
+  {
+    id: 'all',
+    label: '全功能工作台',
+    description: '显示全部内置网络、抓包、运维与开发工具',
+    keepToolIds: null,
+  },
+  {
+    id: 'netops',
+    label: '网工运维精简',
+    description: '聚焦终端、拓扑、Shark 抓包、SNMP、配置对比/体检、割接、资产、子网、CLI 速查与大日志',
+    keepToolIds: [
+      'terminal',
+      'topology',
+      'shark',
+      'snmp',
+      'config-diff',
+      'config-lint',
+      'cutover-ops',
+      'cutover-clock',
+      'assets',
+      'monitor',
+      'syslog',
+      'file-server',
+      'log-workbench',
+      'text-editor',
+      'lan-scan',
+      'port-scan',
+      'ip-matrix',
+      'sys-info',
+      'wifi-info',
+      'net-checkup',
+      'bench',
+      'pmtud',
+      'twamp',
+      'subnet',
+      'converter',
+      'bandwidth',
+      'optical',
+      'vendor-cli',
+      'dns',
+    ],
+  },
+  {
+    id: 'diag-lite',
+    label: '轻量排查模式',
+    description: '只保留高频连通诊断、10 秒体检、局域网/Wi-Fi、本机路由、DNS、测速与站点连通',
+    keepToolIds: [
+      'net-checkup',
+      'site-check',
+      'speedtest',
+      'dns',
+      'ip-geo',
+      'lan-scan',
+      'port-scan',
+      'sys-info',
+      'wifi-info',
+      'pmtud',
+      'http-timing',
+      'proxy-test',
+      'subnet',
+      'converter',
+    ],
+  },
+  {
+    id: 'dev-debug',
+    label: '开发与接口调试',
+    description: '聚焦 API/WS/Socket 调试、本地 HTTP 抓包、HAR 分析、TLS 证书、DNS、正则与编解码',
+    keepToolIds: [
+      'api-debug',
+      'ws-debug',
+      'har',
+      'capture',
+      'socket-debug',
+      'shark',
+      'http-timing',
+      'tls-cert',
+      'dns',
+      'site-check',
+      'proxy-test',
+      'regex',
+      'codec',
+      'ops-calc',
+      'reference',
+      'text-editor',
+      'log-workbench',
+    ],
+  },
+];
+
+export function computeDisabledToolsForPreset(
+  presetId: WorkspacePresetId,
+  allToolIds: string[],
+): string[] {
+  const preset = WORKSPACE_TRIM_PRESETS.find((p) => p.id === presetId);
+  if (!preset || preset.keepToolIds === null) return [];
+  const keep = new Set(preset.keepToolIds);
+  return allToolIds.filter((id) => !keep.has(id));
+}
 
 export interface CustomLintRuleDef {
   id: string;
@@ -621,7 +762,7 @@ ${varsCss}
 
   window.netpulse = Object.freeze({
     pluginId: PLUGIN_ID,
-    sdkVersion: 2,
+    sdkVersion: 3,
     theme: {
       current: ${JSON.stringify(themePayload.theme)},
       onChange: function(fn) { if (typeof fn === 'function') themeListeners.push(fn); }
@@ -649,12 +790,19 @@ ${varsCss}
       tlsInspect: function(host, port) { return callHost('net.tlsInspect', { host: String(host || ''), port: Number(port || 443) }); },
       httpFetch: function(url, method, headers, body) {
         return callHost('net.httpFetch', { url: url, method: method || 'GET', headers: headers || {}, body: body });
+      },
+      snmpGet: function(cfg, oids) {
+        return callHost('net.snmpGet', { cfg: cfg || {}, oids: Array.isArray(oids) ? oids : [] });
+      },
+      snmpWalk: function(cfg, rootOid, maxRows) {
+        return callHost('net.snmpWalk', { cfg: cfg || {}, rootOid: String(rootOid || ''), maxRows: maxRows || 120 });
       }
     },
     handoff: {
       toDiff: function(text, label) { return callHost('handoff.toDiff', { text: text, label: label }); },
       toLint: function(text, label) { return callHost('handoff.toLint', { text: text, label: label }); },
-      toTerminal: function(text, label) { return callHost('handoff.toTerminal', { text: text, label: label }); }
+      toTerminal: function(text, label) { return callHost('handoff.toTerminal', { text: text, label: label }); },
+      toTopology: function(payload) { return callHost('handoff.toTopology', { payload: payload || {} }); }
     }
   });
 })();

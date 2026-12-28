@@ -11,6 +11,7 @@ import {
   Filter,
   FolderOpen,
   Layers,
+  MoreHorizontal,
   Play,
   Plus,
   RefreshCw,
@@ -209,6 +210,7 @@ export const SharkPage: React.FC = () => {
   const [dropped, setDropped] = useState(0);
   const [autoScroll, setAutoScroll] = useState(true);
   const [showStats, setShowStats] = useState(false);
+  const [moreActionsOpen, setMoreActionsOpen] = useState(false);
   const [statsTab, setStatsTab] = useState<'expert' | 'matrix' | 'proto'>('expert');
 
   // Display filter & selection
@@ -227,8 +229,27 @@ export const SharkPage: React.FC = () => {
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const listBoxRef = useRef<HTMLDivElement | null>(null);
+  const moreMenuRef = useRef<HTMLDivElement | null>(null);
   const capturingRef = useRef(false);
   capturingRef.current = capturing;
+
+  useEffect(() => {
+    if (!moreActionsOpen) return;
+    const onDown = (ev: MouseEvent) => {
+      if (moreMenuRef.current && !moreMenuRef.current.contains(ev.target as Node)) {
+        setMoreActionsOpen(false);
+      }
+    };
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.key === 'Escape') setMoreActionsOpen(false);
+    };
+    document.addEventListener('mousedown', onDown);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDown);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [moreActionsOpen]);
 
   const refreshEnv = async () => {
     if (!native) return;
@@ -964,36 +985,36 @@ export const SharkPage: React.FC = () => {
               onClick={loadDemoCapture}
               disabled={capturing}
             >
-              <Sparkles size={14} /> 载入演示样本
+              <Sparkles size={13} /> 演示样本
             </button>
             {native && (
               <>
                 <button
                   type="button"
-                  className="btn btn-sm"
+                  className="btn btn-sm desktop-only-inline"
                   onClick={() => fileInputRef.current?.click()}
                   disabled={capturing}
                 >
-                  <FolderOpen size={14} /> 导入 PCAP
+                  <FolderOpen size={13} /> 导入 PCAP
                 </button>
                 <button
                   type="button"
-                  className="btn btn-sm"
+                  className="btn btn-sm desktop-only-inline"
                   onClick={() => void exportPcapng(false)}
                   disabled={packets.length === 0}
                 >
-                  <Download size={14} /> 导出 PCAPNG
+                  <Download size={13} /> 导出 PCAPNG
                 </button>
               </>
             )}
             {displayFilter.trim() && (
               <button
                 type="button"
-                className="btn btn-sm"
+                className="btn btn-sm desktop-only-inline"
                 onClick={() => void exportPcapng(true)}
                 disabled={filteredPackets.length === 0}
               >
-                <Download size={14} /> 仅导筛选 ({filteredPackets.length})
+                <Download size={13} /> 仅导筛选 ({filteredPackets.length})
               </button>
             )}
             <button
@@ -1002,16 +1023,77 @@ export const SharkPage: React.FC = () => {
               onClick={() => setShowStats((v) => !v)}
               disabled={packets.length === 0}
             >
-              <Activity size={14} /> {showStats ? '收起流量体检' : `流量体检${packets.length > 0 ? ` (${colasoft.healthScore}分)` : ''}`}
+              <Activity size={13} /> {showStats ? '收起体检' : `流量体检${packets.length > 0 ? ` (${colasoft.healthScore})` : ''}`}
             </button>
             <button
               type="button"
-              className="btn btn-sm"
+              className="btn btn-sm desktop-only-inline"
               onClick={() => void clearPackets()}
               disabled={packets.length === 0}
             >
-              <Trash2 size={14} /> 清空
+              <Trash2 size={13} /> 清空
             </button>
+            <div ref={moreMenuRef} className="header-more-wrap mobile-only-inline">
+              <button
+                type="button"
+                className="btn btn-sm"
+                aria-label="更多操作"
+                aria-expanded={moreActionsOpen}
+                onClick={() => setMoreActionsOpen((v) => !v)}
+              >
+                <MoreHorizontal size={14} /> 更多
+              </button>
+              {moreActionsOpen && (
+                <div className="header-more-menu" onClick={() => setMoreActionsOpen(false)}>
+                  {native && (
+                    <>
+                      <button
+                        type="button"
+                        className="header-more-item"
+                        onClick={() => fileInputRef.current?.click()}
+                        disabled={capturing}
+                      >
+                        <FolderOpen size={13} /> 导入 PCAP / PCAPNG
+                      </button>
+                      <button
+                        type="button"
+                        className="header-more-item"
+                        onClick={() => void exportPcapng(false)}
+                        disabled={packets.length === 0}
+                      >
+                        <Download size={13} /> 导出 PCAPNG
+                      </button>
+                    </>
+                  )}
+                  {displayFilter.trim() && (
+                    <button
+                      type="button"
+                      className="header-more-item"
+                      onClick={() => void exportPcapng(true)}
+                      disabled={filteredPackets.length === 0}
+                    >
+                      <Download size={13} /> 仅导筛选 ({filteredPackets.length})
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    className="header-more-item"
+                    onClick={exportCsv}
+                    disabled={filteredPackets.length === 0}
+                  >
+                    <Download size={13} /> 导出摘要 CSV
+                  </button>
+                  <button
+                    type="button"
+                    className="header-more-item danger"
+                    onClick={() => void clearPackets()}
+                    disabled={packets.length === 0}
+                  >
+                    <Trash2 size={13} /> 清空当前抓包
+                  </button>
+                </div>
+              )}
+            </div>
           </div>
         }
       />
@@ -1019,14 +1101,14 @@ export const SharkPage: React.FC = () => {
       {/* Capture Source Configuration Card */}
       <div className="card" style={{ padding: 14 }}>
         <div className="row-wrap" style={{ justifyContent: 'space-between', gap: 8, marginBottom: 10 }}>
-          <div className="seg" style={{ flexWrap: 'wrap' }}>
+          <div className={`seg-3${mobileNative ? '' : ' seg-4'}`} style={{ maxWidth: mobileNative ? '100%' : 580 }}>
             {!mobileNative && (
               <button
                 type="button"
                 className={`seg-btn${mode === 'local' ? ' active' : ''}`}
                 onClick={() => setMode('local')}
               >
-                <Waves size={13} /> 本机网卡 (Npcap / BPF)
+                <Waves size={13} /> 本机网卡
               </button>
             )}
             <button
@@ -1034,21 +1116,21 @@ export const SharkPage: React.FC = () => {
               className={`seg-btn${mode === 'ssh' ? ' active' : ''}`}
               onClick={() => setMode('ssh')}
             >
-              <Server size={13} /> SSH 远端 tcpdump
+              <Server size={13} /> 远端抓包
             </button>
             <button
               type="button"
               className={`seg-btn${mode === 'offline' ? ' active' : ''}`}
               onClick={() => setMode('offline')}
             >
-              <FolderOpen size={13} /> 离线分析 (.pcap / .pcapng)
+              <FolderOpen size={13} /> 离线分析
             </button>
             <button
               type="button"
               className={`seg-btn${mode === 'builder' ? ' active' : ''}`}
               onClick={() => setMode('builder')}
             >
-              <Wrench size={13} /> 报文构造与发包
+              <Wrench size={13} /> 报文构造
             </button>
           </div>
           <div className="row" style={{ gap: 6 }}>
@@ -1147,8 +1229,8 @@ export const SharkPage: React.FC = () => {
               )}
             </div>
 
-            <div className="row-wrap" style={{ gap: 6 }}>
-              <span style={{ fontSize: 12, color: 'var(--muted)' }}>BPF 预设：</span>
+            <div className="chip-rail">
+              <span className="chip-strip-label">BPF 预设：</span>
               {BPF_PRESETS.map((p) => (
                 <button
                   key={p.label}
@@ -1172,59 +1254,71 @@ export const SharkPage: React.FC = () => {
 
         {mode === 'ssh' && native && (
           <div className="stack" style={{ gap: 10 }}>
-            <div className="row-wrap" style={{ gap: 8 }}>
-              <input
-                className="input mono"
-                style={{ flex: '1 1 160px' }}
-                value={sshHost}
-                onChange={(e) => setSshHost(e.target.value)}
-                disabled={capturing}
-                placeholder="Linux 服务器 / 路由器 IP"
-              />
-              <input
-                className="input mono"
-                style={{ width: 72 }}
-                value={sshPort}
-                onChange={(e) => setSshPort(e.target.value)}
-                disabled={capturing}
-                placeholder="22"
-              />
-              <input
-                className="input mono"
-                style={{ width: 110 }}
-                value={sshUser}
-                onChange={(e) => setSshUser(e.target.value)}
-                disabled={capturing}
-                placeholder="用户名"
-              />
-              <input
-                className="input"
-                type="password"
-                style={{ flex: '1 1 130px' }}
-                value={sshPass}
-                onChange={(e) => setSshPass(e.target.value)}
-                disabled={capturing}
-                placeholder="密码（仅内存使用，不落盘）"
-              />
-              <input
-                className="input mono"
-                style={{ width: 100 }}
-                value={sshIface}
-                onChange={(e) => setSshIface(e.target.value)}
-                disabled={capturing}
-                placeholder="网卡 (any)"
-              />
-              <input
-                className="input mono"
-                style={{ flex: '1 1 180px' }}
-                value={sshBpf}
-                onChange={(e) => setSshBpf(e.target.value)}
-                disabled={capturing}
-                placeholder="BPF（自动排除本 SSH 流量）"
-              />
+            <div className="shark-ssh-grid">
+              <div className="shark-f-host">
+                <label className="field-label">主机 IP / 域名</label>
+                <input
+                  className="input input-sm mono"
+                  value={sshHost}
+                  onChange={(e) => setSshHost(e.target.value)}
+                  disabled={capturing}
+                  placeholder="Linux 服务器 / 路由器 IP"
+                />
+              </div>
+              <div className="shark-f-port">
+                <label className="field-label">端口</label>
+                <input
+                  className="input input-sm mono"
+                  value={sshPort}
+                  onChange={(e) => setSshPort(e.target.value)}
+                  disabled={capturing}
+                  placeholder="22"
+                />
+              </div>
+              <div className="shark-f-user">
+                <label className="field-label">用户名</label>
+                <input
+                  className="input input-sm mono"
+                  value={sshUser}
+                  onChange={(e) => setSshUser(e.target.value)}
+                  disabled={capturing}
+                  placeholder="root"
+                />
+              </div>
+              <div className="shark-f-pass">
+                <label className="field-label">密码（仅内存）</label>
+                <input
+                  className="input input-sm"
+                  type="password"
+                  value={sshPass}
+                  onChange={(e) => setSshPass(e.target.value)}
+                  disabled={capturing}
+                  placeholder="留空则用私钥"
+                />
+              </div>
+              <div className="shark-f-iface">
+                <label className="field-label">抓包网卡</label>
+                <input
+                  className="input input-sm mono"
+                  value={sshIface}
+                  onChange={(e) => setSshIface(e.target.value)}
+                  disabled={capturing}
+                  placeholder="any"
+                />
+              </div>
+              <div className="shark-f-bpf">
+                <label className="field-label">BPF 过滤（自动排除本 SSH）</label>
+                <input
+                  className="input input-sm mono"
+                  value={sshBpf}
+                  onChange={(e) => setSshBpf(e.target.value)}
+                  disabled={capturing}
+                  placeholder="如 port 443 or icmp"
+                />
+              </div>
             </div>
 
-            <div className="row-wrap" style={{ justifyContent: 'space-between', gap: 8 }}>
+            <div className="shark-ssh-footer">
               <div className="row-wrap" style={{ gap: 10 }}>
                 <label className="row" style={{ gap: 5, fontSize: 12.5, color: 'var(--muted)', cursor: 'pointer' }}>
                   <input
@@ -1233,7 +1327,7 @@ export const SharkPage: React.FC = () => {
                     onChange={(e) => setSshUseSudo(e.target.checked)}
                     disabled={capturing}
                   />
-                  使用 sudo -n tcpdump
+                  sudo -n tcpdump
                 </label>
                 <button
                   type="button"
@@ -1241,10 +1335,10 @@ export const SharkPage: React.FC = () => {
                   onClick={() => setShowSshAdv((v) => !v)}
                   disabled={capturing}
                 >
-                  {showSshAdv ? '收起私钥 / 跳板机' : '私钥 / ProxyJump 跳板机'}
+                  {showSshAdv ? '收起私钥 / 跳板机' : '私钥 / 跳板机'}
                 </button>
               </div>
-              <div className="row" style={{ gap: 8 }}>
+              <div className="shark-ssh-cta">
                 {!capturing ? (
                   <button
                     type="button"
@@ -1794,7 +1888,7 @@ export const SharkPage: React.FC = () => {
           )}
         </div>
 
-        <div className="row-wrap" style={{ gap: 6, marginTop: 8 }}>
+        <div className="chip-rail" style={{ marginTop: 8 }}>
           {QUICK_DISPLAY_FILTERS.map((q) => {
             const active = displayFilter.trim().toLowerCase() === q.expr.toLowerCase();
             return (

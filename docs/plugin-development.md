@@ -49,8 +49,10 @@ NetPulse v3 提供两类标准化扩展形态，支持**离线 `.nppkg` 分发**
   - `net:tcping`：调用宿主 TCPing 端口连通探测
   - `net:tls`：调用宿主 TLS 证书链与有效期检测
   - `net:http`：通过宿主代理发起 HTTP/HTTPS 请求
-  - `net:snmp`：调用宿主 SNMP 查询
-  - `handoff:diff` / `handoff:lint` / `handoff:terminal`：将文本结果联动送入对比、体检或运维终端
+  - `net:snmp`：调用宿主 SNMP GET / WALK 查询（SDK v3，支持 v1/v2c/v3）
+  - `handoff:diff` / `handoff:lint` / `handoff:terminal` / `handoff:topology`：将文本或邻居发现结果一键联动送入对比、体检、运维终端或拓扑发现画布
+
+> **安全机制**：在线目录或离线导入安装扩展前，宿主会弹出 **安装前权限审查弹窗** 分类标注高危/中危/低危权限；安装后也可在「扩展中心 → 已安装扩展」中对单个插件逐项实时撤回或恢复权限，且无需重启。
 
 ---
 
@@ -69,10 +71,23 @@ window.netpulse.theme.onChange((mode) => console.log('当前主题:', mode));
 await window.netpulse.storage.set('targets', ['223.5.5.5', '119.29.29.29']);
 const targets = await window.netpulse.storage.get('targets');
 
-// 4. 调用原生探测能力（SDK v2，需对应 net:* 权限）
+// 4. 调用原生探测与 SNMP 能力（SDK v3，需对应 net:* 权限）
 const res = await window.netpulse.net.ping('223.5.5.5', 3);
 const tcp = await window.netpulse.net.tcping('github.com', 443);
 const tls = await window.netpulse.net.tlsInspect('github.com', 443);
+const snmp = await window.netpulse.net.snmpGet({
+  host: '10.10.0.1',
+  version: 'v2c',
+  community: 'public',
+  oids: ['1.3.6.1.2.1.1.1.0'],
+});
+const walk = await window.netpulse.net.snmpWalk({
+  host: '10.10.0.1',
+  version: 'v2c',
+  community: 'public',
+  rootOid: '1.3.6.1.2.1.2.2.1.2',
+  maxVarbinds: 64,
+});
 
 // 5. 读写用户交互选定的本地文件（需 fs:pick）
 const file = await window.netpulse.fs.openFile();
@@ -82,6 +97,10 @@ if (file) {
 
 // 6. 一键联动主工作台模块（需对应 handoff:* 权限）
 await window.netpulse.handoff.toLint(configText, '来自我的扩展');
+await window.netpulse.handoff.toTopology({
+  title: 'CMDB 资产拓扑',
+  rawText: lldpRawOutput, // 或直接传 neighbors 结构化数组
+});
 ```
 
 ---

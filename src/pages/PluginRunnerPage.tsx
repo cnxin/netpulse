@@ -7,9 +7,11 @@ import { Banner, PageHeader, Pill } from '../components/ui';
 import { PLUGIN_PERMISSION_META, type PluginPermission } from '../utils/pluginSdk';
 
 export const PluginRunnerPage: React.FC<{ pluginId: string }> = ({ pluginId }) => {
-  const { extensions, readPluginEntry, refreshPlugins } = usePlugins();
+  const { extensions, readPluginEntry, refreshPlugins, getEffectivePermissions } = usePlugins();
   const { navigate } = useApp();
   const ext = extensions.find((e) => e.id === pluginId);
+  const effectivePermissions = ext ? getEffectivePermissions(ext) : [];
+  const effectiveSet = new Set(effectivePermissions);
 
   const [html, setHtml] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
@@ -86,15 +88,19 @@ export const PluginRunnerPage: React.FC<{ pluginId: string }> = ({ pluginId }) =
 
       <div className="row-wrap" style={{ gap: 6, alignItems: 'center', fontSize: 12, color: 'var(--muted)' }}>
         <Shield size={13} />
-        <span>沙盒隔离运行（无凭据库访问权）· 已授权限：</span>
+        <span>沙盒隔离运行（无凭据库访问权）· 生效权限 ({effectivePermissions.length}/{ext.permissions.length})：</span>
         {ext.permissions.length === 0 ? (
           <Pill tone="ok" sq>无敏感权限</Pill>
         ) : (
-          ext.permissions.map((p) => (
-            <Pill key={p} tone="neutral" sq>
-              {PLUGIN_PERMISSION_META[p as PluginPermission]?.label ?? p}
-            </Pill>
-          ))
+          ext.permissions.map((p) => {
+            const granted = effectiveSet.has(p);
+            return (
+              <Pill key={p} tone={granted ? 'neutral' : 'warn'} sq title={granted ? '已授予' : '已在扩展中心手动禁用'}>
+                {granted ? '' : '已禁用 · '}
+                {PLUGIN_PERMISSION_META[p as PluginPermission]?.label ?? p}
+              </Pill>
+            );
+          })
         )}
       </div>
 
@@ -104,7 +110,7 @@ export const PluginRunnerPage: React.FC<{ pluginId: string }> = ({ pluginId }) =
         <PluginHostFrame
           pluginId={ext.id}
           rawHtml={html}
-          permissions={ext.permissions}
+          permissions={effectivePermissions}
           reloadKey={reloadKey}
         />
       )}

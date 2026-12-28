@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "id": "com.netpulse.ext.cmdb-topo-bridge",
+  "name": "机房互联表 / CSV 一键生成拓扑",
+  "shortTitle": "互联表成图",
+  "version": "1.0.0",
+  "author": "NetPulse 官方",
+  "kind": "ui",
+  "category": "ops",
+  "description": "支持从 Excel / TSV / CSV 粘贴机房施工互联表，自动校验端口冲突与缺失字段，并通过 SDK v3 一键推送至「网络拓扑发现」画布渲染并导出 Draw.io / SVG。",
+  "minAppVersion": "3.6.0",
+  "entry": "index.html",
+  "permissions": ["clipboard", "storage:plugin", "handoff:topology"],
+  "keywords": ["csv", "excel", "cmdb", "topology", "cabling", "互联表", "拓扑", "成图", "施工表"]
+}

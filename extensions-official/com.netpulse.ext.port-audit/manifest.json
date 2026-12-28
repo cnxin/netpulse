@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "id": "com.netpulse.ext.port-audit",
+  "name": "交换机端口利用率与空闲口审计助手",
+  "shortTitle": "端口审计",
+  "version": "1.0.0",
+  "author": "NetPulse 官方",
+  "kind": "ui",
+  "category": "ops",
+  "description": "粘贴华为/华三/思科/锐捷 display interface brief 或 show interfaces status，自动统计 UP/DOWN/管理关闭占比、速率分布、异常半双工与错误包，并生成空闲口批量 shutdown 清理脚本。",
+  "minAppVersion": "3.0.0",
+  "entry": "index.html",
+  "permissions": ["clipboard", "storage:plugin", "handoff:terminal"],
+  "keywords": ["port", "interface", "audit", "utilization", "shutdown", "端口", "利用率", "僵尸口", "审计"]
+}

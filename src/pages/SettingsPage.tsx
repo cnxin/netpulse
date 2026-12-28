@@ -104,7 +104,19 @@ function applyMirrorToUrl(officialUrl: string, mirrorPrefix: string): string {
 }
 
 export const SettingsPage: React.FC = () => {
-  const { theme, toggleTheme, locale, setLocale, density, setDensity, privacy, togglePrivacy, toast } = useApp();
+  const {
+    theme,
+    toggleTheme,
+    locale,
+    setLocale,
+    density,
+    setDensity,
+    expandPageSubtitle,
+    setExpandPageSubtitle,
+    privacy,
+    togglePrivacy,
+    toast,
+  } = useApp();
   const native = isTauriNative();
   const {
     liveClientVersion,
@@ -381,6 +393,34 @@ export const SettingsPage: React.FC = () => {
             </button>
             <button type="button" className={`seg-btn${density === 'compact' ? ' active' : ''}`} onClick={() => setDensity('compact')}>
               {tr(locale, '紧凑监控', 'Compact')}
+            </button>
+          </div>
+        </div>
+        <div className="row-wrap" style={{ justifyContent: 'space-between', padding: '8px 0', borderBottom: '1px solid var(--border)' }}>
+          <div>
+            <div style={{ fontWeight: 600, fontSize: 13.5 }}>{tr(locale, '页头功能介绍', 'Page Header Descriptions')}</div>
+            <div style={{ fontSize: 12, color: 'var(--muted)' }}>
+              {tr(
+                locale,
+                '默认收起为标题旁 ⓘ 悬浮说明以释放终端、编辑器与工作区垂直空间；开启后在桌面端顶部常驻展开',
+                'Collapsed into an inline ⓘ popover by default to maximize workspace height; enable to always expand subtitles on desktop',
+              )}
+            </div>
+          </div>
+          <div className="seg">
+            <button
+              type="button"
+              className={`seg-btn${!expandPageSubtitle ? ' active' : ''}`}
+              onClick={() => setExpandPageSubtitle(false)}
+            >
+              {tr(locale, '紧凑收起', 'Compact (ⓘ)')}
+            </button>
+            <button
+              type="button"
+              className={`seg-btn${expandPageSubtitle ? ' active' : ''}`}
+              onClick={() => setExpandPageSubtitle(true)}
+            >
+              {tr(locale, '始终展开', 'Expanded')}
             </button>
           </div>
         </div>

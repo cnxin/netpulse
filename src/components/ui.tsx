@@ -6,8 +6,14 @@ import {
   autoUpdate,
   flip,
   offset,
+  safePolygon,
   shift,
+  useClick,
+  useDismiss,
   useFloating,
+  useHover,
+  useInteractions,
+  useRole,
 } from '@floating-ui/react';
 import {
   Activity,
@@ -128,21 +134,106 @@ export const PageHeader: React.FC<{
   back?: boolean;
   actions?: React.ReactNode;
 }> = ({ title, subtitle, badge, back, actions }) => {
-  const { goBack } = useApp();
+  const { goBack, expandPageSubtitle, toggleExpandPageSubtitle, locale } = useApp();
+  const [infoOpen, setInfoOpen] = useState(false);
+  const arrowRef = useRef<SVGSVGElement | null>(null);
+
+  const { refs, floatingStyles, context } = useFloating({
+    open: infoOpen,
+    onOpenChange: setInfoOpen,
+    placement: 'bottom-start',
+    strategy: 'fixed',
+    whileElementsMounted: autoUpdate,
+    middleware: [
+      offset(8),
+      flip({ fallbackAxisSideDirection: 'start' }),
+      shift({ padding: 10 }),
+      arrow({ element: arrowRef }),
+    ],
+  });
+
+  const hover = useHover(context, {
+    mouseOnly: true,
+    delay: { open: 140, close: 120 },
+    handleClose: safePolygon({ buffer: 2 }),
+  });
+  const click = useClick(context);
+  const dismiss = useDismiss(context);
+  const role = useRole(context, { role: 'dialog' });
+  const { getReferenceProps, getFloatingProps } = useInteractions([hover, click, dismiss, role]);
+
+  const isEmptyOnMobile = !badge && !subtitle && !actions;
+
   return (
-    <div className="page-header hide-mobile-title">
+    <div
+      className={`page-header hide-mobile-title${expandPageSubtitle ? ' is-expanded' : ' is-compact'}${isEmptyOnMobile ? ' mobile-empty' : ''}`}
+    >
       <div className="page-header-left">
         {back && (
           <button type="button" className="back-chip" onClick={goBack} aria-label="返回">
-            <ArrowLeft size={16} />
+            <ArrowLeft size={15} />
           </button>
         )}
-        <div>
-          <h1 className="page-title">
-            {title}
-            {badge}
-          </h1>
-          {subtitle && <p className="page-subtitle">{subtitle}</p>}
+        <div className="page-header-copy">
+          <div className="page-title-row">
+            <h1 className="page-title">
+              <span className="page-title-text">{title}</span>
+            </h1>
+            {badge && <span className="page-header-badge">{badge}</span>}
+            {subtitle && (
+              <>
+                <button
+                  ref={refs.setReference}
+                  type="button"
+                  className={`page-info-btn${infoOpen ? ' open' : ''}${expandPageSubtitle ? ' mobile-only-info' : ''}`}
+                  aria-label={locale === 'en' ? 'Module description' : '查看功能说明'}
+                  aria-expanded={infoOpen}
+                  {...getReferenceProps()}
+                >
+                  <Info size={13} />
+                  <span className="page-info-label">{locale === 'en' ? 'Info' : '说明'}</span>
+                </button>
+                {infoOpen && (
+                  <FloatingPortal>
+                    <div
+                      ref={refs.setFloating}
+                      style={floatingStyles}
+                      className="np-info-popover"
+                      {...getFloatingProps()}
+                    >
+                      <div className="np-info-popover-title">{title}</div>
+                      <div className="np-info-popover-body">{subtitle}</div>
+                      <div className="np-info-popover-foot">
+                        <span>{locale === 'en' ? 'Compact workspace header' : '紧凑工作区页头'}</span>
+                        <button
+                          type="button"
+                          className="np-info-popover-toggle"
+                          onClick={() => {
+                            toggleExpandPageSubtitle();
+                            setInfoOpen(false);
+                          }}
+                        >
+                          {expandPageSubtitle
+                            ? (locale === 'en' ? 'Keep compact' : '保持收起')
+                            : (locale === 'en' ? 'Always expand on desktop' : '桌面端常驻展开')}
+                        </button>
+                      </div>
+                      <FloatingArrow
+                        ref={arrowRef}
+                        context={context}
+                        width={10}
+                        height={5}
+                        fill="var(--surface)"
+                        stroke="var(--border-strong)"
+                        strokeWidth={1}
+                      />
+                    </div>
+                  </FloatingPortal>
+                )}
+              </>
+            )}
+          </div>
+          {subtitle && expandPageSubtitle && <p className="page-subtitle">{subtitle}</p>}
         </div>
       </div>
       {actions && <div className="page-header-actions">{actions}</div>}

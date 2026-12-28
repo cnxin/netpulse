@@ -57,7 +57,8 @@ export const CommandPalette: React.FC = () => {
     toast,
   } = useApp();
   const [search, setSearch] = useState('');
-  const { enabledUiExtensions } = usePlugins();
+  const { enabledUiExtensions, isToolEnabled } = usePlugins();
+  const visibleTools = useMemo(() => WEB_TOOLS.filter((t) => isToolEnabled(t.id)), [isToolEnabled]);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const native = isTauriNative();
 
@@ -372,8 +373,8 @@ export const CommandPalette: React.FC = () => {
 
             <Command.Separator />
 
-            <Command.Group heading={`全部工具 (${WEB_TOOLS.length})`}>
-              {WEB_TOOLS.map((t) => (
+            <Command.Group heading={`全部工具 (${visibleTools.length})`}>
+              {visibleTools.map((t) => (
                 <Command.Item
                   key={t.id}
                   value={`${t.title} ${t.subtitle} ${t.keywords.join(' ')}`}

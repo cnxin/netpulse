@@ -1,7 +1,7 @@
 {
   "name": "NetPulse 官方扩展目录",
   "sourceUrl": "https://raw.githubusercontent.com/cnxin/netpulse/v3/docs/plugins-registry.json",
-  "updatedAt": "2026-12-27",
+  "updatedAt": "2026-12-28",
   "plugins": [
     {
       "id": "com.netpulse.ext.acl-converter",
@@ -32,6 +32,36 @@
         "策略",
         "转换",
         "规则"
+      ]
+    },
+    {
+      "id": "com.netpulse.ext.cmdb-topo-bridge",
+      "name": "机房互联表 / CSV 一键生成拓扑",
+      "shortTitle": "互联表成图",
+      "version": "1.0.0",
+      "author": "NetPulse 官方",
+      "kind": "ui",
+      "category": "ops",
+      "description": "支持从 Excel / TSV / CSV 粘贴机房施工互联表，自动校验端口冲突与缺失字段，并通过 SDK v3 一键推送至「网络拓扑发现」画布渲染并导出 Draw.io / SVG。",
+      "downloadUrl": "https://raw.githubusercontent.com/cnxin/netpulse/v3/docs/extensions/com.netpulse.ext.cmdb-topo-bridge-1.0.0.nppkg",
+      "sha256": "610ec4e177a28c66a39ea1666aaaae0cb747568c70960b9c220c5369a54ba8c2",
+      "sizeBytes": 8745,
+      "minAppVersion": "3.6.0",
+      "permissions": [
+        "clipboard",
+        "storage:plugin",
+        "handoff:topology"
+      ],
+      "keywords": [
+        "csv",
+        "excel",
+        "cmdb",
+        "topology",
+        "cabling",
+        "互联表",
+        "拓扑",
+        "成图",
+        "施工表"
       ]
     },
     {
@@ -88,6 +118,66 @@
         "规划",
         "割接表",
         "子网"
+      ]
+    },
+    {
+      "id": "com.netpulse.ext.port-audit",
+      "name": "交换机端口利用率与空闲口审计助手",
+      "shortTitle": "端口审计",
+      "version": "1.0.0",
+      "author": "NetPulse 官方",
+      "kind": "ui",
+      "category": "ops",
+      "description": "粘贴华为/华三/思科/锐捷 display interface brief 或 show interfaces status，自动统计 UP/DOWN/管理关闭占比、速率分布、异常半双工与错误包，并生成空闲口批量 shutdown 清理脚本。",
+      "downloadUrl": "https://raw.githubusercontent.com/cnxin/netpulse/v3/docs/extensions/com.netpulse.ext.port-audit-1.0.0.nppkg",
+      "sha256": "f6352045ee93c0f433fa0168d2491203f968d5a3308608ab1875fda0cb789011",
+      "sizeBytes": 13274,
+      "minAppVersion": "3.0.0",
+      "permissions": [
+        "clipboard",
+        "storage:plugin",
+        "handoff:terminal"
+      ],
+      "keywords": [
+        "port",
+        "interface",
+        "audit",
+        "utilization",
+        "shutdown",
+        "端口",
+        "利用率",
+        "僵尸口",
+        "审计"
+      ]
+    },
+    {
+      "id": "com.netpulse.ext.route-diff",
+      "name": "BGP / OSPF 路由表割接前后对比助手",
+      "shortTitle": "路由对比",
+      "version": "1.0.0",
+      "author": "NetPulse 官方",
+      "kind": "ui",
+      "category": "ops",
+      "description": "结构化解析割接前后的 display ip routing-table 或 show ip route，自动识别丢失路由、新增路由与下一跳/出接口漂移，一键导出割接验收报告或送入配置 Diff。",
+      "downloadUrl": "https://raw.githubusercontent.com/cnxin/netpulse/v3/docs/extensions/com.netpulse.ext.route-diff-1.0.0.nppkg",
+      "sha256": "a4555bc38cdf522b9f8f960934a9dd5a19c16fbbf7bd0f4d01759d38de3f3e99",
+      "sizeBytes": 10734,
+      "minAppVersion": "3.0.0",
+      "permissions": [
+        "clipboard",
+        "storage:plugin",
+        "handoff:diff"
+      ],
+      "keywords": [
+        "route",
+        "bgp",
+        "ospf",
+        "diff",
+        "cutover",
+        "路由",
+        "割接",
+        "下一跳",
+        "对比"
       ]
     },
     {

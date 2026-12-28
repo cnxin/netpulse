@@ -1,0 +1,229 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>交换机端口利用率与空闲口审计助手</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; padding: 16px;
+      background: var(--bg, #f5f7fa); color: var(--ink, #1a1f29);
+      font-family: var(--font-sans, system-ui, sans-serif); font-size: 13px;
+    }
+    .wrap { display: flex; flex-direction: column; gap: 12px; max-width: 1140px; margin: 0 auto; }
+    .card {
+      background: var(--surface, #fff); border: 1px solid var(--border, #e5e9f0);
+      border-radius: 14px; padding: 14px 16px; display: flex; flex-direction: column; gap: 10px;
+    }
+    .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px; }
+    .kpi {
+      background: var(--surface-2, #f1f3f7); border: 1px solid var(--border, #e5e9f0);
+      border-radius: 10px; padding: 10px 12px;
+    }
+    .kpi-label { font-size: 11.5px; color: var(--muted, #667085); }
+    .kpi-val { font-size: 20px; font-weight: 800; margin-top: 3px; font-family: var(--font-mono, monospace); }
+    .textarea, .select {
+      border: 1px solid var(--border, #e5e9f0); border-radius: 9px;
+      background: var(--surface-2, #f1f3f7); color: var(--ink, #1a1f29);
+      font-size: 12.5px; padding: 8px 10px; outline: none;
+    }
+    .textarea { width: 100%; min-height: 170px; resize: vertical; font-family: var(--font-mono, monospace); line-height: 1.5; }
+    .btn {
+      height: 32px; padding: 0 12px; border-radius: 8px; border: 1px solid var(--border, #e5e9f0);
+      background: var(--surface, #fff); color: var(--ink, #1a1f29); font-size: 12.5px; font-weight: 600; cursor: pointer;
+    }
+    .btn:hover { background: var(--surface-hover, #eaeff5); }
+    .btn-primary { background: var(--accent, #2f6bff); border-color: var(--accent, #2f6bff); color: #fff; }
+    .pill {
+      display: inline-flex; align-items: center; padding: 2px 8px; border-radius: 999px;
+      font-size: 11.5px; font-weight: 600; background: var(--accent-soft, #ebf1ff); color: var(--accent, #2f6bff);
+    }
+    .pill-ok { background: var(--ok-soft, #ecfdf5); color: var(--ok, #059669); }
+    .pill-warn { background: var(--warn-soft, #fffbeb); color: var(--warn, #d97706); }
+    .pill-err { background: var(--err-soft, #fef2f2); color: var(--err, #dc2626); }
+    table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+    th, td { text-align: left; padding: 7px 10px; border-bottom: 1px solid var(--border, #e5e9f0); }
+    th { font-size: 11.5px; color: var(--muted, #667085); }
+    .mono { font-family: var(--font-mono, monospace); }
+    .muted { color: var(--muted, #667085); font-size: 12px; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="card">
+      <div class="row" style="justify-content: space-between;">
+        <div>
+          <strong style="font-size: 15px;">交换机端口利用率与空闲口审计助手</strong>
+          <div class="muted">支持华为 / 华三 <code>display interface brief</code> 与思科 / 锐捷 <code>show interfaces status</code>，一键统计端口占用、速率、异常告警并生成空闲口收敛脚本。</div>
+        </div>
+        <div class="row">
+          <select id="vendor" class="select">
+            <option value="huawei">脚本格式：华为 / 华三 VRP/Comware</option>
+            <option value="cisco">脚本格式：思科 / 锐捷 IOS</option>
+          </select>
+          <button id="btn-sample" class="btn">载入示例</button>
+          <button id="btn-parse" class="btn btn-primary">立即分析</button>
+        </div>
+      </div>
+      <textarea id="input" class="textarea" placeholder="粘贴 display interface brief / show interfaces status 输出..."></textarea>
+    </div>
+
+    <div id="result-box" class="card" style="display:none;">
+      <div class="row" style="justify-content: space-between;">
+        <strong style="font-size: 14px;">端口统计与异常审计结果</strong>
+        <div class="row">
+          <button id="btn-copy-md" class="btn">复制审计报告 (MD)</button>
+          <button id="btn-copy-script" class="btn">复制空闲口收敛脚本</button>
+          <button id="btn-send-term" class="btn btn-primary">送入终端慢发</button>
+        </div>
+      </div>
+      <div id="kpis" class="kpis"></div>
+      <div id="anomalies" class="row"></div>
+      <div style="overflow:auto; max-height: 360px;">
+        <table>
+          <thead>
+            <tr><th>接口</th><th>状态</th><th>速率/双工</th><th>错误/告警</th><th>说明</th></tr>
+          </thead>
+          <tbody id="tbody"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const SAMPLE = `Interface                   PHY   Protocol  InUti OutUti   inErrors  outErrors
+GigabitEthernet0/0/1        up    up        12%   8%            0          0
+GigabitEthernet0/0/2        up    up        4%    2%           18          0
+GigabitEthernet0/0/3        down  down      0%    0%            0          0
+GigabitEthernet0/0/4        down  down      0%    0%            0          0
+GigabitEthernet0/0/5        *down down      0%    0%            0          0
+GigabitEthernet0/0/6        up    down      0%    0%            3          0
+XGigabitEthernet0/0/1       up    up        35%   42%           0          0
+XGigabitEthernet0/0/2       down  down      0%    0%            0          0`;
+
+    let lastAudit = null;
+
+    function parsePorts(raw) {
+      const lines = raw.replace(/\r/g, '').split('\n');
+      const rows = [];
+      for (const line of lines) {
+        const t = line.trim();
+        if (!t || /^(Interface|Port|PHY|---)/i.test(t)) continue;
+        // Skip logical non-physical interfaces
+        if (/^(Vlan|LoopBack|NULL|InLoop|MEth|Eth-Trunk|BAGG|Po\d)/i.test(t)) continue;
+
+        // Cisco / Ruijie show interfaces status: Gi1/0/1  desc  connected  100  a-full  a-1000  10/100/1000BaseTX
+        const ciscoM = t.match(/^((?:Gi|Fa|Te|Fo|Hu|Eth|Gig|Ten)\S+)\s+(.*?)\s+(connected|notconnect|disabled|err-disabled|sfpAbsent)\s+(\S+)\s+(\S+)\s+(\S+)(?:\s+(.*))?$/i);
+        if (ciscoM) {
+          const stRaw = ciscoM[3].toLowerCase();
+          const status = stRaw === 'connected' ? 'up' : stRaw === 'disabled' ? 'adm-down' : stRaw === 'err-disabled' ? 'err-down' : 'down';
+          const duplex = ciscoM[5];
+          const speed = ciscoM[6];
+          const warn = /half/i.test(duplex) ? '半双工风险' : status === 'err-down' ? 'Err-Disabled' : '';
+          rows.push({ iface: ciscoM[1], status, speed: speed + ' / ' + duplex, errors: 0, warn, note: ciscoM[2].trim() || '—' });
+          continue;
+        }
+
+        // Huawei / H3C display interface brief: GE0/0/1  up  up  ...
+        const cols = t.split(/\s+/);
+        if (cols.length >= 3 && /^(?:GE|XGE|10GE|25GE|40GE|100GE|FE|Eth|Gigabit|Ten-?Gig|XGig|Forty|Hundred)/i.test(cols[0])) {
+          const phy = cols[1].toLowerCase();
+          const proto = cols[2].toLowerCase();
+          const status = phy.includes('*down') || phy === 'adm' ? 'adm-down' : (phy === 'up' && proto === 'up') ? 'up' : (phy === 'up' && proto === 'down') ? 'proto-down' : 'down';
+          const nums = cols.slice(3).filter((x) => /^\d+$/.test(x)).map(Number);
+          const errs = nums.reduce((a, b) => a + b, 0);
+          const speedHint = /(?:100GE|Hundred)/i.test(cols[0]) ? '100G' : /(?:40GE|Forty)/i.test(cols[0]) ? '40G' : /(?:XGE|10GE|Ten|XGig)/i.test(cols[0]) ? '10G' : '1G';
+          const warn = status === 'proto-down' ? '物理UP协议DOWN' : errs > 0 ? '存在错包 (' + errs + ')' : '';
+          rows.push({ iface: cols[0], status, speed: speedHint, errors: errs, warn, note: cols.slice(3, 5).join(' / ') || '—' });
+        }
+      }
+      return rows;
+    }
+
+    function buildShutdownScript(rows, vendor) {
+      const idle = rows.filter((r) => r.status === 'down');
+      if (idle.length === 0) return '# 未发现可清理的物理 DOWN 空闲端口';
+      const lines = vendor === 'cisco' ? ['configure terminal'] : ['system-view'];
+      for (const r of idle) {
+        lines.push('interface ' + r.iface);
+        lines.push(' description IDLE-AUDIT-SHUTDOWN');
+        lines.push(' shutdown');
+        lines.push(vendor === 'cisco' ? ' exit' : ' quit');
+      }
+      lines.push(vendor === 'cisco' ? 'end' : 'return');
+      return lines.join('\n');
+    }
+
+    function render() {
+      const raw = document.getElementById('input').value;
+      const rows = parsePorts(raw);
+      const box = document.getElementById('result-box');
+      if (rows.length === 0) {
+        box.style.display = 'none';
+        window.netpulse?.ui.toast('未识别到标准物理接口行，请确认粘贴了 display interface brief 或 show interfaces status');
+        return;
+      }
+      const up = rows.filter((r) => r.status === 'up').length;
+      const down = rows.filter((r) => r.status === 'down').length;
+      const adm = rows.filter((r) => r.status === 'adm-down').length;
+      const warnRows = rows.filter((r) => r.warn);
+      const util = ((up / rows.length) * 100).toFixed(1) + '%';
+      lastAudit = { rows, up, down, adm, warnRows, util };
+
+      document.getElementById('kpis').innerHTML = [
+        ['物理端口总数', rows.length, ''],
+        ['在线 UP', up, 'color:var(--ok,#059669)'],
+        ['空闲 DOWN', down, 'color:var(--warn,#d97706)'],
+        ['管理关闭', adm, 'color:var(--muted,#667085)'],
+        ['端口利用率', util, 'color:var(--accent,#2f6bff)'],
+        ['异常端口', warnRows.length, warnRows.length > 0 ? 'color:var(--err,#dc2626)' : ''],
+      ].map(([l, v, st]) => `<div class="kpi"><div class="kpi-label">${l}</div><div class="kpi-val" style="${st}">${v}</div></div>`).join('');
+
+      document.getElementById('anomalies').innerHTML = warnRows.length
+        ? warnRows.map((r) => `<span class="pill pill-err">${r.iface}: ${r.warn}</span>`).join('')
+        : '<span class="pill pill-ok">未检出错包、半双工或 Err-Disabled 异常端口</span>';
+
+      document.getElementById('tbody').innerHTML = rows.map((r) => {
+        const cls = r.status === 'up' ? 'pill-ok' : r.status === 'down' ? 'pill-warn' : r.status === 'adm-down' ? '' : 'pill-err';
+        return `<tr>
+          <td class="mono"><strong>${r.iface}</strong></td>
+          <td><span class="pill ${cls}">${r.status}</span></td>
+          <td class="mono">${r.speed}</td>
+          <td>${r.warn ? `<span class="pill pill-err">${r.warn}</span>` : '正常'}</td>
+          <td class="muted mono">${r.note}</td>
+        </tr>`;
+      }).join('');
+      box.style.display = 'flex';
+    }
+
+    document.getElementById('btn-sample').onclick = () => { document.getElementById('input').value = SAMPLE; render(); };
+    document.getElementById('btn-parse').onclick = render;
+    document.getElementById('btn-copy-md').onclick = async () => {
+      if (!lastAudit) return;
+      const md = [
+        `## 交换机端口利用率审计报告`,
+        `- 总物理端口：${lastAudit.rows.length} | UP：${lastAudit.up} | 空闲 DOWN：${lastAudit.down} | 管理关闭：${lastAudit.adm} | 利用率：**${lastAudit.util}**`,
+        '',
+        '| 接口 | 状态 | 速率/双工 | 异常 |',
+        '| :--- | :--- | :--- | :--- |',
+        ...lastAudit.rows.map((r) => `| ${r.iface} | ${r.status} | ${r.speed} | ${r.warn || '正常'} |`),
+      ].join('\n');
+      await window.netpulse?.clipboard.write(md);
+      await window.netpulse?.ui.toast('已复制端口审计 Markdown 报告');
+    };
+    document.getElementById('btn-copy-script').onclick = async () => {
+      if (!lastAudit) return;
+      const sc = buildShutdownScript(lastAudit.rows, document.getElementById('vendor').value);
+      await window.netpulse?.clipboard.write(sc);
+      await window.netpulse?.ui.toast('已复制空闲口收敛 shutdown 脚本');
+    };
+    document.getElementById('btn-send-term').onclick = async () => {
+      if (!lastAudit) return;
+      const sc = buildShutdownScript(lastAudit.rows, document.getElementById('vendor').value);
+      await window.netpulse?.handoff.toTerminal(sc, '空闲端口收敛脚本');
+    };
+  </script>
+</body>
+</html>

@@ -13,7 +13,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/cnxin/netpulse/releases/latest"><img src="https://img.shields.io/badge/release-v3.5.0-2563eb?style=flat-square" alt="Release v3.5.0" /></a>
+  <a href="https://github.com/cnxin/netpulse/releases/latest"><img src="https://img.shields.io/badge/release-v3.6.0-2563eb?style=flat-square" alt="Release v3.6.0" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-10b981?style=flat-square" alt="MIT License" /></a>
   <img src="https://img.shields.io/badge/engine-Rust%20%2B%20Tauri%20v2-f97316?style=flat-square" alt="Rust + Tauri v2" />
   <img src="https://img.shields.io/badge/platforms-Win%20%7C%20macOS%20%7C%20Linux%20%7C%20Android%20%7C%20iOS%20%7C%20CLI-6366f1?style=flat-square" alt="Cross-Platform" />
@@ -83,12 +83,12 @@
 
 | 平台 | 交付产物 | 核心特性与说明 |
 | :--- | :--- | :--- |
-| **Windows x64** | `NetPulse-v3.5.0-windows-x64.exe`（绿色单文件）<br />`NetPulse-v3.5.0-windows-x64-setup.exe`（安装包） | 复用系统 WebView2，单文件约 10 MB；支持进程内原子自更新与失败回滚、系统托盘常驻、Npcap 实时抓包与发包 |
-| **macOS Apple Silicon** | `NetPulse-v3.5.0-macos-arm64.zip` | 原生 `.app` 应用包，完整桌面端网络诊断、抓包、终端、托盘通知与大文件拖拽 |
-| **Linux x86_64** | `NetPulse-v3.5.0-linux-amd64.deb`<br />`NetPulse-v3.5.0-linux-x86_64.tar.gz` | 适配 Ubuntu / Debian 及主流桌面发行版，支持 libpcap 抓包与本地文件读写 |
-| **Android arm64** | `NetPulse-v3.5.0-android.apk`（正式签名） | 移动端自适应界面；原生读取网关/DNS/Wi-Fi 链路、SSH 触屏虚拟按键、应用内校验直装升级与浅/深色状态栏自适应 |
-| **iOS arm64** | `NetPulse-v3.5.0-ios-unsigned.ipa` | 无签名 IPA，适用于自签或企业内部测试分发 |
-| **独立 CLI / TUI / MCP** | `netpulse-cli-v3.5.0-{linux-x86_64-musl,linux-aarch64-musl,windows-x64,macos-arm64}` | 零运行时依赖静态二进制；支持 `--json` / `--jsonl` / `--csv`、`netpulse mcp` 只读 MCP 服务、`--rules-file` 与 9 页签全屏 `netpulse tui` |
+| **Windows x64** | `NetPulse-v3.6.0-windows-x64.exe`（绿色单文件）<br />`NetPulse-v3.6.0-windows-x64-setup.exe`（安装包） | 复用系统 WebView2，单文件约 10 MB；支持进程内原子自更新与失败回滚、系统托盘常驻、Npcap 实时抓包与发包 |
+| **macOS Apple Silicon** | `NetPulse-v3.6.0-macos-arm64.zip` | 原生 `.app` 应用包，完整桌面端网络诊断、抓包、终端、托盘通知与大文件拖拽 |
+| **Linux x86_64** | `NetPulse-v3.6.0-linux-amd64.deb`<br />`NetPulse-v3.6.0-linux-x86_64.tar.gz` | 适配 Ubuntu / Debian 及主流桌面发行版，支持 libpcap 抓包与本地文件读写 |
+| **Android arm64** | `NetPulse-v3.6.0-android.apk`（正式签名） | 移动端自适应界面；原生读取网关/DNS/Wi-Fi 链路、SSH 触屏虚拟按键、应用内校验直装升级与浅/深色状态栏自适应 |
+| **iOS arm64** | `NetPulse-v3.6.0-ios-unsigned.ipa` | 无签名 IPA，适用于自签或企业内部测试分发 |
+| **独立 CLI / TUI / MCP** | `netpulse-cli-v3.6.0-{linux-x86_64-musl,linux-aarch64-musl,windows-x64,macos-arm64}` | 零运行时依赖静态二进制；支持 `--json` / `--jsonl` / `--csv`、`netpulse mcp` 只读 MCP 服务、`--rules-file` 与 9 页签全屏 `netpulse tui` |
 
 ---
 
@@ -130,14 +130,18 @@ NetPulse v3.0 正式升级为可扩展的模块化网工平台，在左侧 **「
   - 原生读写本地文本文件（最大 32 MB，自动识别并保留 UTF-8 / UTF-8 BOM / GBK / UTF-16 与 LF / CRLF 原子写回），超 32 MB 文件一键移交「大日志工作台」流式查看，并无缝联动体检 Lint、对比 Diff 与终端慢发。
 - **官方内置规则包 — 政企与等保加固规则包（`com.netpulse.rules.enterprise-baseline`）**：
   - 零代码声明式规则包，自动向「配置规范体检」注入 5 条等保合规核查规则，并向「批量配置生成」注入 2 套安全加固模板，同时支持通过 `netpulse lint --rules-file` 在 CLI / CI 流水线复用。
-- **官方在线扩展源首批上架 `.nppkg` 扩展（SHA-256 校验一键安装与版本更新检测）**：
+- **官方在线扩展源已上架 7 款 `.nppkg` 扩展（SHA-256 校验、安装前权限审查、单权限实时开关与版本更新检测）**：
   - **多厂商 ACL 策略双向互转助手**（Cisco IOS / 华为 VRP / 华三 Comware 双向转换与终端/体检联动）
   - **IPAM 子网规划与割接分表生成器**（VLSM 自动无重叠分配、Markdown/CSV 导出与 Vlanif 脚本生成）
   - **机房跳纤标签与工单核对卡**（Excel 粘贴批量生成可打印 SVG 标签与割接核对表）
-  - **多节点快捷拨测卡片**（SDK v2 沙盒示例扩展）
-- **面向个人与团队的扩展体系**：
+  - **端口规划与合规审计台**（`port-audit`，服务端口合规基线核对与暴露审计）
+  - **路由表变化与收敛对比器**（`route-diff`，割接前后路由表精准比对与缺漏/下一跳漂移识别）
+  - **CMDB 资产→拓扑桥接器**（`cmdb-topo-bridge`，基于 SDK v3 `handoff:topology` 一键导入资产关系渲染拓扑图）
+  - **多节点快捷拨测卡片**（SDK v3 沙盒示例扩展）
+- **内置模块裁剪与面向个人/团队的扩展体系**：
+  - **内置模块按需精简**：支持在「扩展中心 → 内置模块裁剪」一键切换 4 套角色预设或逐项隐藏不常用工具，保持工具箱与命令面板清爽；
   - **两类扩展形态**：零代码声明式规则包（`rules`）与独立沙盒 UI 扩展（`ui`）；
-  - **最小权限沙盒**：第三方 UI 扩展运行于受限 `<iframe>`（隔离底层 IPC 与凭据保险箱），文件读写通过宿主不透明句柄仅限用户选定文件；
+  - **最小权限沙盒（SDK v3）**：第三方 UI 扩展运行于受限 `<iframe>`（隔离底层 IPC 与凭据保险箱），支持安装前权限审查弹窗与运行时逐项权限撤回，文件读写通过宿主不透明句柄仅限用户选定文件；
   - **灵活分发**：支持 `.nppkg` 离线包导入导出、企业内网私有 `registry.json` 订阅源、以及本地目录挂载与一键热重载调试。
 
 > 扩展清单规范、`window.netpulse` SDK 接口及企业私有源搭建步骤见 **[docs/plugin-development.md](docs/plugin-development.md)**。

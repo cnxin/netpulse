@@ -1,11 +1,12 @@
 import React, { useEffect, useMemo, useRef } from 'react';
 import { useApp } from '../context/AppContext';
-import { isTauriNative, nativeBridge } from '../services/nativeBridge';
+import { isTauriNative, nativeBridge, type SnmpTargetConfig } from '../services/nativeBridge';
 import {
   injectPluginSdkIntoHtml,
   type ThemeTokensPayload,
 } from '../utils/pluginSdk';
 import { writeDiffHandoff, writeLintHandoff, writeTerminalScriptHandoff } from '../utils/terminalHelpers';
+import { stageTopologyHandoff, type NeighborRecord, type TopoVendor } from '../utils/topologyEngine';
 
 const HOST_CSS_VARS = [
   '--bg',
@@ -267,6 +268,75 @@ export const PluginHostFrame: React.FC<{
             reply(reqId, true, res);
             return;
           }
+          case 'net.snmpGet': {
+            requirePerm('net:snmp');
+            if (!native) throw new Error('原生 SNMP 查询需在桌面或手机客户端运行');
+            const rawCfg = (params.cfg ?? {}) as Record<string, unknown>;
+            const host = String(rawCfg.host ?? '').trim();
+            if (!host) throw new Error('SNMP 目标主机不能为空');
+            const oids = Array.isArray(params.oids)
+              ? params.oids.map((o) => String(o ?? '').trim()).filter(Boolean).slice(0, 40)
+              : [];
+            if (oids.length === 0) throw new Error('请至少提供 1 个有效 OID');
+            const cfg: SnmpTargetConfig = {
+              host,
+              port: typeof rawCfg.port === 'number' ? rawCfg.port : 161,
+              version: rawCfg.version === 'v1' || rawCfg.version === 'v3' ? rawCfg.version : 'v2c',
+              community: typeof rawCfg.community === 'string' ? rawCfg.community : 'public',
+              v3Username: typeof rawCfg.v3Username === 'string' ? rawCfg.v3Username : undefined,
+              v3SecLevel:
+                rawCfg.v3SecLevel === 'noAuthNoPriv' ||
+                rawCfg.v3SecLevel === 'authNoPriv' ||
+                rawCfg.v3SecLevel === 'authPriv'
+                  ? rawCfg.v3SecLevel
+                  : undefined,
+              v3AuthProto:
+                rawCfg.v3AuthProto === 'md5' || rawCfg.v3AuthProto === 'sha1' || rawCfg.v3AuthProto === 'sha256'
+                  ? rawCfg.v3AuthProto
+                  : undefined,
+              v3AuthPassword: typeof rawCfg.v3AuthPassword === 'string' ? rawCfg.v3AuthPassword : undefined,
+              v3PrivProto: rawCfg.v3PrivProto === 'aes128' ? 'aes128' : undefined,
+              v3PrivPassword: typeof rawCfg.v3PrivPassword === 'string' ? rawCfg.v3PrivPassword : undefined,
+              timeoutMs: Math.min(10000, Math.max(1000, Number(rawCfg.timeoutMs ?? 3000) || 3000)),
+            };
+            const res = await nativeBridge.snmpGet(cfg, oids);
+            reply(reqId, true, res);
+            return;
+          }
+          case 'net.snmpWalk': {
+            requirePerm('net:snmp');
+            if (!native) throw new Error('原生 SNMP WALK 需在桌面或手机客户端运行');
+            const rawCfg = (params.cfg ?? {}) as Record<string, unknown>;
+            const host = String(rawCfg.host ?? '').trim();
+            const rootOid = String(params.rootOid ?? '').trim();
+            if (!host) throw new Error('SNMP 目标主机不能为空');
+            if (!/^\d+(?:\.\d+)+$/.test(rootOid)) throw new Error('无效的 SNMP Root OID 格式');
+            const maxRows = Math.min(250, Math.max(1, Number(params.maxRows ?? 120) || 120));
+            const cfg: SnmpTargetConfig = {
+              host,
+              port: typeof rawCfg.port === 'number' ? rawCfg.port : 161,
+              version: rawCfg.version === 'v1' || rawCfg.version === 'v3' ? rawCfg.version : 'v2c',
+              community: typeof rawCfg.community === 'string' ? rawCfg.community : 'public',
+              v3Username: typeof rawCfg.v3Username === 'string' ? rawCfg.v3Username : undefined,
+              v3SecLevel:
+                rawCfg.v3SecLevel === 'noAuthNoPriv' ||
+                rawCfg.v3SecLevel === 'authNoPriv' ||
+                rawCfg.v3SecLevel === 'authPriv'
+                  ? rawCfg.v3SecLevel
+                  : undefined,
+              v3AuthProto:
+                rawCfg.v3AuthProto === 'md5' || rawCfg.v3AuthProto === 'sha1' || rawCfg.v3AuthProto === 'sha256'
+                  ? rawCfg.v3AuthProto
+                  : undefined,
+              v3AuthPassword: typeof rawCfg.v3AuthPassword === 'string' ? rawCfg.v3AuthPassword : undefined,
+              v3PrivProto: rawCfg.v3PrivProto === 'aes128' ? 'aes128' : undefined,
+              v3PrivPassword: typeof rawCfg.v3PrivPassword === 'string' ? rawCfg.v3PrivPassword : undefined,
+              timeoutMs: Math.min(10000, Math.max(1000, Number(rawCfg.timeoutMs ?? 3000) || 3000)),
+            };
+            const res = await nativeBridge.snmpWalk(cfg, rootOid, maxRows);
+            reply(reqId, true, res);
+            return;
+          }
           case 'handoff.toDiff': {
             requirePerm('handoff:diff');
             writeDiffHandoff('before', String(params.text ?? ''), String(params.label ?? pluginId));
@@ -286,6 +356,44 @@ export const PluginHostFrame: React.FC<{
             writeTerminalScriptHandoff(String(params.text ?? ''), String(params.label ?? pluginId));
             navigate('/tools/terminal', { newTab: true });
             reply(reqId, true, true);
+            return;
+          }
+          case 'handoff.toTopology': {
+            requirePerm('handoff:topology');
+            const p = (params.payload ?? {}) as Record<string, unknown>;
+            const rawNeighbors = Array.isArray(p.neighbors) ? p.neighbors : [];
+            const sanitized: NeighborRecord[] = rawNeighbors
+              .slice(0, 500)
+              .map((item) => {
+                const r = (item ?? {}) as Record<string, unknown>;
+                return {
+                  localDevice: String(r.localDevice ?? '').trim(),
+                  localIp: typeof r.localIp === 'string' ? r.localIp.trim() || undefined : undefined,
+                  localPort: String(r.localPort ?? '—').trim() || '—',
+                  remoteDevice: String(r.remoteDevice ?? '').trim(),
+                  remotePort: String(r.remotePort ?? '—').trim() || '—',
+                  remoteIp: typeof r.remoteIp === 'string' ? r.remoteIp.trim() || undefined : undefined,
+                  remotePlatform: typeof r.remotePlatform === 'string' ? r.remotePlatform.slice(0, 120) : undefined,
+                  protocol: (
+                    r.protocol === 'CDP' || r.protocol === 'SNMP-LLDP' || r.protocol === 'SNMP-CDP' || r.protocol === 'MANUAL'
+                      ? r.protocol
+                      : 'LLDP'
+                  ) as NeighborRecord['protocol'],
+                  vendor: (typeof r.vendor === 'string' ? r.vendor : 'unknown') as TopoVendor,
+                };
+              })
+              .filter((r) => r.localDevice && r.remoteDevice);
+            stageTopologyHandoff({
+              sourceLabel: String(p.sourceLabel ?? pluginId),
+              localDevice: typeof p.localDevice === 'string' ? p.localDevice.trim() || undefined : undefined,
+              localIp: typeof p.localIp === 'string' ? p.localIp.trim() || undefined : undefined,
+              vendor: (typeof p.vendor === 'string' ? p.vendor : undefined) as TopoVendor | undefined,
+              neighbors: sanitized,
+              rawText: typeof p.rawText === 'string' ? p.rawText.slice(0, 200_000) : undefined,
+              createdAt: Date.now(),
+            });
+            navigate('/tools/topology', { newTab: true });
+            reply(reqId, true, { count: sanitized.length });
             return;
           }
           default:

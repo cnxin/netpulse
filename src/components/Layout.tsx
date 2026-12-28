@@ -173,9 +173,10 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
     reorderTabs,
   } = useApp();
   const clock = useClock();
-  const { extensions, isBuiltinEnabled } = usePlugins();
+  const { extensions, isBuiltinEnabled, isToolEnabled } = usePlugins();
   const enabledExtCount = extensions.filter((e) => e.enabled).length;
-  const textEditorEnabled = isBuiltinEnabled('com.netpulse.text-editor');
+  const textEditorEnabled = isBuiltinEnabled('com.netpulse.text-editor') && isToolEnabled('text-editor');
+  const visibleToolCount = WEB_TOOLS.filter((t) => isToolEnabled(t.id)).length;
   const topClock = formatClockInZone(clock.nowUtcMs, clock.primaryTz, clock.use12h);
 
   const [draggingTabId, setDraggingTabId] = useState<string | null>(null);
@@ -358,11 +359,11 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
           >
             <LayoutGrid size={16} />
             <span>{tr(locale, '全部工具', 'All Tools')}</span>
-            <span className="nav-count">{WEB_TOOLS.length + 1}</span>
+            <span className="nav-count">{visibleToolCount + 1}</span>
           </a>
           {TOOL_MODULES.map((rawMod) => {
             const m = localizeModule(rawMod, locale);
-            const baseCount = WEB_TOOLS.filter((t) => t.module === m.id).length;
+            const baseCount = WEB_TOOLS.filter((t) => t.module === m.id && isToolEnabled(t.id)).length;
             const displayCount = m.id === 'diag' ? baseCount + 1 : baseCount;
             const active = (isToolbox && route.moduleFilter === m.id) || activeTool?.module === m.id || (m.id === 'diag' && isProbe);
             return (
@@ -569,7 +570,7 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
             <Tooltip content={`${clock.primaryTz} (${topClock.offsetLabel}) · 点击打开割接时钟与世界时间`} placement="bottom">
               <button
                 type="button"
-                className="topbar-pill mono"
+                className={`topbar-pill mono topbar-clock-pill${clock.countdown.active ? ' countdown-active' : ''}`}
                 onClick={() => navigate('/tools/cutover-clock')}
                 style={{
                   fontVariantNumeric: 'tabular-nums',

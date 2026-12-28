@@ -13,17 +13,23 @@ import {
   SAMPLE_SANDBOX_PLUGIN_HTML,
   SAMPLE_SANDBOX_PLUGIN_MANIFEST,
   buildNppkgZipBytes,
+  computeDisabledToolsForPreset,
   parsePluginRulesBundle,
+  resolveEffectivePermissions,
   uint8ArrayToBase64,
   type BuiltinExtensionMeta,
   type CustomBatchPresetDef,
   type CustomLintRuleDef,
   type PluginRulesBundle,
+  type WorkspacePresetId,
 } from '../utils/pluginSdk';
+import { WEB_TOOLS } from '../data/tools';
 
 const STORAGE_BUILTIN_ENABLED = 'np_v3_builtin_ext_enabled_v1';
 const STORAGE_WEB_PLUGINS = 'np_v3_web_plugins_v1';
 const STORAGE_REGISTRY_URLS = 'np_v3_plugin_registries_v1';
+const STORAGE_REVOKED_PERMS = 'np_v3_plugin_perm_revoked_v1';
+const STORAGE_DISABLED_TOOLS = 'np_v3_disabled_tools_v1';
 
 export const DEFAULT_OFFICIAL_REGISTRY_URL =
   'https://raw.githubusercontent.com/cnxin/netpulse/v3/docs/plugins-registry.json';
@@ -83,6 +89,18 @@ interface PluginContextValue {
     mirrorPrefix?: string,
   ) => Promise<InstalledPlugin>;
   getBuiltinMeta: (id: string) => BuiltinExtensionMeta | undefined;
+  // Fine-grained per-plugin runtime permission overrides
+  revokedPermsByPlugin: Record<string, string[]>;
+  isPermissionGranted: (pluginId: string, perm: string) => boolean;
+  setPluginPermission: (pluginId: string, perm: string, granted: boolean) => void;
+  setPluginRevokedPermissions: (pluginId: string, revokedPerms: string[]) => void;
+  getEffectivePermissions: (ext: Pick<UnifiedExtensionItem, 'id' | 'permissions'>) => string[];
+  // Built-in module workspace trimming
+  disabledToolIds: string[];
+  isToolEnabled: (toolId: string) => boolean;
+  toggleToolEnabled: (toolId: string) => void;
+  applyWorkspacePreset: (presetId: WorkspacePresetId) => void;
+  resetDisabledTools: () => void;
 }
 
 const PluginContext = createContext<PluginContextValue | null>(null);
@@ -111,6 +129,84 @@ export const PluginProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     return Array.isArray(saved) && saved.length > 0 ? saved : [DEFAULT_OFFICIAL_REGISTRY_URL];
   });
   const [remoteCatalogs, setRemoteCatalogs] = useState<RemoteRegistryCatalog[]>([]);
+
+  // Per-plugin runtime permission revocations (effective perms = declared - revoked)
+  const [revokedPermsByPlugin, setRevokedPermsByPlugin] = useState<Record<string, string[]>>(() => {
+    const saved = readStorage<Record<string, string[]>>(STORAGE_REVOKED_PERMS, {});
+    return saved && typeof saved === 'object' ? saved : {};
+  });
+
+  // Built-in workspace tool visibility trimming
+  const [disabledToolIds, setDisabledToolIds] = useState<string[]>(() => {
+    const saved = readStorage<string[]>(STORAGE_DISABLED_TOOLS, []);
+    return Array.isArray(saved) ? saved : [];
+  });
+
+  useEffect(() => {
+    writeStorage(STORAGE_REVOKED_PERMS, revokedPermsByPlugin);
+  }, [revokedPermsByPlugin]);
+
+  useEffect(() => {
+    writeStorage(STORAGE_DISABLED_TOOLS, disabledToolIds);
+  }, [disabledToolIds]);
+
+  const isPermissionGranted = useCallback(
+    (pluginId: string, perm: string) => !(revokedPermsByPlugin[pluginId] ?? []).includes(perm),
+    [revokedPermsByPlugin],
+  );
+
+  const setPluginPermission = useCallback((pluginId: string, perm: string, granted: boolean) => {
+    setRevokedPermsByPlugin((prev) => {
+      const cur = new Set(prev[pluginId] ?? []);
+      if (granted) cur.delete(perm);
+      else cur.add(perm);
+      const arr = Array.from(cur);
+      if (arr.length === 0) {
+        const next = { ...prev };
+        delete next[pluginId];
+        return next;
+      }
+      return { ...prev, [pluginId]: arr };
+    });
+  }, []);
+
+  const setPluginRevokedPermissions = useCallback((pluginId: string, revokedPerms: string[]) => {
+    setRevokedPermsByPlugin((prev) => {
+      if (revokedPerms.length === 0) {
+        const next = { ...prev };
+        delete next[pluginId];
+        return next;
+      }
+      return { ...prev, [pluginId]: Array.from(new Set(revokedPerms)) };
+    });
+  }, []);
+
+  const getEffectivePermissions = useCallback(
+    (ext: Pick<UnifiedExtensionItem, 'id' | 'permissions'>) =>
+      resolveEffectivePermissions(ext.permissions, revokedPermsByPlugin[ext.id] ?? []),
+    [revokedPermsByPlugin],
+  );
+
+  const disabledSet = useMemo(() => new Set(disabledToolIds), [disabledToolIds]);
+  const isToolEnabled = useCallback((toolId: string) => !disabledSet.has(toolId), [disabledSet]);
+
+  const toggleToolEnabled = useCallback((toolId: string) => {
+    setDisabledToolIds((prev) =>
+      prev.includes(toolId) ? prev.filter((id) => id !== toolId) : [...prev, toolId],
+    );
+  }, []);
+
+  const applyWorkspacePreset = useCallback((presetId: WorkspacePresetId) => {
+    const nextDisabled = computeDisabledToolsForPreset(
+      presetId,
+      WEB_TOOLS.map((t) => t.id),
+    );
+    setDisabledToolIds(nextDisabled);
+  }, []);
+
+  const resetDisabledTools = useCallback(() => {
+    setDisabledToolIds([]);
+  }, []);
 
   useEffect(() => {
     writeStorage(STORAGE_BUILTIN_ENABLED, builtinEnabledMap);
@@ -489,6 +585,16 @@ export const PluginProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       fetchRemoteCatalogs,
       installFromMarketUrl,
       getBuiltinMeta,
+      revokedPermsByPlugin,
+      isPermissionGranted,
+      setPluginPermission,
+      setPluginRevokedPermissions,
+      getEffectivePermissions,
+      disabledToolIds,
+      isToolEnabled,
+      toggleToolEnabled,
+      applyWorkspacePreset,
+      resetDisabledTools,
     }),
     [
       extensions,
@@ -513,6 +619,16 @@ export const PluginProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       fetchRemoteCatalogs,
       installFromMarketUrl,
       getBuiltinMeta,
+      revokedPermsByPlugin,
+      isPermissionGranted,
+      setPluginPermission,
+      setPluginRevokedPermissions,
+      getEffectivePermissions,
+      disabledToolIds,
+      isToolEnabled,
+      toggleToolEnabled,
+      applyWorkspacePreset,
+      resetDisabledTools,
     ],
   );
 

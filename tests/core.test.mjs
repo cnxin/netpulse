@@ -30,9 +30,12 @@ import { computeRttStats, isValidHost, maskSensitive, parseHostPort } from '../s
 import {
   buildNppkgZipBytes,
   comparePluginSemver,
+  computeDisabledToolsForPreset,
   ENTERPRISE_BASELINE_RULES_JSON,
   injectPluginSdkIntoHtml,
+  inspectPluginPermissions,
   parsePluginRulesBundle,
+  resolveEffectivePermissions,
 } from '../src/utils/pluginSdk.ts';
 import {
   mergeAndroidSystemInfo,
@@ -1249,13 +1252,30 @@ describe('Qianyue / Colasoft / EverEdit / UltraEdit iteration utilities', () => 
     );
     assert.ok(injected.includes('--bg: #0b1220;'));
     assert.ok(injected.includes('window.netpulse = Object.freeze'));
-    assert.ok(injected.includes('sdkVersion: 2'));
+    assert.ok(injected.includes('sdkVersion: 3'));
     assert.ok(injected.includes('tcping:'));
     assert.ok(injected.includes('tlsInspect:'));
+    assert.ok(injected.includes('snmpGet:'));
+    assert.ok(injected.includes('snmpWalk:'));
+    assert.ok(injected.includes('toTopology:'));
     assert.ok(injected.includes('"tok_123"'));
     assert.equal(comparePluginSemver('1.2.0', '1.1.9'), 1);
     assert.equal(comparePluginSemver('v1.0.0', '1.0.0'), 0);
     assert.equal(comparePluginSemver('1.0.0', '2.0.0'), -1);
+
+    const permReview = inspectPluginPermissions(['net:snmp', 'handoff:topology', 'storage:plugin']);
+    assert.equal(permReview.level, 'medium');
+    assert.deepEqual(permReview.mediumPerms, ['net:snmp']);
+    assert.deepEqual(permReview.lowPerms, ['handoff:topology', 'storage:plugin']);
+    assert.deepEqual(
+      resolveEffectivePermissions(['net:snmp', 'handoff:topology', 'storage:plugin'], ['net:snmp']),
+      ['handoff:topology', 'storage:plugin'],
+    );
+    const allIds = WEB_TOOLS.map((t) => t.id);
+    const trimmed = computeDisabledToolsForPreset('diag-lite', allIds);
+    assert.ok(trimmed.length >= 20, 'diag-lite preset should hide non-essential tools');
+    assert.ok(!trimmed.includes('dns') && !trimmed.includes('lan-scan'), 'diag-lite preset keeps core diagnostic tools');
+    assert.deepEqual(computeDisabledToolsForPreset('all', allIds), []);
   });
 
   it('parses Android native ConnectivityManager JSON and merges gateway, DNS, proxy & Wi-Fi link info', () => {

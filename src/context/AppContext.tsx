@@ -211,6 +211,9 @@ interface AppContextValue {
   density: UiDensity;
   setDensity: (next: UiDensity) => void;
   toggleDensity: () => void;
+  expandPageSubtitle: boolean;
+  setExpandPageSubtitle: (next: boolean) => void;
+  toggleExpandPageSubtitle: () => void;
   privacy: boolean;
   togglePrivacy: () => void;
   viewMode: ViewMode;
@@ -322,6 +325,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const saved = readStorage<string | null>('np_v3_density', null);
     return saved === 'compact' ? 'compact' : 'comfortable';
   });
+  const [expandPageSubtitle, setExpandPageSubtitleState] = useState<boolean>(() =>
+    readStorage<boolean>('np_v3_expand_page_subtitle', false),
+  );
   const [privacy, setPrivacy] = useState<boolean>(() => readStorage('np_web_privacy', false));
   const [viewMode, setViewModeState] = useState<ViewMode>(() => {
     const saved = readStorage<ViewMode | null>('np_web_view', null);
@@ -1314,6 +1320,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     writeStorage('np_v3_density', next);
     return next;
   }), []);
+  const setExpandPageSubtitle = useCallback((next: boolean) => {
+    writeStorage('np_v3_expand_page_subtitle', next);
+    setExpandPageSubtitleState(next);
+  }, []);
+  const toggleExpandPageSubtitle = useCallback(() => setExpandPageSubtitleState((cur) => {
+    const next = !cur;
+    writeStorage('np_v3_expand_page_subtitle', next);
+    return next;
+  }), []);
   const togglePrivacy = useCallback(() => setPrivacy((p) => {
     const next = !p;
     writeStorage('np_web_privacy', next);
@@ -1331,6 +1346,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         density,
         setDensity,
         toggleDensity,
+        expandPageSubtitle,
+        setExpandPageSubtitle,
+        toggleExpandPageSubtitle,
         privacy,
         togglePrivacy,
         viewMode,

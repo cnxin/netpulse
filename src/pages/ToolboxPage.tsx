@@ -52,7 +52,7 @@ export const ToolboxPage: React.FC = () => {
     isToolPinned,
     togglePinTool,
   } = useApp();
-  const { extensions, enabledUiExtensions, isBuiltinEnabled } = usePlugins();
+  const { extensions, enabledUiExtensions, isBuiltinEnabled, isToolEnabled, disabledToolIds } = usePlugins();
   const enabledExtCount = extensions.filter((e) => e.enabled).length;
   const textEditorEnabled = isBuiltinEnabled('com.netpulse.text-editor');
   const tabScope = useTabScope();
@@ -81,7 +81,7 @@ export const ToolboxPage: React.FC = () => {
       return 'ops';
     };
     const base = WEB_TOOLS.filter((t) =>
-      t.id === 'text-editor' ? isBuiltinEnabled('com.netpulse.text-editor') : true,
+      (t.id === 'text-editor' ? isBuiltinEnabled('com.netpulse.text-editor') : true) && isToolEnabled(t.id),
     ).map((t) => localizeTool(t, locale));
     const dynamic: WebToolMeta[] = enabledUiExtensions.map((ext) => ({
       id: `ext:${ext.id}`,
@@ -95,7 +95,7 @@ export const ToolboxPage: React.FC = () => {
       keywords: [...ext.keywords, ext.id, 'plugin', 'extension', '扩展'],
     }));
     return [...base, ...dynamic];
-  }, [enabledUiExtensions, isBuiltinEnabled, locale]);
+  }, [enabledUiExtensions, isBuiltinEnabled, isToolEnabled, locale]);
 
   const openTool = (e: React.MouseEvent, t: WebToolMeta) => {
     e.preventDefault();
@@ -143,21 +143,32 @@ export const ToolboxPage: React.FC = () => {
   );
 
   const searchBox = (
-    <div style={{ position: 'relative', width: 230, maxWidth: '100%' }}>
-      <Search size={14} style={{ position: 'absolute', left: 11, top: 10, color: 'var(--muted)', pointerEvents: 'none' }} />
-      <input
-        className="input input-sm"
-        style={{ width: '100%', height: 34, paddingLeft: 32, paddingRight: kw ? 28 : 10, borderRadius: 10 }}
-        value={kw}
-        onChange={(e) => setKw(e.target.value)}
-        placeholder={tr(locale, `搜索全部 ${WEB_TOOLS.length + 1} 个工具...`, `Search all ${WEB_TOOLS.length + 1} tools...`)}
-      />
-      {kw && (
+    <div className="row" style={{ gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+      {disabledToolIds.length > 0 && (
         <button
           type="button"
-          onClick={() => setKw('')}
-          aria-label="清空搜索"
-          style={{
+          className="btn btn-sm"
+          onClick={() => navigate('/extensions')}
+          title="前往扩展中心恢复或调整已隐藏的内置模块"
+        >
+          已精简 {disabledToolIds.length} 项 · 管理
+        </button>
+      )}
+      <div style={{ position: 'relative', width: 230, maxWidth: '100%' }}>
+        <Search size={14} style={{ position: 'absolute', left: 11, top: 10, color: 'var(--muted)', pointerEvents: 'none' }} />
+        <input
+          className="input input-sm"
+          style={{ width: '100%', height: 34, paddingLeft: 32, paddingRight: kw ? 28 : 10, borderRadius: 10 }}
+          value={kw}
+          onChange={(e) => setKw(e.target.value)}
+          placeholder={tr(locale, `搜索已启用工具 (${allTools.length + 1})...`, `Search enabled tools (${allTools.length + 1})...`)}
+        />
+        {kw && (
+          <button
+            type="button"
+            onClick={() => setKw('')}
+            aria-label="清空搜索"
+            style={{
             position: 'absolute',
             right: 6,
             top: 6,
@@ -175,6 +186,7 @@ export const ToolboxPage: React.FC = () => {
           <X size={13} />
         </button>
       )}
+      </div>
     </div>
   );
 

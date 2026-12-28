@@ -1,0 +1,15 @@
+{
+  "schemaVersion": 1,
+  "id": "com.netpulse.ext.route-diff",
+  "name": "BGP / OSPF 路由表割接前后对比助手",
+  "shortTitle": "路由对比",
+  "version": "1.0.0",
+  "author": "NetPulse 官方",
+  "kind": "ui",
+  "category": "ops",
+  "description": "结构化解析割接前后的 display ip routing-table 或 show ip route，自动识别丢失路由、新增路由与下一跳/出接口漂移，一键导出割接验收报告或送入配置 Diff。",
+  "minAppVersion": "3.0.0",
+  "entry": "index.html",
+  "permissions": ["clipboard", "storage:plugin", "handoff:diff"],
+  "keywords": ["route", "bgp", "ospf", "diff", "cutover", "路由", "割接", "下一跳", "对比"]
+}

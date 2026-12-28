@@ -681,7 +681,7 @@ export const TextEditorPage: React.FC = () => {
             display: 'flex',
             alignItems: 'center',
             gap: 4,
-            padding: '8px 10px 0',
+            padding: '5px 10px 0',
             background: 'var(--surface-2)',
             borderBottom: '1px solid var(--border)',
             overflowX: 'auto',
@@ -748,90 +748,94 @@ export const TextEditorPage: React.FC = () => {
           </button>
         </div>
 
-        {/* 2. Primary Action Toolbar */}
-        <div
-          className="row-wrap"
-          style={{
-            padding: '8px 12px',
-            borderBottom: '1px solid var(--border)',
-            justifyContent: 'space-between',
-            gap: 8,
-            background: 'var(--surface)',
-          }}
-        >
-          <div className="row-wrap" style={{ gap: 5 }}>
-            <button type="button" className="btn btn-sm" onClick={() => void handleOpenFile()} title="打开文件 (Ctrl+O)">
+        {/* 2. Compact Single-Row IDE Action Toolbar */}
+        <div className="ide-toolbar" role="toolbar" aria-label="编辑器工具栏">
+          <div className="ide-tool-group">
+            <button type="button" className="ide-tool-btn" onClick={() => void handleOpenFile()} title="打开文件 (Ctrl+O)">
               <FolderOpen size={13} /> 打开
             </button>
             <button
               type="button"
-              className={`btn btn-sm${activeTab?.dirty ? ' btn-primary' : ''}`}
+              className={`ide-tool-btn${activeTab?.dirty ? ' primary' : ''}`}
               onClick={() => void handleSave()}
               title="保存文件 (Ctrl+S)"
             >
               <Save size={13} /> 保存
             </button>
-            <button type="button" className="btn btn-sm" onClick={() => void handleSaveAs()} title="另存为 (Ctrl+Shift+S)">
-              另存为
+            <button type="button" className="ide-tool-btn" onClick={() => void handleSaveAs()} title="另存为 (Ctrl+Shift+S)">
+              另存
             </button>
-            <button type="button" className="btn btn-sm" onClick={() => editorRef.current?.undo()} title="撤销 (Ctrl+Z)">
+          </div>
+
+          <span className="ide-tool-sep" aria-hidden="true" />
+
+          <div className="ide-tool-group">
+            <button type="button" className="ide-tool-btn icon-only" onClick={() => editorRef.current?.undo()} title="撤销 (Ctrl+Z)" aria-label="撤销">
               <Undo2 size={13} />
             </button>
-            <button type="button" className="btn btn-sm" onClick={() => editorRef.current?.redo()} title="重做 (Ctrl+Y)">
+            <button type="button" className="ide-tool-btn icon-only" onClick={() => editorRef.current?.redo()} title="重做 (Ctrl+Y)" aria-label="重做">
               <Redo2 size={13} />
             </button>
             <button
               type="button"
-              className={`btn btn-sm${showFind ? ' btn-primary' : ''}`}
+              className={`ide-tool-btn${showFind ? ' active' : ''}`}
               onClick={() => {
                 setShowFind((v) => !v);
                 setShowReplace(false);
               }}
               title="查找与替换 (Ctrl+F / Ctrl+H)"
             >
-              <Search size={13} /> 查找替换
+              <Search size={13} /> 查找
             </button>
             <button
               type="button"
-              className={`btn btn-sm${showGoto ? ' btn-primary' : ''}`}
+              className={`ide-tool-btn icon-only${showGoto ? ' active' : ''}`}
               onClick={() => setShowGoto((v) => !v)}
               title="跳转到行 (Ctrl+G)"
+              aria-label="跳行"
             >
-              <Hash size={13} /> 跳行
+              <Hash size={13} />
             </button>
             <button
               type="button"
-              className="btn btn-sm"
+              className="ide-tool-btn icon-only"
               onClick={() => editorRef.current?.toggleBookmark()}
               title="切换当前行书签 (Ctrl+F2)"
+              aria-label="书签"
             >
-              <Bookmark size={13} /> 书签
+              <Bookmark size={13} />
             </button>
             <button
               type="button"
-              className="btn btn-sm"
+              className="ide-tool-btn mono"
               onClick={() => editorRef.current?.nextBookmark()}
               title="下一处书签 (F2)"
             >
               F2
             </button>
-            <button type="button" className="btn btn-sm" onClick={() => editorRef.current?.foldAll()} title="全部折叠代码块/配置块">
+            <button type="button" className="ide-tool-btn icon-only" onClick={() => editorRef.current?.foldAll()} title="全部折叠代码块/配置块" aria-label="全部折叠">
               <FoldVertical size={13} />
             </button>
-            <button type="button" className="btn btn-sm" onClick={() => editorRef.current?.unfoldAll()} title="全部展开">
+            <button type="button" className="ide-tool-btn icon-only" onClick={() => editorRef.current?.unfoldAll()} title="全部展开" aria-label="全部展开">
               <UnfoldVertical size={13} />
             </button>
             <button
               type="button"
-              className={`btn btn-sm${showColSeq ? ' btn-primary' : ''}`}
+              className={`ide-tool-btn icon-only${showColSeq ? ' active' : ''}`}
               onClick={() => setShowColSeq((v) => !v)}
               title="在多光标或 Alt+拖拽列选区批量插入递增序号"
+              aria-label="列插序号"
             >
-              <ListOrdered size={13} /> 列插序号
+              <ListOrdered size={13} />
             </button>
+          </div>
+
+          <span className="ide-tool-sep" aria-hidden="true" />
+
+          <div className="ide-tool-group">
             <button
               type="button"
-              className={`btn btn-sm${splitMode === 'split' ? ' btn-primary' : ''}`}
+              className={`ide-tool-btn${splitMode === 'split' ? ' active' : ''}`}
               onClick={() => toggleSplitMode('split')}
               title="双栏分屏对照编辑两个标签文档"
             >
@@ -839,14 +843,14 @@ export const TextEditorPage: React.FC = () => {
             </button>
             <button
               type="button"
-              className={`btn btn-sm${splitMode === 'diff' ? ' btn-primary' : ''}`}
+              className={`ide-tool-btn${splitMode === 'diff' ? ' active' : ''}`}
               onClick={() => toggleSplitMode('diff')}
               title="在编辑器内即时对比两个标签差异并逐行合并"
             >
               <GitCompareArrows size={13} /> 实时对比
             </button>
             <select
-              className="select select-sm"
+              className="select select-sm ide-tool-select"
               defaultValue=""
               onChange={(e) => {
                 if (e.target.value) {
@@ -856,7 +860,7 @@ export const TextEditorPage: React.FC = () => {
               }}
               title="对选中文本或全文执行变换（支持 Ctrl+Z 撤销）"
             >
-              <option value="" disabled>文本变换…</option>
+              <option value="" disabled>变换…</option>
               <option value="clean-device">清洗设备回显（去 ANSI/More）</option>
               <option value="trim">裁剪首尾空白</option>
               <option value="remove-empty">去除空行</option>
@@ -870,7 +874,7 @@ export const TextEditorPage: React.FC = () => {
             </select>
             {native && recentLogs.length > 0 && (
               <select
-                className="select select-sm"
+                className="select select-sm ide-tool-select"
                 defaultValue=""
                 onChange={(e) => {
                   if (e.target.value) {
@@ -879,7 +883,7 @@ export const TextEditorPage: React.FC = () => {
                   }
                 }}
               >
-                <option value="" disabled>近期终端日志…</option>
+                <option value="" disabled>日志…</option>
                 {recentLogs.map((l) => (
                   <option key={l.path} value={l.path}>
                     {l.fileName}
@@ -889,21 +893,24 @@ export const TextEditorPage: React.FC = () => {
             )}
           </div>
 
-          <div className="row-wrap" style={{ gap: 5 }}>
+          <div className="ide-tool-group ide-tool-right">
             <button
               type="button"
-              className="btn btn-sm"
+              className="ide-tool-btn icon-only"
+              title="复制全文"
+              aria-label="复制全文"
               onClick={() => {
                 if (!activeTab) return;
                 void navigator.clipboard.writeText(activeTab.content);
                 toast('已复制全文');
               }}
             >
-              <Copy size={13} /> 复制
+              <Copy size={13} />
             </button>
             <button
               type="button"
-              className="btn btn-sm"
+              className="ide-tool-btn"
+              title="发送至配置安全体检"
               onClick={() => {
                 if (!activeTab) return;
                 writeLintHandoff(activeTab.content, activeTab.title);
@@ -914,7 +921,8 @@ export const TextEditorPage: React.FC = () => {
             </button>
             <button
               type="button"
-              className="btn btn-sm"
+              className="ide-tool-btn"
+              title="发送至配置对比 Diff"
               onClick={() => {
                 if (!activeTab) return;
                 writeDiffHandoff('before', activeTab.content, activeTab.title);
@@ -925,7 +933,8 @@ export const TextEditorPage: React.FC = () => {
             </button>
             <button
               type="button"
-              className="btn btn-sm btn-primary"
+              className="ide-tool-btn primary"
+              title="发送至运维终端慢速逐行下发"
               onClick={() => {
                 if (!activeTab) return;
                 writeTerminalScriptHandoff(activeTab.content, activeTab.title);

@@ -42,6 +42,7 @@ pub const ALLOWED_PERMISSIONS: &[&str] = &[
     "handoff:diff",
     "handoff:lint",
     "handoff:terminal",
+    "handoff:topology",
 ];
 
 pub const ALLOWED_CATEGORIES: &[&str] = &["diag", "scan", "discover", "ops", "debug", "inspect", "domain", "calc"];

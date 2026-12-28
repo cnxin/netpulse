@@ -11,28 +11,34 @@ import {
   Puzzle,
   RefreshCw,
   Shield,
+  SlidersHorizontal,
   Sparkles,
   Trash2,
   Upload,
+  X,
 } from 'lucide-react';
 import { usePlugins, type UnifiedExtensionItem } from '../context/PluginContext';
 import { useApp } from '../context/AppContext';
-import { tr } from '../utils/i18n';
+import { TOOL_MODULES, WEB_TOOLS } from '../data/tools';
+import { localizeModule, localizeTool, tr } from '../utils/i18n';
 import { isTauriNative, nativeBridge, type PluginManifest } from '../services/nativeBridge';
 import { readStorage } from '../utils/format';
 import {
   PLUGIN_PERMISSION_META,
   SAMPLE_SANDBOX_PLUGIN_HTML,
   SAMPLE_SANDBOX_PLUGIN_MANIFEST,
+  WORKSPACE_TRIM_PRESETS,
   buildNppkgZipBytes,
   comparePluginSemver,
+  inspectPluginPermissions,
   type CustomLintRuleDef,
   type PluginPermission,
+  type WorkspacePresetId,
 } from '../utils/pluginSdk';
 import { Banner, PageHeader, Pill } from '../components/ui';
 import { FileDropZone } from '../components/FileDropZone';
 
-type ExtTab = 'installed' | 'market' | 'local' | 'builder';
+type ExtTab = 'installed' | 'market' | 'modules' | 'local' | 'builder';
 
 function fmtSize(bytes?: number): string {
   if (!bytes || bytes <= 0) return '内置';
@@ -71,6 +77,15 @@ export const ExtensionsPage: React.FC = () => {
     removeRegistryUrl,
     fetchRemoteCatalogs,
     installFromMarketUrl,
+    isPermissionGranted,
+    setPluginPermission,
+    setPluginRevokedPermissions,
+    getEffectivePermissions,
+    disabledToolIds,
+    isToolEnabled,
+    toggleToolEnabled,
+    applyWorkspacePreset,
+    resetDisabledTools,
   } = usePlugins();
   const { locale, navigate, toast } = useApp();
   const native = isTauriNative();
@@ -78,6 +93,14 @@ export const ExtensionsPage: React.FC = () => {
   const [tab, setTab] = useState<ExtTab>('installed');
   const [busyId, setBusyId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [openPermId, setOpenPermId] = useState<string | null>(null);
+
+  // Pre-install permission review modal state
+  const [reviewTarget, setReviewTarget] = useState<{
+    item: (typeof remoteCatalogs)[number]['plugins'][number];
+    isUpgrade: boolean;
+    grantedMap: Record<string, boolean>;
+  } | null>(null);
 
   // Market states
   const [newRegUrl, setNewRegUrl] = useState('');
@@ -138,6 +161,26 @@ export const ExtensionsPage: React.FC = () => {
     }
     return n;
   }, [extensions, remoteLatestById]);
+
+  const openInstallReview = (
+    item: (typeof remoteCatalogs)[number]['plugins'][number],
+    isUpgrade: boolean,
+  ) => {
+    const grantedMap: Record<string, boolean> = {};
+    for (const p of item.permissions || []) {
+      grantedMap[p] = isPermissionGranted(item.id, p);
+    }
+    setReviewTarget({ item, isUpgrade, grantedMap });
+  };
+
+  const handleConfirmReviewedInstall = async () => {
+    if (!reviewTarget) return;
+    const { item, isUpgrade, grantedMap } = reviewTarget;
+    setReviewTarget(null);
+    const revoked = (item.permissions || []).filter((p) => grantedMap[p] === false);
+    setPluginRevokedPermissions(item.id, revoked);
+    await handleInstallOrUpgradeMarketItem(item, isUpgrade);
+  };
 
   const handleInstallOrUpgradeMarketItem = async (
     item: (typeof remoteCatalogs)[number]['plugins'][number],
@@ -399,6 +442,12 @@ export const ExtensionsPage: React.FC = () => {
                 ? tr(locale, `在线扩展源 (${updatableCount} 可更新)`, `Registries (${updatableCount} updates)`)
                 : tr(locale, '在线扩展源', 'Online Registries'),
             ],
+            [
+              'modules',
+              disabledToolIds.length > 0
+                ? tr(locale, `内置模块裁剪 (隐 ${disabledToolIds.length})`, `Modules (${disabledToolIds.length} hidden)`)
+                : tr(locale, '内置模块裁剪', 'Modules'),
+            ],
             ['local', tr(locale, '离线导入 / 开发调试', 'Offline / Dev')],
             ['builder', tr(locale, '零代码创建规则包', 'No-Code Rule Builder')],
           ] as const
@@ -450,6 +499,8 @@ export const ExtensionsPage: React.FC = () => {
             {extensions.map((ext) => {
               const remoteMatch = !ext.isBuiltin ? remoteLatestById.get(ext.id) : undefined;
               const hasUpdate = Boolean(remoteMatch && comparePluginSemver(remoteMatch.version, ext.version) > 0);
+              const effectivePerms = getEffectivePermissions(ext);
+              const permPanelOpen = openPermId === ext.id;
               return (
               <div key={ext.id} className="card" style={{ opacity: ext.enabled ? 1 : 0.72 }}>
                 <div className="row-wrap" style={{ justifyContent: 'space-between', alignItems: 'flex-start', gap: 12 }}>
@@ -473,16 +524,20 @@ export const ExtensionsPage: React.FC = () => {
                     </div>
                     <div className="row-wrap" style={{ gap: 6, alignItems: 'center' }}>
                       <span style={{ fontSize: 11.5, color: 'var(--muted)', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                        <Shield size={12} /> 权限声明：
+                        <Shield size={12} /> 权限 ({effectivePerms.length}/{ext.permissions.length})：
                       </span>
                       {ext.permissions.length === 0 ? (
                         <Pill tone="ok" sq>纯数据 · 零权限</Pill>
                       ) : (
-                        ext.permissions.map((p) => (
-                          <Pill key={p} tone="neutral" sq>
-                            {PLUGIN_PERMISSION_META[p as PluginPermission]?.label ?? p}
-                          </Pill>
-                        ))
+                        ext.permissions.map((p) => {
+                          const granted = isPermissionGranted(ext.id, p);
+                          return (
+                            <Pill key={p} tone={granted ? 'neutral' : 'warn'} sq>
+                              {granted ? '' : '已禁 · '}
+                              {PLUGIN_PERMISSION_META[p as PluginPermission]?.label ?? p}
+                            </Pill>
+                          );
+                        })
                       )}
                     </div>
                   </div>
@@ -493,7 +548,7 @@ export const ExtensionsPage: React.FC = () => {
                         type="button"
                         className="btn btn-sm btn-primary"
                         disabled={busyId === ext.id}
-                        onClick={() => void handleInstallOrUpgradeMarketItem(remoteMatch, true)}
+                        onClick={() => openInstallReview(remoteMatch, true)}
                       >
                         <Download size={13} /> {busyId === ext.id ? '更新中…' : `升级 v${remoteMatch.version}`}
                       </button>
@@ -505,6 +560,15 @@ export const ExtensionsPage: React.FC = () => {
                         onClick={() => navigate(ext.route!, { newTab: true })}
                       >
                         <ExternalLink size={13} /> 打开
+                      </button>
+                    )}
+                    {!ext.isBuiltin && ext.permissions.length > 0 && (
+                      <button
+                        type="button"
+                        className={`btn btn-sm${permPanelOpen ? ' btn-primary' : ''}`}
+                        onClick={() => setOpenPermId(permPanelOpen ? null : ext.id)}
+                      >
+                        <Shield size={13} /> 权限管控
                       </button>
                     )}
                     <button
@@ -527,6 +591,59 @@ export const ExtensionsPage: React.FC = () => {
                     )}
                   </div>
                 </div>
+
+                {permPanelOpen && !ext.isBuiltin && ext.permissions.length > 0 && (
+                  <div
+                    style={{
+                      marginTop: 10,
+                      paddingTop: 10,
+                      borderTop: '1px dashed var(--border)',
+                    }}
+                  >
+                    <div style={{ fontSize: 12, fontWeight: 600, marginBottom: 8 }}>
+                      运行时逐项权限开关（取消勾选立即在沙盒网关生效，无需卸载扩展）
+                    </div>
+                    <div className="stack" style={{ gap: 6 }}>
+                      {ext.permissions.map((p) => {
+                        const meta = PLUGIN_PERMISSION_META[p as PluginPermission];
+                        const granted = isPermissionGranted(ext.id, p);
+                        return (
+                          <label
+                            key={p}
+                            style={{
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'space-between',
+                              gap: 10,
+                              padding: '7px 10px',
+                              borderRadius: 8,
+                              background: 'var(--surface-2)',
+                              cursor: 'pointer',
+                            }}
+                          >
+                            <div className="row-wrap" style={{ gap: 8, alignItems: 'center' }}>
+                              <input
+                                type="checkbox"
+                                checked={granted}
+                                onChange={(e) => {
+                                  setPluginPermission(ext.id, p, e.target.checked);
+                                  toast(`${e.target.checked ? '已授予' : '已禁用'}「${meta?.label ?? p}」权限`);
+                                }}
+                              />
+                              <strong style={{ fontSize: 12.5 }}>{meta?.label ?? p}</strong>
+                              <Pill tone={meta?.risk === 'medium' ? 'warn' : 'ok'} sq>
+                                {meta?.risk === 'medium' ? '中风险' : '低风险'}
+                              </Pill>
+                              <span style={{ fontSize: 11.5, color: 'var(--muted)' }}>
+                                {meta?.description ?? p}
+                              </span>
+                            </div>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
               </div>
               );
             })}
@@ -649,7 +766,7 @@ export const ExtensionsPage: React.FC = () => {
                           type="button"
                           className={`btn btn-sm${!installed || hasUpdate ? ' btn-primary' : ''}`}
                           disabled={!native || busyId === item.id}
-                          onClick={() => void handleInstallOrUpgradeMarketItem(item, hasUpdate)}
+                          onClick={() => openInstallReview(item, hasUpdate)}
                         >
                           {installed && !hasUpdate ? <CheckCircle2 size={13} /> : <Download size={13} />}
                           {busyId === item.id
@@ -669,6 +786,145 @@ export const ExtensionsPage: React.FC = () => {
               </div>
             ))
           )}
+        </div>
+      )}
+
+      {/* ==================== TAB 2.5: BUILT-IN MODULE TRIMMING ==================== */}
+      {tab === 'modules' && (
+        <div className="stack">
+          <div className="card stack" style={{ gap: 12 }}>
+            <div className="row-wrap" style={{ justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
+              <div>
+                <div className="row-wrap" style={{ gap: 8, alignItems: 'center' }}>
+                  <SlidersHorizontal size={15} style={{ color: 'var(--accent)' }} />
+                  <strong style={{ fontSize: 14.5 }}>按场景裁剪内置工具模块（轻量化工作台）</strong>
+                  <Pill tone="accent" sq mono>
+                    已启用 {WEB_TOOLS.length - disabledToolIds.length} / {WEB_TOOLS.length}
+                  </Pill>
+                </div>
+                <div style={{ fontSize: 12.5, color: 'var(--muted)', marginTop: 4 }}>
+                  关闭低频内置模块后，它们将从「工具箱」与「Ctrl+K 命令面板」中隐藏，界面更清爽聚焦；随时可在此一键恢复。
+                </div>
+              </div>
+              {disabledToolIds.length > 0 && (
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => {
+                    resetDisabledTools();
+                    toast('已恢复显示全部内置工具模块');
+                  }}
+                >
+                  全部恢复显示
+                </button>
+              )}
+            </div>
+
+            <div className="grid-4" style={{ gap: 8 }}>
+              {WORKSPACE_TRIM_PRESETS.map((preset) => (
+                <div
+                  key={preset.id}
+                  style={{
+                    padding: '10px 12px',
+                    borderRadius: 10,
+                    background: 'var(--surface-2)',
+                    border: '1px solid var(--border)',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    justifyContent: 'space-between',
+                    gap: 8,
+                  }}
+                >
+                  <div>
+                    <strong style={{ fontSize: 13 }}>{preset.label}</strong>
+                    <div style={{ fontSize: 11.5, color: 'var(--muted)', marginTop: 3, lineHeight: 1.45 }}>
+                      {preset.description}
+                    </div>
+                  </div>
+                  <div>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => {
+                        applyWorkspacePreset(preset.id as WorkspacePresetId);
+                        toast(`已切换至「${preset.label}」模块组合`);
+                      }}
+                    >
+                      一键应用
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          {TOOL_MODULES.map((rawMod) => {
+            const mod = localizeModule(rawMod, locale);
+            const modTools = WEB_TOOLS.filter((t) => t.module === rawMod.id);
+            const enabledCount = modTools.filter((t) => isToolEnabled(t.id)).length;
+            return (
+              <div key={rawMod.id} className="card stack" style={{ gap: 10 }}>
+                <div className="row-wrap" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
+                  <div className="row" style={{ gap: 8 }}>
+                    <span
+                      style={{
+                        width: 8,
+                        height: 8,
+                        borderRadius: 999,
+                        background: `var(--${rawMod.tone})`,
+                      }}
+                    />
+                    <strong style={{ fontSize: 14 }}>{mod.title}</strong>
+                    <Pill tone="neutral" sq mono>
+                      {enabledCount} / {modTools.length}
+                    </Pill>
+                  </div>
+                </div>
+                <div
+                  style={{
+                    display: 'grid',
+                    gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))',
+                    gap: 8,
+                  }}
+                >
+                  {modTools.map((rawT) => {
+                    const t = localizeTool(rawT, locale);
+                    const on = isToolEnabled(rawT.id);
+                    return (
+                      <label
+                        key={rawT.id}
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: 8,
+                          padding: '8px 10px',
+                          borderRadius: 9,
+                          border: '1px solid var(--border)',
+                          background: on ? 'var(--surface-2)' : 'transparent',
+                          opacity: on ? 1 : 0.56,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={on}
+                          onChange={() => toggleToolEnabled(rawT.id)}
+                        />
+                        <div style={{ minWidth: 0, flex: 1 }}>
+                          <div style={{ fontSize: 12.8, fontWeight: 600, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                            {t.shortTitle}
+                          </div>
+                          <div style={{ fontSize: 11, color: 'var(--muted)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                            {t.title}
+                          </div>
+                        </div>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+            );
+          })}
         </div>
       )}
 
@@ -884,6 +1140,131 @@ export const ExtensionsPage: React.FC = () => {
                 </button>
               </div>
             ))}
+          </div>
+        </div>
+      )}
+
+      {/* ==================== PRE-INSTALL PERMISSION REVIEW MODAL ==================== */}
+      {reviewTarget && (
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 95,
+            background: 'rgba(15,23,42,0.58)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: 16,
+          }}
+          onClick={() => setReviewTarget(null)}
+        >
+          <div
+            className="card"
+            style={{ width: 'min(580px, 95vw)', maxHeight: '85vh', overflow: 'auto', margin: 0 }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            {(() => {
+              const { item, isUpgrade, grantedMap } = reviewTarget;
+              const risk = inspectPluginPermissions(item.permissions || []);
+              return (
+                <div className="stack" style={{ gap: 12 }}>
+                  <div className="row-wrap" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
+                    <div className="row" style={{ gap: 8 }}>
+                      <Shield size={16} style={{ color: 'var(--accent)' }} />
+                      <strong style={{ fontSize: 15 }}>
+                        {isUpgrade ? '升级前权限审查' : '安装前权限审查'}
+                      </strong>
+                    </div>
+                    <button type="button" className="btn btn-sm" onClick={() => setReviewTarget(null)}>
+                      <X size={13} /> 关闭
+                    </button>
+                  </div>
+
+                  <div style={{ padding: 10, borderRadius: 10, background: 'var(--surface-2)', border: '1px solid var(--border)' }}>
+                    <div className="row-wrap" style={{ gap: 8 }}>
+                      <strong>{item.name}</strong>
+                      <Pill tone="accent" mono sq>v{item.version}</Pill>
+                      {item.sha256 && <Pill tone="ok" sq>SHA-256 强制校验</Pill>}
+                    </div>
+                    <div className="mono" style={{ fontSize: 11.5, color: 'var(--muted)', marginTop: 4 }}>
+                      {item.id} · {item.author || '扩展源'}
+                    </div>
+                    <div style={{ fontSize: 12.5, color: 'var(--ink-2)', marginTop: 6 }}>{item.description}</div>
+                  </div>
+
+                  {risk.level === 'medium' ? (
+                    <Banner tone="warn">
+                      该扩展声明了 {risk.mediumPerms.length} 项中风险权限（所有扩展均运行在沙盒 iframe 内，永远无法读取加密凭据库）。你可以先取消不需要的权限再安装：
+                    </Banner>
+                  ) : (
+                    <Banner tone="ok">
+                      该扩展仅声明低风险或零敏感权限，不会接触系统文件或网络敏感通道。
+                    </Banner>
+                  )}
+
+                  {(item.permissions || []).length > 0 && (
+                    <div className="stack" style={{ gap: 6 }}>
+                      {(item.permissions || []).map((p) => {
+                        const meta = PLUGIN_PERMISSION_META[p as PluginPermission];
+                        const checked = grantedMap[p] !== false;
+                        return (
+                          <label
+                            key={p}
+                            style={{
+                              display: 'flex',
+                              alignItems: 'flex-start',
+                              gap: 8,
+                              padding: '8px 10px',
+                              borderRadius: 8,
+                              background: 'var(--surface-2)',
+                              cursor: 'pointer',
+                            }}
+                          >
+                            <input
+                              type="checkbox"
+                              style={{ marginTop: 3 }}
+                              checked={checked}
+                              onChange={(e) =>
+                                setReviewTarget((prev) =>
+                                  prev
+                                    ? { ...prev, grantedMap: { ...prev.grantedMap, [p]: e.target.checked } }
+                                    : null,
+                                )
+                              }
+                            />
+                            <div style={{ flex: 1 }}>
+                              <div className="row-wrap" style={{ gap: 6 }}>
+                                <strong style={{ fontSize: 12.8 }}>{meta?.label ?? p}</strong>
+                                <Pill tone={meta?.risk === 'medium' ? 'warn' : 'ok'} sq>
+                                  {meta?.risk === 'medium' ? '中风险' : '低风险'}
+                                </Pill>
+                              </div>
+                              <div style={{ fontSize: 11.5, color: 'var(--muted)', marginTop: 2 }}>
+                                {meta?.description ?? p}
+                              </div>
+                            </div>
+                          </label>
+                        );
+                      })}
+                    </div>
+                  )}
+
+                  <div className="row-wrap" style={{ justifyContent: 'flex-end', gap: 8 }}>
+                    <button type="button" className="btn btn-sm" onClick={() => setReviewTarget(null)}>
+                      取消
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-sm btn-primary"
+                      onClick={() => void handleConfirmReviewedInstall()}
+                    >
+                      <Download size={13} /> 确认{isUpgrade ? '升级' : '安装'}
+                    </button>
+                  </div>
+                </div>
+              );
+            })()}
           </div>
         </div>
       )}

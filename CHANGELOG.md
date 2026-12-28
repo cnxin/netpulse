@@ -2,6 +2,20 @@
 
 本文件记录 **NetPulse** 每个版本的变更内容；GitHub Actions 在检测到版本升级时会自动生成对应标签的 GitHub Release 与全平台产物及校验文件。
 
+## v3.4.0 — 2026-12-28
+
+### 内置只读 MCP 协议服务、活跃网络连接排查、实时表悬停 / Ctrl 冻结与独立隐私说明
+- **内置只读 MCP 协议服务（`netpulse mcp` + 设置页「AI 访问」一键配置卡）**：
+  - `netpulse-cli` 新增纯标准输入输出（stdio JSON-RPC 2.0）的 `netpulse mcp` 子命令，直接向 Claude Code、Cursor、Antigravity 等 AI 客户端开放 11 项严格只读网络诊断与离线分析工具（`netpulse_ping` / `netpulse_tcping` / `netpulse_trace` / `netpulse_tls_inspect` / `netpulse_http_timing` / `netpulse_subnet_calc` / `netpulse_mac_convert` / `netpulse_config_lint` / `netpulse_shark_inspect` / `netpulse_log_filter` / `netpulse_routes_ports`）；
+  - 严格安全隔离：绝不监听网络端口、绝不暴露密码库凭据、SSH/串口执行或任何写操作，HTTP 仅允许 `GET/HEAD`，配置体检返回片段自动脱敏；设置页提供「复制给 AI 的自动配置指令」与 `mcpServers` JSON 一键复制。
+- **跨平台「活跃网络连接与端口排查」页签（`routes_ports.rs` + `SysInfoPage.tsx`）**：
+  - 在「本机网络与 IP 方案」新增「活跃连接」页签，跨 Windows（`netstat -ano` + `tasklist`）、macOS（`lsof -nP -iTCP`）与 Linux（`ss -tunap`）实时枚举并展示本地/远端端点、TCP 状态筛选（`ESTABLISHED` / `CLOSE_WAIT` / `TIME_WAIT` / `SYN`）、PID/进程名与 3 秒静默自动刷新，支持对远端公网/内网 IP 一键跳转 Ping 诊断或归属地查询。
+- **实时表悬停 / 按住 `Ctrl` 冻结显示（`useLiveTablePause.ts`）**：
+  - 在「活跃连接」、「实时 MTR 逐跳统计表」、「NetPulse Shark 实时抓包列表」与「Syslog 实时日志流」统一接入悬停与按住 `Ctrl` 冻结视图机制：鼠标悬停或按住 `Ctrl` 时行位置立即静止便于点选复制，后台采集与统计不丢包、松开后即时同步最新数据。
+- **高频快捷键与独立双语隐私说明（`PRIVACY.md`）**：
+  - 工作台新增 `Ctrl+Tab` / `Ctrl+Shift+Tab` 循环切换已打开标签页，并在设置页新增「快捷键速查」卡片；
+  - 新增中英双语 [PRIVACY.md](PRIVACY.md) 明确零遥测、凭据隔离、MCP 只读边界与全部可选联网请求清单；Android `versionCode` 升级至 `3000140`。
+
 ## v3.3.0 — 2026-12-28
 
 ### 中 / 英双语国际化支持、紧凑 NOC 界面密度模式与英文文档 `README_EN.md`

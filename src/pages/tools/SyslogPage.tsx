@@ -16,6 +16,7 @@ import {
   type SyslogStatus,
 } from '../../services/nativeBridge';
 import { Banner, CopyButton, PageHeader, Pill, StatBox } from '../../components/ui';
+import { useLiveTablePause } from '../../hooks/useLiveTablePause';
 
 const SEV_META: Record<number, { label: string; tone: 'err' | 'warn' | 'accent' | 'neutral' }> = {
   0: { label: 'EMERG', tone: 'err' },
@@ -38,6 +39,8 @@ export const SyslogPage: React.FC = () => {
   const [showParams, setShowParams] = useState(false);
   const [status, setStatus] = useState<SyslogStatus | null>(null);
   const [entries, setEntries] = useState<SyslogEntry[]>([]);
+  const [displayedEntries, setDisplayedEntries] = useState<SyslogEntry[]>([]);
+  const syslogPause = useLiveTablePause();
   const [maxSev, setMaxSev] = useState<number>(7);
   const [kw, setKw] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -118,7 +121,16 @@ export const SyslogPage: React.FC = () => {
     }
   };
 
+  const running = Boolean(status?.running);
+
+  useEffect(() => {
+    if (!running || !syslogPause.paused) {
+      setDisplayedEntries(entries);
+    }
+  }, [entries, running, syslogPause.paused]);
+
   const filtered = useMemo(() => {
+    const src = running && syslogPause.paused ? displayedEntries : entries;
     const q = kw.trim();
     let re: RegExp | null = null;
     if (q) {
@@ -128,7 +140,7 @@ export const SyslogPage: React.FC = () => {
         re = null;
       }
     }
-    return entries
+    return src
       .filter((e) => {
         if (e.severity > maxSev) return false;
         if (!q) return true;
@@ -137,7 +149,7 @@ export const SyslogPage: React.FC = () => {
       })
       .slice()
       .reverse();
-  }, [entries, maxSev, kw]);
+  }, [entries, displayedEntries, running, syslogPause.paused, maxSev, kw]);
 
   const errCount = useMemo(() => entries.filter((e) => e.severity <= 3).length, [entries]);
   const warnCount = useMemo(() => entries.filter((e) => e.severity === 4).length, [entries]);
@@ -151,8 +163,6 @@ export const SyslogPage: React.FC = () => {
     });
     return [head, ...rows].join('\n');
   }, [filtered]);
-
-  const running = Boolean(status?.running);
 
   return (
     <div className="stack">
@@ -284,7 +294,14 @@ export const SyslogPage: React.FC = () => {
 
       <div className="card card-tight">
         <div className="row-wrap" style={{ justifyContent: 'space-between', padding: '12px 16px', borderBottom: '1px solid var(--border)' }}>
-          <strong style={{ fontSize: 13.5 }}>实时日志流（匹配 {filtered.length} / 缓存 {entries.length}）</strong>
+          <div className="row-wrap" style={{ gap: 8, alignItems: 'center' }}>
+            <strong style={{ fontSize: 13.5 }}>实时日志流（匹配 {filtered.length} / 缓存 {entries.length}）</strong>
+            {running && syslogPause.paused && (
+              <Pill tone="warn" sq>
+                {syslogPause.reason === 'ctrl' ? '按住 Ctrl 冻结列表' : '悬停冻结列表（后台持续收包）'}
+              </Pill>
+            )}
+          </div>
           <div className="row" style={{ gap: 6 }}>
             {filtered.length > 0 && (
               <CopyButton text={tsvText} label="复制 TSV" toastMsg="已复制筛选后的日志" />
@@ -305,7 +322,7 @@ export const SyslogPage: React.FC = () => {
           </div>
         ) : (
           <>
-            <div className="table-wrap desktop-only-table">
+            <div className="table-wrap desktop-only-table" {...syslogPause.freezeProps}>
               <table className="np-table">
                 <thead>
                   <tr>

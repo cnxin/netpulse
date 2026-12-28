@@ -973,10 +973,22 @@ export interface ListeningPortRow {
   processName: string;
 }
 
+export interface ActiveConnectionRow {
+  proto: string;
+  localAddr: string;
+  localPort: number;
+  remoteAddr: string;
+  remotePort: number;
+  state: string;
+  pid: number | null;
+  processName: string;
+}
+
 export interface RoutesAndPortsResult {
   os: string;
   routes: RouteRow[];
   listeningPorts: ListeningPortRow[];
+  activeConnections?: ActiveConnectionRow[];
 }
 
 export interface NativeHttpRequest {

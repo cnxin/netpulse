@@ -65,6 +65,7 @@ import { Banner, CopyButton, LatencyChart, PageHeader, Pill, StatBox } from '../
 import { STORAGE_ASSETS_KEY } from '../utils/terminalHelpers';
 import { AnimatedNumber } from '../components/AnimatedNumber';
 import { Tooltip } from '../components/Tooltip';
+import { useLiveTablePause } from '../hooks/useLiveTablePause';
 
 type ExecMode = 'native' | 'browser' | 'agent' | 'cli';
 type ProbeKind = 'ping' | 'tcping' | 'multiping' | 'traceroute';
@@ -416,8 +417,16 @@ export const ProbePage: React.FC = () => {
 
   // Live concurrent MTR / Fast Trace state
   const [mtrHops, setMtrHops] = useState<MtrHopSnapshot[]>([]);
+  const [displayedMtrHops, setDisplayedMtrHops] = useState<MtrHopSnapshot[]>([]);
+  const mtrPause = useLiveTablePause();
   const [mtrMeta, setMtrMeta] = useState<MtrMeta | null>(null);
   const [traceError, setTraceError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!running || !mtrPause.paused) {
+      setDisplayedMtrHops(mtrHops);
+    }
+  }, [mtrHops, running, mtrPause.paused]);
 
   const [agentCfg, setAgentCfg] = useState<AgentConfig>(() => loadAgentConfig());
   const [agentHealth, setAgentHealth] = useState<AgentHealth | null>(null);
@@ -1779,6 +1788,11 @@ export const ProbePage: React.FC = () => {
                 ) : mtrMeta?.cancelled ? (
                   <Pill tone="warn">已暂停 / 停止</Pill>
                 ) : null}
+                {running && mtrPause.paused && (
+                  <Pill tone="warn" sq>
+                    {mtrPause.reason === 'ctrl' ? '按住 Ctrl 冻结视图' : '悬停冻结视图（后台继续统计）'}
+                  </Pill>
+                )}
                 {mtrHops.length > 0 && (
                   <span style={{ fontSize: 11.5, color: 'var(--muted)' }}>点击任意跳可下钻查看 ECMP 与单跳波形</span>
                 )}
@@ -1820,7 +1834,7 @@ export const ProbePage: React.FC = () => {
               </div>
             ) : (
               <>
-                <div className="table-wrap desktop-only-table">
+                <div className="table-wrap desktop-only-table" {...mtrPause.freezeProps}>
                   <table className="np-table">
                     <thead>
                       <tr>
@@ -1839,7 +1853,7 @@ export const ProbePage: React.FC = () => {
                       </tr>
                     </thead>
                     <tbody>
-                      {mtrHops.map((h) => {
+                      {(displayedMtrHops.length > 0 ? displayedMtrHops : mtrHops).map((h) => {
                         const isCulprit = mtrDiagnosis?.culpritHop === h.hop;
                         const isRateLimited = mtrDiagnosis?.rateLimitedHops.includes(h.hop) ?? false;
                         const isJump = mtrDiagnosis?.latencyJumpHop === h.hop;

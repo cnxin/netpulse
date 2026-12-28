@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import { Cpu, Network, Plus, Radio, RefreshCw, Route, Search, Shield, SlidersHorizontal, Trash2, Zap } from 'lucide-react';
+import { Activity, Cpu, Globe, Network, Pause, Play, Plus, Radio, RefreshCw, Route, Search, Shield, SlidersHorizontal, Trash2, Zap } from 'lucide-react';
 import { OUI_VENDORS } from '../../data/reference';
 import {
   isMobileNative,
@@ -18,24 +18,46 @@ import {
 import { readStorage, writeStorage } from '../../utils/format';
 import { Banner, CopyButton, Copyable, PageHeader, Pill, StatBox } from '../../components/ui';
 import { useApp } from '../../context/AppContext';
+import { useLiveTablePause } from '../../hooks/useLiveTablePause';
 
 function ouiVendor(mac: string): string {
   const oui = mac.replace(/[^0-9A-Fa-f]/g, '').toUpperCase().slice(0, 6);
   return OUI_VENDORS[oui] ?? '未知厂商';
 }
 
-type SysTab = 'net' | 'profiles' | 'routes' | 'ports' | 'arp';
+type SysTab = 'net' | 'profiles' | 'routes' | 'ports' | 'conns' | 'arp';
+type ConnStateFilter = 'ALL' | 'ESTABLISHED' | 'CLOSE_WAIT' | 'TIME_WAIT' | 'SYN_SENT';
+
+function isRoutableHost(addr: string): boolean {
+  const clean = addr.trim().replace(/^\[|\]$/g, '');
+  if (!clean || clean === '*' || clean === '0.0.0.0' || clean === '::' || clean === '127.0.0.1' || clean === '::1') {
+    return false;
+  }
+  return true;
+}
+
+function connStateTone(state: string): 'ok' | 'warn' | 'err' | 'accent' | 'neutral' {
+  const s = state.toUpperCase();
+  if (s === 'ESTABLISHED') return 'ok';
+  if (s === 'CLOSE_WAIT' || s === 'SYN_SENT' || s === 'SYN_RECV') return 'warn';
+  if (s === 'CLOSED' || s === 'CLOSING') return 'err';
+  if (s.startsWith('FIN_WAIT') || s === 'TIME_WAIT' || s === 'LAST_ACK') return 'neutral';
+  return 'accent';
+}
 
 const STORAGE_IP_PROFILES = 'np_v3_custom_ip_profiles_v1';
 
 export const SysInfoPage: React.FC = () => {
-  const { toast } = useApp();
+  const { toast, navigate } = useApp();
   const native = isTauriNative();
   const mobileNative = isMobileNative();
   const [tab, setTab] = useState<SysTab>(() => (native ? 'net' : 'profiles'));
   const [info, setInfo] = useState<NativeSystemNetInfo | null>(null);
   const [rp, setRp] = useState<RoutesAndPortsResult | null>(null);
   const [filter, setFilter] = useState('');
+  const [connStateFilter, setConnStateFilter] = useState<ConnStateFilter>('ALL');
+  const [autoRefreshConns, setAutoRefreshConns] = useState(true);
+  const connPause = useLiveTablePause();
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -82,6 +104,24 @@ export const SysInfoPage: React.FC = () => {
     void load();
   }, [load]);
 
+  // Silent 3s auto-refresh for Active Connections tab; freezes cleanly while hovering or holding Ctrl
+  useEffect(() => {
+    if (!native || tab !== 'conns' || !autoRefreshConns || connPause.paused) return;
+    let alive = true;
+    const timer = window.setInterval(() => {
+      void nativeBridge
+        .routesAndPorts()
+        .then((nextRp) => {
+          if (alive) setRp(nextRp);
+        })
+        .catch(() => {});
+    }, 3000);
+    return () => {
+      alive = false;
+      window.clearInterval(timer);
+    };
+  }, [native, tab, autoRefreshConns, connPause.paused]);
+
   const kw = filter.trim().toLowerCase();
 
   const filteredRoutes = useMemo(() => {
@@ -108,6 +148,43 @@ export const SysInfoPage: React.FC = () => {
         String(p.pid ?? '').includes(kw),
     );
   }, [rp, kw]);
+
+  const activeConnections = useMemo(() => rp?.activeConnections ?? [], [rp]);
+
+  const connStateCounts = useMemo(() => {
+    const counts = { ALL: activeConnections.length, ESTABLISHED: 0, CLOSE_WAIT: 0, TIME_WAIT: 0, SYN_SENT: 0 };
+    for (const c of activeConnections) {
+      const s = c.state.toUpperCase();
+      if (s === 'ESTABLISHED') counts.ESTABLISHED += 1;
+      else if (s === 'CLOSE_WAIT') counts.CLOSE_WAIT += 1;
+      else if (s === 'TIME_WAIT') counts.TIME_WAIT += 1;
+      else if (s === 'SYN_SENT' || s === 'SYN_RECV') counts.SYN_SENT += 1;
+    }
+    return counts;
+  }, [activeConnections]);
+
+  const filteredConns = useMemo(() => {
+    return activeConnections.filter((c) => {
+      if (connStateFilter !== 'ALL') {
+        const s = c.state.toUpperCase();
+        if (connStateFilter === 'SYN_SENT') {
+          if (s !== 'SYN_SENT' && s !== 'SYN_RECV') return false;
+        } else if (s !== connStateFilter) {
+          return false;
+        }
+      }
+      if (!kw) return true;
+      return (
+        c.localAddr.toLowerCase().includes(kw) ||
+        String(c.localPort).includes(kw) ||
+        c.remoteAddr.toLowerCase().includes(kw) ||
+        String(c.remotePort).includes(kw) ||
+        c.state.toLowerCase().includes(kw) ||
+        c.processName.toLowerCase().includes(kw) ||
+        String(c.pid ?? '').includes(kw)
+      );
+    });
+  }, [activeConnections, connStateFilter, kw]);
 
   const filteredArp = useMemo(() => {
     if (!info) return [];
@@ -301,6 +378,9 @@ export const SysInfoPage: React.FC = () => {
               <button type="button" className={`seg-btn${tab === 'ports' ? ' active' : ''}`} onClick={() => setTab('ports')}>
                 <Radio size={13} /> 监听端口与进程 ({rp?.listeningPorts.length ?? 0})
               </button>
+              <button type="button" className={`seg-btn${tab === 'conns' ? ' active' : ''}`} onClick={() => setTab('conns')}>
+                <Activity size={13} /> 活跃连接 ({activeConnections.length})
+              </button>
               <button type="button" className={`seg-btn${tab === 'arp' ? ' active' : ''}`} onClick={() => setTab('arp')}>
                 <Cpu size={13} /> ARP 邻接表 ({info.arpEntries.length})
               </button>
@@ -445,6 +525,133 @@ export const SysInfoPage: React.FC = () => {
                           <td className="mono" style={{ fontWeight: 600 }}>{p.processName}</td>
                         </tr>
                       ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          )}
+
+          {tab === 'conns' && (
+            <div className="card card-tight" {...connPause.freezeProps}>
+              <div
+                className="row-wrap"
+                style={{
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  gap: 8,
+                  padding: '10px 14px',
+                  borderBottom: '1px solid var(--border)',
+                }}
+              >
+                <div className="row-wrap" style={{ gap: 6 }}>
+                  {(
+                    [
+                      ['ALL', `全部 (${connStateCounts.ALL})`],
+                      ['ESTABLISHED', `ESTABLISHED (${connStateCounts.ESTABLISHED})`],
+                      ['CLOSE_WAIT', `CLOSE_WAIT (${connStateCounts.CLOSE_WAIT})`],
+                      ['TIME_WAIT', `TIME_WAIT (${connStateCounts.TIME_WAIT})`],
+                      ['SYN_SENT', `SYN (${connStateCounts.SYN_SENT})`],
+                    ] as const
+                  ).map(([st, label]) => (
+                    <button
+                      key={st}
+                      type="button"
+                      className={`chip${connStateFilter === st ? ' active' : ''}`}
+                      onClick={() => setConnStateFilter(st)}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+                <div className="row-wrap" style={{ gap: 6, alignItems: 'center' }}>
+                  {autoRefreshConns && connPause.paused ? (
+                    <Pill tone="warn" sq>
+                      {connPause.reason === 'ctrl'
+                        ? '按住 Ctrl 冻结中'
+                        : connPause.reason === 'hover'
+                          ? '鼠标悬停已冻结'
+                          : '已手动暂停'}
+                    </Pill>
+                  ) : autoRefreshConns ? (
+                    <Pill tone="ok" sq>3s 自动刷新（悬停/Ctrl 冻结）</Pill>
+                  ) : (
+                    <Pill tone="neutral" sq>已暂停刷新</Pill>
+                  )}
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => setAutoRefreshConns((v) => !v)}
+                  >
+                    {autoRefreshConns ? <Pause size={12} /> : <Play size={12} />}
+                    {autoRefreshConns ? '暂停刷新' : '继续刷新'}
+                  </button>
+                </div>
+              </div>
+
+              {filteredConns.length === 0 ? (
+                <div className="empty-state">
+                  {activeConnections.length === 0
+                    ? '当前未检测到活跃 TCP 连接（部分系统进程需管理员权限可见）'
+                    : '当前状态或关键字筛选下无匹配连接'}
+                </div>
+              ) : (
+                <div className="table-wrap">
+                  <table className="np-table">
+                    <thead>
+                      <tr>
+                        <th>状态</th>
+                        <th>本地端点</th>
+                        <th>远端端点</th>
+                        <th>PID</th>
+                        <th>进程名</th>
+                        <th style={{ width: 132 }}>快捷排查</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {filteredConns.map((c, i) => {
+                        const canProbe = isRoutableHost(c.remoteAddr);
+                        return (
+                          <tr key={`${c.localAddr}:${c.localPort}-${c.remoteAddr}:${c.remotePort}-${c.pid ?? 'x'}-${i}`}>
+                            <td>
+                              <Pill tone={connStateTone(c.state)} sq mono>{c.state}</Pill>
+                            </td>
+                            <td className="mono">
+                              {c.localAddr}
+                              <span style={{ color: 'var(--muted)' }}>:{c.localPort}</span>
+                            </td>
+                            <td className="mono">
+                              <Copyable value={`${c.remoteAddr}:${c.remotePort}`} label="已复制远端地址" />
+                            </td>
+                            <td className="mono" style={{ color: 'var(--muted)' }}>{c.pid ?? '—'}</td>
+                            <td className="mono" style={{ fontWeight: 600 }}>{c.processName}</td>
+                            <td>
+                              {canProbe ? (
+                                <div className="row" style={{ gap: 4 }}>
+                                  <button
+                                    type="button"
+                                    className="btn btn-sm"
+                                    onClick={() => navigate('/probe', { query: c.remoteAddr })}
+                                    title={`Ping / 诊断 ${c.remoteAddr}`}
+                                  >
+                                    <Activity size={12} /> Ping
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className="btn btn-sm"
+                                    onClick={() => navigate('/tools/ip-geo', { query: c.remoteAddr })}
+                                    title={`查询 ${c.remoteAddr} 归属地与 ASN`}
+                                  >
+                                    <Globe size={12} /> 归属地
+                                  </button>
+                                </div>
+                              ) : (
+                                <span style={{ fontSize: 12, color: 'var(--muted)' }}>本机回环</span>
+                              )}
+                            </td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>

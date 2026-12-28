@@ -1,11 +1,14 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  Bot,
   Copy,
   Download,
   ExternalLink,
   FolderOpen,
+  Keyboard,
   RefreshCw,
   RotateCw,
+  Shield,
   ShieldCheck,
   Smartphone,
   Square,
@@ -43,6 +46,54 @@ function fmtBytes(n: number): string {
   if (n >= 1024) return `${(n / 1024).toFixed(1)} KB`;
   return `${n} B`;
 }
+
+const MCP_CONFIG_JSON = JSON.stringify(
+  {
+    mcpServers: {
+      netpulse: {
+        command: 'netpulse',
+        args: ['mcp'],
+      },
+    },
+  },
+  null,
+  2,
+);
+
+const MCP_AI_PROMPT_ZH = `请将本地的 NetPulse 只读 MCP 服务器注册到当前 AI 客户端的 MCP 配置中，配置如下：
+\`\`\`json
+${MCP_CONFIG_JSON}
+\`\`\`
+如果 \`netpulse\` 不在系统 PATH 中，请替换为我本机 \`netpulse\` CLI 可执行文件的绝对路径。该服务仅提供只读网络诊断与离线分析工具（Ping / TCPing / 路由追踪 / TLS / HTTP 耗时 / 子网与 MAC 计算 / 配置安全体检 / PCAP 摘要 / 大日志过滤 / 本机路由端口与活跃连接），不触碰密码库、SSH 执行或系统写入。`;
+
+const MCP_AI_PROMPT_EN = `Please register the local read-only NetPulse MCP server in this AI client's MCP configuration:
+\`\`\`json
+${MCP_CONFIG_JSON}
+\`\`\`
+If \`netpulse\` is not in PATH, replace \`"netpulse"\` with the absolute path to my local \`netpulse\` CLI binary. This server exposes strictly read-only diagnostics and offline engineering tools (ping, tcping, trace, TLS, HTTP timing, subnet/MAC calc, config lint, PCAP summary, large log search, local routes/ports/connections) with zero Vault, SSH, or write access.`;
+
+const MCP_TOOLS_SUMMARY = [
+  'netpulse_ping',
+  'netpulse_tcping',
+  'netpulse_trace',
+  'netpulse_tls_inspect',
+  'netpulse_http_timing',
+  'netpulse_subnet_calc',
+  'netpulse_mac_convert',
+  'netpulse_config_lint',
+  'netpulse_shark_inspect',
+  'netpulse_log_filter',
+  'netpulse_routes_ports',
+];
+
+const KEYBOARD_SHORTCUTS: Array<{ keys: string; zh: string; en: string }> = [
+  { keys: 'Ctrl / ⌘ + K', zh: '打开全局命令面板（搜工具、IP、域名、端口）', en: 'Open command palette (tools, IPs, domains, ports)' },
+  { keys: 'Ctrl / ⌘ + T', zh: '新建自由工作台标签页', en: 'Open a new workspace tab' },
+  { keys: 'Ctrl + Tab / Shift+Tab', zh: '正序 / 逆序循环切换已打开标签页', en: 'Cycle forward / backward through open tabs' },
+  { keys: 'Alt + 1..9', zh: '直达第 1–9 个工作台标签页', en: 'Jump directly to tab 1–9' },
+  { keys: '悬停 / 按住 Ctrl', zh: '冻结活跃连接、MTR、抓包与 Syslog 实时表刷新', en: 'Freeze live tables (Connections, MTR, Shark, Syslog)' },
+  { keys: 'F2 / Ctrl+F / Alt+拖拽', zh: '文本编辑器书签、查找替换与列块选择', en: 'Text editor bookmarks, find/replace & column select' },
+];
 
 function applyMirrorToUrl(officialUrl: string, mirrorPrefix: string): string {
   const p = mirrorPrefix.trim();
@@ -763,20 +814,145 @@ export const SettingsPage: React.FC = () => {
         </div>
       </FileDropZone>
 
+      {/* AI Access (Read-Only MCP Server) */}
+      <div className="card">
+        <div className="row-wrap" style={{ justifyContent: 'space-between', alignItems: 'flex-start', gap: 10, marginBottom: 10 }}>
+          <div style={{ minWidth: 0, flex: '1 1 260px' }}>
+            <div className="row-wrap" style={{ gap: 8, alignItems: 'center' }}>
+              <Bot size={16} style={{ color: 'var(--accent)' }} />
+              <span style={{ fontWeight: 700, fontSize: 15 }}>
+                {tr(locale, 'AI 访问 (MCP 只读协议)', 'AI Access (Read-Only MCP)')}
+              </span>
+              <Pill tone="ok" sq>{tr(locale, '仅只读诊断', 'Read-Only')}</Pill>
+              <Pill sq mono>netpulse mcp</Pill>
+            </div>
+            <div style={{ fontSize: 12, color: 'var(--muted)', marginTop: 4, lineHeight: 1.55 }}>
+              {tr(
+                locale,
+                '内置标准 stdio JSON-RPC 2.0 MCP 服务，供 Claude Code、Cursor、Antigravity 等 AI 助手直接调用本机诊断与离线分析工具。严格只读边界：绝不暴露密码库凭据、SSH/串口执行、网卡改配或磁盘写入，配置体检片段自动脱敏。',
+                'Built-in stdio JSON-RPC 2.0 MCP server for Claude Code, Cursor, Antigravity and other AI clients. Strictly read-only: zero Vault credentials, zero SSH/serial execution, zero NIC or disk writes, with automatic secret redaction.',
+              )}
+            </div>
+          </div>
+          <div className="row-wrap" style={{ gap: 6 }}>
+            <button
+              type="button"
+              className="btn btn-primary btn-sm"
+              onClick={() =>
+                void handleCopyUrl(
+                  locale === 'en' ? MCP_AI_PROMPT_EN : MCP_AI_PROMPT_ZH,
+                  tr(locale, '给 AI 的自动配置指令', 'AI setup prompt'),
+                )
+              }
+            >
+              <Copy size={13} />
+              {tr(locale, '复制给 AI 的自动配置指令', 'Copy AI Setup Prompt')}
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => void handleCopyUrl(MCP_CONFIG_JSON, 'mcpServers JSON')}
+            >
+              <Copy size={13} />
+              {tr(locale, '复制 mcpServers JSON', 'Copy JSON')}
+            </button>
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => void handleCopyUrl('netpulse mcp', 'netpulse mcp')}
+            >
+              <Copy size={13} />
+              netpulse mcp
+            </button>
+          </div>
+        </div>
+
+        <pre
+          className="code-block"
+          style={{ fontSize: 11.5, margin: '0 0 10px 0', overflowX: 'auto' }}
+        >
+          {MCP_CONFIG_JSON}
+        </pre>
+
+        <div className="row-wrap" style={{ gap: 6 }}>
+          {MCP_TOOLS_SUMMARY.map((name) => (
+            <Pill key={name} sq mono>
+              {name}
+            </Pill>
+          ))}
+        </div>
+      </div>
+
+      {/* Keyboard Shortcuts Reference */}
+      <div className="card">
+        <div className="row-wrap" style={{ gap: 8, alignItems: 'center', marginBottom: 10 }}>
+          <Keyboard size={16} style={{ color: 'var(--accent)' }} />
+          <span style={{ fontWeight: 700, fontSize: 15 }}>
+            {tr(locale, '快捷键速查', 'Keyboard Shortcuts')}
+          </span>
+        </div>
+        <div className="grid-2" style={{ gap: 8 }}>
+          {KEYBOARD_SHORTCUTS.map((item) => (
+            <div
+              key={item.keys}
+              className="row-wrap"
+              style={{
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                gap: 8,
+                padding: '8px 10px',
+                borderRadius: 8,
+                border: '1px solid var(--border)',
+                background: 'var(--surface-2)',
+              }}
+            >
+              <span style={{ fontSize: 12.2, color: 'var(--ink-2)' }}>
+                {locale === 'en' ? item.en : item.zh}
+              </span>
+              <kbd
+                className="mono"
+                style={{
+                  fontSize: 11.2,
+                  padding: '2px 7px',
+                  borderRadius: 6,
+                  border: '1px solid var(--border)',
+                  background: 'var(--surface)',
+                  color: 'var(--ink)',
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                {item.keys}
+              </kbd>
+            </div>
+          ))}
+        </div>
+      </div>
+
       <div className="card">
         <div className="row-wrap" style={{ justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
           <div>
-            <div style={{ fontWeight: 700, fontSize: 14 }}>关于 NetPulse</div>
+            <div style={{ fontWeight: 700, fontSize: 14 }}>{tr(locale, '关于 NetPulse', 'About NetPulse')}</div>
             <div style={{ fontSize: 12, color: 'var(--muted)', marginTop: 3 }}>
               {native
-                ? `版本 v${runtime?.appVersion ?? WEB_VERSION.replace(/^v/, '')} · ${runtime ? `${runtime.os}/${runtime.arch}` : '桌面/移动客户端'} · MIT 开源协议`
-                : `版本 ${WEB_VERSION} · 纯静态 Web 模式 · MIT 开源协议`}
+                ? `v${runtime?.appVersion ?? WEB_VERSION.replace(/^v/, '')} · ${runtime ? `${runtime.os}/${runtime.arch}` : tr(locale, '桌面/移动客户端', 'Desktop / Mobile')} · MIT`
+                : `${WEB_VERSION} · ${tr(locale, '纯静态 Web 模式', 'Static Web Mode')} · MIT`}
             </div>
           </div>
-          <a href={REPO_URL} target="_blank" rel="noreferrer" className="btn btn-sm">
-            <ExternalLink size={13} />
-            GitHub 仓库
-          </a>
+          <div className="row-wrap" style={{ gap: 6 }}>
+            <a
+              href={`${REPO_URL}/blob/v3/PRIVACY.md`}
+              target="_blank"
+              rel="noreferrer"
+              className="btn btn-sm"
+            >
+              <Shield size={13} />
+              {tr(locale, '隐私说明 (PRIVACY.md)', 'Privacy Policy')}
+            </a>
+            <a href={REPO_URL} target="_blank" rel="noreferrer" className="btn btn-sm">
+              <ExternalLink size={13} />
+              {tr(locale, 'GitHub 仓库', 'GitHub')}
+            </a>
+          </div>
         </div>
       </div>
     </div>

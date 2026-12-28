@@ -59,6 +59,7 @@ import { NpDataTable } from '../../components/NpDataTable';
 import { Tooltip } from '../../components/Tooltip';
 import { useApp } from '../../context/AppContext';
 import { useTabScope } from '../../context/TabScopeContext';
+import { useLiveTablePause } from '../../hooks/useLiveTablePause';
 
 type CaptureMode = 'local' | 'ssh' | 'offline' | 'builder';
 
@@ -203,6 +204,8 @@ export const SharkPage: React.FC = () => {
   const [statusMsg, setStatusMsg] = useState<string>('');
   const [error, setError] = useState<string | null>(null);
   const [packets, setPackets] = useState<SharkPacketSummary[]>([]);
+  const [displayedPackets, setDisplayedPackets] = useState<SharkPacketSummary[]>([]);
+  const sharkPause = useLiveTablePause();
   const [dropped, setDropped] = useState(0);
   const [autoScroll, setAutoScroll] = useState(true);
   const [showStats, setShowStats] = useState(false);
@@ -274,15 +277,22 @@ export const SharkPage: React.FC = () => {
   }, [tabScope, capturing, packets.length]);
 
   useEffect(() => {
-    if (autoScroll && capturing && listBoxRef.current) {
+    if (!capturing || !sharkPause.paused) {
+      setDisplayedPackets(packets);
+    }
+  }, [packets, capturing, sharkPause.paused]);
+
+  useEffect(() => {
+    if (autoScroll && capturing && !sharkPause.paused && listBoxRef.current) {
       listBoxRef.current.scrollTop = listBoxRef.current.scrollHeight;
     }
-  }, [packets.length, autoScroll, capturing]);
+  }, [displayedPackets.length, autoScroll, capturing, sharkPause.paused]);
 
   const filteredPackets = useMemo(() => {
-    if (!displayFilter.trim()) return packets;
-    return packets.filter((p) => matchesSharkFilter(p, displayFilter));
-  }, [packets, displayFilter]);
+    const src = capturing && sharkPause.paused ? displayedPackets : packets;
+    if (!displayFilter.trim()) return src;
+    return src.filter((p) => matchesSharkFilter(p, displayFilter));
+  }, [packets, displayedPackets, capturing, sharkPause.paused, displayFilter]);
 
   const stats = useMemo(() => summarizeSharkPackets(filteredPackets), [filteredPackets]);
   const colasoft = useMemo(() => analyzeSharkColasoft(filteredPackets), [filteredPackets]);
@@ -2143,7 +2153,12 @@ export const SharkPage: React.FC = () => {
             </button>
           </div>
 
-          <div className="row-wrap" style={{ gap: 6 }}>
+          <div className="row-wrap" style={{ gap: 6, alignItems: 'center' }}>
+            {capturing && sharkPause.paused && (
+              <Pill tone="warn" sq>
+                {sharkPause.reason === 'ctrl' ? '按住 Ctrl 冻结列表' : '悬停冻结列表（后台持续抓包）'}
+              </Pill>
+            )}
             <button
               type="button"
               className="btn btn-primary btn-sm"
@@ -2210,6 +2225,7 @@ export const SharkPage: React.FC = () => {
           </div>
         )}
 
+        <div {...sharkPause.freezeProps}>
         {tableView === 'packets' ? (
           <NpDataTable
             data={filteredPackets}
@@ -2246,6 +2262,7 @@ export const SharkPage: React.FC = () => {
             emptyText="暂无会话流可聚合。"
           />
         )}
+        </div>
       </FileDropZone>
 
       {/* Pane 2 & Pane 3: Protocol Tree + Hex / ASCII Inspector */}

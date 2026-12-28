@@ -1,4 +1,5 @@
 mod commands;
+mod mcp;
 mod output;
 mod tui;
 
@@ -512,6 +513,9 @@ enum Commands {
         #[command(subcommand)]
         action: SharkAction,
     },
+
+    /// 启动内置只读 MCP 协议服务（stdio JSON-RPC 2.0，供 Claude Code / Cursor / Antigravity 等 AI 客户端直接调用诊断工具）
+    Mcp,
 }
 
 #[derive(Subcommand)]
@@ -1095,6 +1099,7 @@ async fn main() {
         Some(Commands::Shark { action }) => match action {
             SharkAction::Inspect { path } => commands::cmd_shark_inspect(printer, path),
         },
+        Some(Commands::Mcp) => mcp::run_mcp_server().await,
     };
 
     std::process::exit(code);

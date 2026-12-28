@@ -1122,6 +1122,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
         return;
       }
+      // Ctrl+Tab / Ctrl+Shift+Tab cycles open workspace tabs (skip if typing inside xterm canvas)
+      if (e.ctrlKey && !e.metaKey && !e.altKey && e.key === 'Tab') {
+        const el = document.activeElement as HTMLElement | null;
+        if (el?.classList.contains('xterm-helper-textarea')) return;
+        const tabs = openTabsRef.current;
+        if (tabs.length > 1) {
+          e.preventDefault();
+          const curIdx = Math.max(0, tabs.findIndex((t) => t.id === activeTabIdRef.current));
+          const delta = e.shiftKey ? -1 : 1;
+          const next = tabs[(curIdx + delta + tabs.length) % tabs.length];
+          if (next) activateTab(next.id);
+        }
+        return;
+      }
       // Ctrl/Cmd + T opens a fresh free-choice New Tab (skip if typing inside xterm canvas)
       if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 't') {
         const el = document.activeElement as HTMLElement | null;

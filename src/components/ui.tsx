@@ -110,6 +110,7 @@ export const ToolGlyph: React.FC<{ id: string; size?: number }> = ({ id, size = 
     case 'assets': return <Server {...p} />;
     case 'wifi-info': return <Wifi {...p} />;
     case 'terminal': return <Terminal {...p} />;
+    case 'topology': return <Waypoints {...p} />;
     case 'shark': return <Waves {...p} />;
     case 'cutover-ops': return <ClipboardCheck {...p} />;
     case 'net-checkup': return <ShieldCheck {...p} />;

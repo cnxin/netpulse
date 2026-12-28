@@ -13,7 +13,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/cnxin/netpulse/releases/latest"><img src="https://img.shields.io/badge/release-v3.4.0-2563eb?style=flat-square" alt="Release v3.4.0" /></a>
+  <a href="https://github.com/cnxin/netpulse/releases/latest"><img src="https://img.shields.io/badge/release-v3.5.0-2563eb?style=flat-square" alt="Release v3.5.0" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-10b981?style=flat-square" alt="MIT License" /></a>
   <img src="https://img.shields.io/badge/engine-Rust%20%2B%20Tauri%20v2-f97316?style=flat-square" alt="Rust + Tauri v2" />
   <img src="https://img.shields.io/badge/platforms-Win%20%7C%20macOS%20%7C%20Linux%20%7C%20Android%20%7C%20iOS%20%7C%20CLI-6366f1?style=flat-square" alt="Cross-Platform" />
@@ -21,7 +21,7 @@
 
 <p align="center">
   Built with <strong>Rust (Tokio) + Tauri v2 + Unified React 18 / TypeScript</strong> from a single codebase, delivering <strong>5 native GUI platforms + Static Web + Headless CLI / 9-Tab Interactive TUI</strong>.<br />
-  Ships with <strong>48 built-in network &amp; NetOps tools</strong>, a <strong>sandboxed plugin platform</strong>, an <strong>official CodeMirror 6 Text &amp; Config Editor</strong>, bilingual UI (<code>简体中文 / English</code>) &amp; Compact NOC density mode — 100% local execution, zero telemetry.
+  Ships with <strong>49 built-in network &amp; NetOps tools</strong>, a <strong>sandboxed plugin platform</strong>, an <strong>official CodeMirror 6 Text &amp; Config Editor</strong>, interactive <strong>LLDP/CDP/SNMP Topology Discovery</strong>, bilingual UI (<code>简体中文 / English</code>) &amp; Compact NOC density mode — 100% local execution, zero telemetry.
 </p>
 
 <p align="center">

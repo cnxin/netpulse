@@ -20,6 +20,7 @@ pub mod sysinfo;
 pub mod syslog;
 pub mod terminal;
 pub mod tls_cert;
+pub mod topology;
 pub mod twamp;
 pub mod wifi;
 pub mod wol_pmtud;

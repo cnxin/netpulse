@@ -2,6 +2,23 @@
 
 本文件记录 **NetPulse** 每个版本的变更内容；GitHub Actions 在检测到版本升级时会自动生成对应标签的 GitHub Release 与全平台产物及校验文件。
 
+## v3.5.0 — 2026-12-28
+
+### 运维终端永久常驻防断开、桌面独立终端窗口弹出、一键获取网络邻居与交互式网络拓扑发现
+- **彻底解决终端切页/返回断开问题：主窗口永久常驻终端层 + 返回保护（`App.tsx` + `AppContext.tsx` + `Layout.tsx` + `TerminalPage.tsx`）**：
+  - 修复 `goBackInternal()` 与浏览器/鼠标/安卓返回手势（`popstate`）绕过活跃会话保护、直接覆写并卸载当前终端标签的缺陷；
+  - 将 `<TerminalPage />` 提升为应用级永久 Keep-Alive 常驻容器，无论点击左上角返回箭头、侧边栏、移动端底栏还是系统返回手势，终端仅在后台隐藏保活，绝不卸载组件或触发 `termClose`，顶栏与侧栏持续显示「终端 · N 在线」一键回切胶囊。
+- **桌面端一键弹出独立终端窗口 + Rust 会话环形缓冲无感热附着（`terminal.rs` + `src-tauri/src/lib.rs` + `capabilities/default.json`）**：
+  - Rust 侧为每条 SSH / Telnet / 串口 / 本地 Shell 会话引入 512 KB 环形输出缓冲与多订阅者事件分发器（`TermSessionHub`），新增 `native_term_list_sessions`、`native_term_attach` 与 `native_term_detach` 接口；
+  - 新增桌面端 Tauri 原生多窗口命令 `native_open_terminal_window` 与 `native_focus_main_window`：在终端页点击 **「弹出独立窗口」** 或会话标签右侧弹出图标，即可拉起无主侧边栏干扰的独立终端窗口，自动回放历史滚屏并实时接管在线会话，全程不断线、支持双屏并行运维；修复关闭独立终端窗口时误触发「最小化到托盘」的问题。
+- **运维终端内置「一键获取邻居（LLDP / CDP）」与跳连联动（`TerminalPage.tsx` + `terminalHelpers.ts`）**：
+  - 连上设备后点击 **「获取邻居」**，支持自动识别厂商（华三 / 华为 / 思科 / 锐捷 / Juniper / Linux）并只读采集 LLDP / CDP 邻居（自动翻页处理 `--More--`），或直接零命令入侵解析当前终端屏幕输出；
+  - 展示结构化邻居表（本端端口 ↔ 对端设备 / 对端端口 / 管理 IP / 平台型号），支持一键 **SSH / Telnet 跳连**对端设备、复制 Markdown，或一键 **「送入拓扑图」**（支持从独立终端窗口跨窗推送至主窗口）；同步为华为、思科与 Linux 快捷按钮组补齐 `LLDP / CDP 邻居` 预设按钮。
+- **全新内置工具「网络拓扑发现（LLDP / CDP / SNMP）」（`TopologyPage.tsx` + `topologyEngine.ts` + `topology.rs`）**：
+  - 支持 **3 种数据源融合建图**：① 多厂商 LLDP / CDP 离线文本逐台粘贴拼接（Web / 桌面 / 移动全端可用，内置 11 节点企业园区三层演示拓扑）、② 原生 **SNMP v1/v2c/v3 多跳自动发现**（自动遍历 `LLDP-MIB`、`lldpRemManAddrTable` 与 `CDP-MIB`，支持 1–3 跳 BFS 递归爬网）、③ 原生 **SSH / Telnet 批量多跳邻居采集**（支持跳板机）；
+  - 交互式矢量画布支持核心→汇聚→接入自动分层与环形分布切换、自由拖拽任意节点与缩放平移、双端互报自动去重与多条平行上行链路弧线分离、速率线宽与聚合口虚线标识、节点点击一键跳转 SSH / Ping / SNMP 及隐私模式 IP 脱敏；
+  - 支持导出 **矢量 SVG、2x 高清 PNG、Draw.io (`.drawio` XML)、Mermaid (`graph TD`) 与 JSON 拓扑快照**；同步升级至 `v3.5.0`（49 项内置工具 + Android `versionCode: 3000150`）。
+
 ## v3.4.0 — 2026-12-28
 
 ### 内置只读 MCP 协议服务、活跃网络连接排查、实时表悬停 / Ctrl 冻结与独立隐私说明

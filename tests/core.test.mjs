@@ -144,6 +144,14 @@ import {
   buildWorkspaceBackup,
   scrubSensitiveFields,
 } from '../src/utils/workspaceBackup.ts';
+import {
+  buildDemoEnterpriseTopology,
+  buildTopologyGraph,
+  exportTopologyDrawioXml,
+  exportTopologyMermaid,
+  exportTopologySvg,
+  parseNeighborText,
+} from '../src/utils/topologyEngine.ts';
 
 describe('subnet math', () => {
   it('computes IPv4 CIDR, RFC 3021 /31, and /32', () => {
@@ -406,7 +414,8 @@ describe('neteng offline helpers (v1.1.0)', () => {
     assert.ok(html.includes('&lt;script&gt;'));
     assert.ok(!html.includes('<script>x</script>'));
     assert.equal(TOOL_MODULES.length, 6);
-    assert.equal(WEB_TOOLS.length, 47);
+    assert.equal(WEB_TOOLS.length, 48);
+    assert.ok(WEB_TOOLS.some((t) => t.id === 'topology' && t.mode === 'hybrid'), 'missing hybrid tool: topology');
     assert.ok(WEB_TOOLS.some((t) => t.id === 'log-workbench' && t.mode === 'hybrid'), 'missing hybrid tool: log-workbench');
     assert.ok(WEB_TOOLS.some((t) => t.id === 'text-editor' && t.mode === 'hybrid'), 'missing hybrid tool: text-editor');
     for (const id of [
@@ -1319,7 +1328,70 @@ describe('Qianyue / Colasoft / EverEdit / UltraEdit iteration utilities', () => 
     assert.equal(mergedWifi.current.txRateMbps, 866);
   });
 
-  it('provides complete English i18n translations for all 6 modules and all 47 tools', () => {
+  it('parses multi-vendor LLDP/CDP outputs, deduplicates reciprocal links, and exports SVG/Mermaid/Draw.io', () => {
+    const h3cVerbose = `
+<SW-CORE-01>display lldp neighbor-information verbose
+LLDP neighbor-information of port 24[GigabitEthernet1/0/24]:
+LLDP neighbor index : 1
+Chassis ID          : 3891-d5aa-1100
+Port ID             : Ten-GigabitEthernet1/0/49
+System name         : SW-AGG-01
+System description  : H3C Comware Platform Software
+Management address  : 10.10.1.1
+`;
+    const r1 = parseNeighborText(h3cVerbose);
+    assert.equal(r1.detectedVendor, 'h3c');
+    assert.equal(r1.detectedLocalDevice, 'SW-CORE-01');
+    assert.equal(r1.neighbors.length, 1);
+    assert.equal(r1.neighbors[0].localPort, 'GE1/0/24');
+    assert.equal(r1.neighbors[0].remotePort, 'XGE1/0/49');
+    assert.equal(r1.neighbors[0].remoteIp, '10.10.1.1');
+
+    const huaweiBrief = `
+<SW-AGG-01>display lldp neighbor brief
+Local Intf          Neighbor Dev             Neighbor Intf             Exptime(s)
+XGE1/0/49           SW-CORE-01               GE1/0/24                  110
+GE0/0/12            SW-ACC-3F                GE0/0/48                  95
+`;
+    const r2 = parseNeighborText(huaweiBrief);
+    assert.equal(r2.detectedVendor, 'huawei');
+    assert.equal(r2.neighbors.length, 2);
+
+    const ciscoCdp = `
+SW-ACC-3F#show cdp neighbors detail
+-------------------------
+Device ID: AP-3F-01.corp.local
+Entry address(es):
+  IP address: 10.10.3.15
+Platform: cisco AIR-AP2802I,  Capabilities: Trans-Bridge
+Interface: GigabitEthernet0/0/1,  Port ID (outgoing port): GigabitEthernet0
+`;
+    const r3 = parseNeighborText(ciscoCdp);
+    assert.equal(r3.detectedVendor, 'cisco');
+    assert.equal(r3.neighbors.length, 1);
+    assert.equal(r3.neighbors[0].protocol, 'CDP');
+    assert.equal(r3.neighbors[0].remoteIp, '10.10.3.15');
+
+    // Merge all 3 devices: SW-CORE-01 <-> SW-AGG-01 reciprocal pair MUST collapse into 1 link
+    const graph = buildTopologyGraph([...r1.neighbors, ...r2.neighbors, ...r3.neighbors]);
+    assert.equal(graph.nodes.length, 4);
+    assert.equal(graph.links.length, 3);
+
+    const demo = buildDemoEnterpriseTopology();
+    assert.equal(demo.nodes.length, 11);
+    assert.ok(demo.links.length >= 12);
+    const svg = exportTopologySvg(demo, { privacy: true });
+    assert.ok(svg.startsWith('<svg '));
+    assert.ok(!svg.includes('10.10.0.11'), 'privacy mode must mask management IPs in SVG');
+    const mm = exportTopologyMermaid(demo, true);
+    assert.ok(mm.startsWith('graph TD'));
+    assert.ok(!mm.includes('10.10.0.11'));
+    const drawio = exportTopologyDrawioXml(demo, false);
+    assert.ok(drawio.includes('<mxfile '));
+    assert.ok(drawio.includes('SW-CORE-01'));
+  });
+
+  it('provides complete English i18n translations for all 6 modules and all 48 tools', () => {
     assert.equal(tr('zh-CN', '设置', 'Settings'), '设置');
     assert.equal(tr('en', '设置', 'Settings'), 'Settings');
     for (const m of TOOL_MODULES) {

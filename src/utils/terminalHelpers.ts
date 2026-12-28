@@ -130,7 +130,8 @@ export const DEFAULT_QUICK_BUTTONS: QuickButton[] = [
   { id: 'h2', group: 'Huawei', label: '查看配置', command: 'display current-configuration\\r' },
   { id: 'h3', group: 'Huawei', label: '接口摘要', command: 'display ip interface brief\\r' },
   { id: 'h4', group: 'Huawei', label: 'MAC 表', command: 'display mac-address\\r' },
-  { id: 'h5', group: 'Huawei', label: '光模块', command: 'display transceiver verbose\\r' },
+  { id: 'h5', group: 'Huawei', label: 'LLDP 邻居', command: 'display lldp neighbor brief\\r' },
+  { id: 'h5b', group: 'Huawei', label: '光模块', command: 'display transceiver verbose\\r' },
   { id: 'h6', group: 'Huawei', label: '保存配置', command: 'save\\r\\py\\r' },
   { id: 'h3c1', group: 'H3C', label: '关闭分页', command: 'screen-length disable\\r' },
   { id: 'h3c2', group: 'H3C', label: '查看配置', command: 'display current-configuration\\r' },
@@ -140,12 +141,15 @@ export const DEFAULT_QUICK_BUTTONS: QuickButton[] = [
   { id: 'c1', group: 'Cisco', label: '关闭分页', command: 'terminal length 0\\r' },
   { id: 'c2', group: 'Cisco', label: '查看配置', command: 'show running-config\\r' },
   { id: 'c3', group: 'Cisco', label: '接口摘要', command: 'show ip interface brief\\r' },
+  { id: 'c3b', group: 'Cisco', label: 'CDP 邻居', command: 'show cdp neighbors\\r' },
+  { id: 'c3c', group: 'Cisco', label: 'LLDP 邻居', command: 'show lldp neighbors\\r' },
   { id: 'c4', group: 'Cisco', label: '路由表', command: 'show ip route\\r' },
   { id: 'c5', group: 'Cisco', label: '保存配置', command: 'write memory\\r' },
   { id: 'l1', group: 'Linux', label: '系统概览', command: 'uname -a && uptime && free -h\\r' },
   { id: 'l2', group: 'Linux', label: '网卡与路由', command: 'ip -br a && ip r\\r' },
   { id: 'l3', group: 'Linux', label: '监听端口', command: 'ss -tulnp\\r' },
   { id: 'l4', group: 'Linux', label: '磁盘空间', command: 'df -h\\r' },
+  { id: 'l5', group: 'Linux', label: 'LLDP 邻居', command: 'lldpctl\\r' },
 ];
 
 const DANGEROUS_CMD_RE =

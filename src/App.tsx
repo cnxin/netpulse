@@ -1,4 +1,5 @@
-import React, { Suspense, lazy, useCallback, useMemo } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo, useState } from 'react';
+import { Toaster } from 'sonner';
 import { AppProvider, useApp, type TabActivity, type WorkbenchTab } from './context/AppContext';
 import { ClockProvider } from './context/ClockContext';
 import { PluginProvider } from './context/PluginContext';
@@ -56,6 +57,7 @@ const CapturePage = lazy(() => import('./pages/tools/CapturePage').then((m) => (
 const AssetsPage = lazy(() => import('./pages/tools/AssetsPage').then((m) => ({ default: m.AssetsPage })));
 const WifiInfoPage = lazy(() => import('./pages/tools/WifiInfoPage').then((m) => ({ default: m.WifiInfoPage })));
 const TerminalPage = lazy(() => import('./pages/tools/TerminalPage').then((m) => ({ default: m.TerminalPage })));
+const TopologyPage = lazy(() => import('./pages/tools/TopologyPage').then((m) => ({ default: m.TopologyPage })));
 const SharkPage = lazy(() => import('./pages/tools/SharkPage').then((m) => ({ default: m.SharkPage })));
 const CutoverOpsPage = lazy(() => import('./pages/tools/CutoverOpsPage').then((m) => ({ default: m.CutoverOpsPage })));
 const CheckupPage = lazy(() => import('./pages/tools/CheckupPage').then((m) => ({ default: m.CheckupPage })));
@@ -117,7 +119,8 @@ function renderPathPage(p: string): React.ReactNode {
       case 'capture': return <CapturePage />;
       case 'assets': return <AssetsPage />;
       case 'wifi-info': return <WifiInfoPage />;
-      case 'terminal': return <TerminalPage />;
+      case 'terminal': return null; // Hosted in PersistentTerminalHost so sessions NEVER disconnect on route/back changes
+      case 'topology': return <TopologyPage />;
       case 'shark': return <SharkPage />;
       case 'cutover-ops': return <CutoverOpsPage />;
       case 'net-checkup': return <CheckupPage />;
@@ -162,32 +165,99 @@ const WorkspaceTabPane: React.FC<{
 });
 
 const RouterView: React.FC = () => {
-  const { openTabs, activeTabId, setTabActivity } = useApp();
+  const { openTabs, activeTabId, route, setTabActivity } = useApp();
+  const activeTab = openTabs.find((t) => t.id === activeTabId);
+  const isTerminalActive =
+    (activeTab ? activeTab.path === '/tools/terminal' : route.path === '/tools/terminal');
+  const [terminalMounted, setTerminalMounted] = useState<boolean>(() => isTerminalActive);
 
-  // Render every open workspace tab keyed by unique `tab.id` so users can freely open
-  // independent instances (even multiple MTR/Terminal tabs) with full Keep-Alive persistence.
+  useEffect(() => {
+    if (isTerminalActive && !terminalMounted) {
+      setTerminalMounted(true);
+    }
+  }, [isTerminalActive, terminalMounted]);
+
+  // Render every open non-terminal workspace tab keyed by unique `tab.id`, AND keep
+  // TerminalPage mounted in a permanent app-level Keep-Alive container once visited so
+  // back navigation, tab switches, or closing tabs can NEVER drop live SSH/Telnet/Serial sessions.
   return (
     <>
-      {openTabs.map((tab) => (
-        <WorkspaceTabPane
-          key={tab.id}
-          tab={tab}
-          isActive={tab.id === activeTabId}
-          setTabActivity={setTabActivity}
-        />
-      ))}
+      {openTabs
+        .filter((tab) => tab.path !== '/tools/terminal')
+        .map((tab) => (
+          <WorkspaceTabPane
+            key={tab.id}
+            tab={tab}
+            isActive={!isTerminalActive && tab.id === activeTabId}
+            setTabActivity={setTabActivity}
+          />
+        ))}
+      {terminalMounted && (
+        <div
+          className={`workbench-pane${isTerminalActive ? ' active' : ''}`}
+          style={{ display: isTerminalActive ? 'block' : 'none' }}
+          aria-hidden={!isTerminalActive}
+        >
+          <Suspense fallback={<div className="card" data-loading="true"><div className="empty-state">加载运维终端中...</div></div>}>
+            <TerminalPage isActiveOverride={isTerminalActive} />
+          </Suspense>
+        </div>
+      )}
     </>
   );
 };
 
-export const App: React.FC = () => (
-  <AppProvider>
-    <PluginProvider>
-      <ClockProvider>
-        <Layout>
-          <RouterView />
-        </Layout>
-      </ClockProvider>
-    </PluginProvider>
-  </AppProvider>
-);
+function getStandaloneTerminalLaunch(): { standalone: boolean; attachSessionId: string | null } {
+  if (typeof window === 'undefined') return { standalone: false, attachSessionId: null };
+  const qs = new URLSearchParams(window.location.search);
+  const hashRaw = window.location.hash.replace(/^#/, '');
+  const [hashPath, hashQs] = hashRaw.split('?');
+  const hParams = new URLSearchParams(hashQs || '');
+  const standalone = qs.get('standalone') === 'terminal' || hashPath === '/terminal-standalone';
+  const attachSessionId = qs.get('sid') || hParams.get('sid') || null;
+  return { standalone, attachSessionId };
+}
+
+const StandaloneTerminalShell: React.FC<{ attachSessionId: string | null }> = ({ attachSessionId }) => {
+  const { theme } = useApp();
+  return (
+    <>
+      <main
+        className="standalone-term-shell"
+        style={{
+          minHeight: '100vh',
+          padding: '12px 16px 18px',
+          background: 'var(--bg)',
+          boxSizing: 'border-box',
+        }}
+      >
+        <Suspense fallback={<div className="card" data-loading="true"><div className="empty-state">加载独立终端窗口...</div></div>}>
+          <TerminalPage standalone initialAttachSessionId={attachSessionId} isActiveOverride />
+        </Suspense>
+      </main>
+      <Toaster theme={theme} position="bottom-right" offset={16} richColors closeButton visibleToasts={4} />
+    </>
+  );
+};
+
+export const App: React.FC = () => {
+  const launch = useMemo(() => getStandaloneTerminalLaunch(), []);
+  if (launch.standalone) {
+    return (
+      <AppProvider>
+        <StandaloneTerminalShell attachSessionId={launch.attachSessionId} />
+      </AppProvider>
+    );
+  }
+  return (
+    <AppProvider>
+      <PluginProvider>
+        <ClockProvider>
+          <Layout>
+            <RouterView />
+          </Layout>
+        </ClockProvider>
+      </PluginProvider>
+    </AppProvider>
+  );
+};

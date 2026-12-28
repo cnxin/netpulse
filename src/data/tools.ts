@@ -5,7 +5,7 @@ export const LATEST_RELEASE_API_URL = `https://api.github.com/repos/${REPO_SLUG}
 export const APP_VERSION =
   typeof __NETPULSE_VERSION__ === 'string' && __NETPULSE_VERSION__.trim()
     ? __NETPULSE_VERSION__
-    : 'v3.4.0';
+    : 'v3.5.0';
 export const WEB_VERSION = APP_VERSION;
 export const CLIENT_VERSION = APP_VERSION;
 
@@ -536,13 +536,25 @@ export const WEB_TOOLS: WebToolMeta[] = [
     id: 'terminal',
     title: '全协议运维终端 (SSH/SFTP/Telnet/串口)',
     shortTitle: '运维终端',
-    subtitle: '多标签 xterm 终端：SSH 跳板机 / -L -D 隧道 / Linux 实时监控 + 同会话 SFTP + Telnet + 串口 + 本地 Shell',
+    subtitle: '永久后台保活 + 桌面独立窗口弹出：SSH 跳板机 / 隧道 / Linux 监控 / SFTP / Telnet / 串口与一键获取邻居',
     module: 'ops',
     tone: 'ok',
     mode: 'native',
     modeLabel: '本地直连',
-    badgeRev: '3.0.0-alpha.17',
-    keywords: ['ssh', 'sftp', 'telnet', 'serial', 'console', 'com', 'pty', 'shell', 'terminal', 'putty', 'ppk', 'proxyjump', 'tunnel', 'socks5', '跳板机', '隧道', '终端', '串口', '交换机'],
+    badgeRev: '3.5.0',
+    keywords: ['ssh', 'sftp', 'telnet', 'serial', 'console', 'com', 'pty', 'shell', 'terminal', 'putty', 'ppk', 'proxyjump', 'tunnel', 'socks5', 'lldp', 'cdp', '跳板机', '隧道', '终端', '串口', '交换机', '独立窗口', '邻居'],
+  },
+  {
+    id: 'topology',
+    title: '网络拓扑发现 (LLDP / CDP / SNMP)',
+    shortTitle: '拓扑发现',
+    subtitle: '支持终端一键导入、多厂商 LLDP/CDP 文本解析、SNMP 与 SSH/Telnet 多跳自动发现，交互式分层画布与 SVG/PNG/Mermaid/Draw.io 导出',
+    module: 'ops',
+    tone: 'violet',
+    mode: 'hybrid',
+    modeLabel: '离线解析 / 原生采集',
+    badgeRev: '3.5.0',
+    keywords: ['topology', 'lldp', 'cdp', 'snmp', 'neighbor', 'graph', 'drawio', 'mermaid', '拓扑', '网络拓扑', '邻居', '交换机', '连线', '自动发现', '画图'],
   },
   {
     id: 'shark',

@@ -363,6 +363,7 @@ async function main() {
       '#/toolbox?m=diag',
       '#/probe',
       '#/tools/config-diff',
+      '#/tools/topology',
       '#/tools/log-workbench',
       '#/tools/cutover-clock',
       '#/tools/text-editor',
@@ -419,6 +420,7 @@ async function main() {
       '#/tools/text-editor',
       '#/extensions',
       '#/tools/log-workbench',
+      '#/tools/topology',
       '#/tools/cutover-clock',
       '#/tools/shark',
       '#/settings',
@@ -452,6 +454,21 @@ async function main() {
     assert.equal(splitCheck.splitOverflow, false, 'TextEditor split mode caused horizontal overflow');
     assert.equal(splitCheck.hasExitDiff, true, 'TextEditor inline diff mode did not activate');
     assert.equal(splitCheck.diffOverflow, false, 'TextEditor inline diff mode caused horizontal overflow');
+
+    // Verify Topology demo canvas renders SVG nodes & links with zero overflow on desktop
+    await waitForRouteSettled(cdp.evaluate, '#/tools/topology');
+    const topoCheck = await cdp.evaluate(`(async () => {
+      const demoBtn = Array.from(document.querySelectorAll('button')).find((b) => b.textContent?.includes('载入演示拓扑'));
+      if (!demoBtn) return { ok: false, reason: 'demo topology button missing' };
+      demoBtn.click();
+      await new Promise((r) => setTimeout(r, 250));
+      const nodes = document.querySelectorAll('[data-topo-node]').length;
+      const overflow = document.documentElement.scrollWidth > window.innerWidth + 1;
+      return { ok: true, nodes, overflow };
+    })()`);
+    assert.equal(topoCheck.ok, true, `Topology check failed: ${JSON.stringify(topoCheck)}`);
+    assert.equal(topoCheck.nodes, 11, `Expected 11 demo topology nodes, got ${topoCheck.nodes}`);
+    assert.equal(topoCheck.overflow, false, 'Topology canvas caused horizontal overflow');
 
     // Verify Bilingual English switch + Compact NOC density mode on Settings -> Overview with zero overflow
     await waitForRouteSettled(cdp.evaluate, '#/settings');

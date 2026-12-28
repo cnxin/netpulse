@@ -11,6 +11,7 @@ import {
   Cpu,
   Download,
   Edit3,
+  ExternalLink,
   FileCode2,
   Folder,
   FolderOpen,
@@ -21,7 +22,9 @@ import {
   Lock,
   Maximize2,
   Minimize2,
+  Moon,
   MoreHorizontal,
+  Network,
   Palette,
   Plus,
   Radio,
@@ -30,6 +33,7 @@ import {
   Save,
   Search,
   Send,
+  Sun,
   Terminal as TerminalIcon,
   Trash2,
   Upload,
@@ -95,6 +99,15 @@ import {
   type TerminalThemeId,
 } from '../../utils/terminalThemes';
 import { consumeVaultTerminalConnect } from '../../utils/vaultMemoryHandoff';
+import {
+  detectHostnameFromText,
+  detectVendorFromText,
+  getNeighborQueryCommands,
+  parseNeighborText,
+  stageTopologyHandoff,
+  type NeighborRecord,
+  type TopoVendor,
+} from '../../utils/topologyEngine';
 
 type Proto = 'ssh' | 'telnet' | 'serial' | 'local';
 
@@ -359,21 +372,40 @@ function sleep(ms: number): Promise<void> {
   return new Promise((r) => setTimeout(r, ms));
 }
 
-export const TerminalPage: React.FC = () => {
+export interface TerminalPageProps {
+  standalone?: boolean;
+  initialAttachSessionId?: string | null;
+  isActiveOverride?: boolean;
+}
+
+export const TerminalPage: React.FC<TerminalPageProps> = ({
+  standalone = false,
+  initialAttachSessionId = null,
+  isActiveOverride,
+}) => {
   const native = isTauriNative();
   const mobileNative = isMobileNative();
-  const { toast, navigate, route, setTabActivity } = useApp();
+  const { toast, navigate, route, setTabActivity, setTerminalActivity, theme, toggleTheme } = useApp();
   const tabScope = useTabScope();
-  const isPageVisible = tabScope ? tabScope.isActive : route.path === '/tools/terminal';
+  const isPageVisible =
+    isActiveOverride !== undefined
+      ? isActiveOverride
+      : standalone
+        ? true
+        : tabScope
+          ? tabScope.isActive
+          : route.path === '/tools/terminal';
   const isPageVisibleRef = useRef(isPageVisible);
   isPageVisibleRef.current = isPageVisible;
   const setTabActivityStable = tabScope?.setActivity;
   const reportTabActivity = useCallback(
     (act: Parameters<typeof setTabActivity>[1]) => {
+      if (standalone) return;
+      setTerminalActivity(act);
       if (setTabActivityStable) setTabActivityStable(act);
       else setTabActivity('/tools/terminal', act);
     },
-    [setTabActivityStable, setTabActivity],
+    [standalone, setTerminalActivity, setTabActivityStable, setTabActivity],
   );
   const reportTabActivityRef = useRef(reportTabActivity);
   reportTabActivityRef.current = reportTabActivity;
@@ -467,6 +499,7 @@ export const TerminalPage: React.FC = () => {
   const [showConnectForm, setShowConnectForm] = useState(true);
 
   useEffect(() => {
+    if (!isPageVisible) return;
     const vc = consumeVaultTerminalConnect();
     if (vc) {
       setProtocol(vc.protocol);
@@ -493,7 +526,11 @@ export const TerminalPage: React.FC = () => {
       setShowBottomBar(true);
       toast(`已载入「${sc.label}」脚本至底部命令区，连接设备后可安全逐行慢发`);
     }
-  }, [toast]);
+    if (route.path === '/tools/terminal' && route.query.trim()) {
+      setHost(route.query.trim());
+      setShowConnectForm(true);
+    }
+  }, [isPageVisible, route.path, route.query, toast]);
 
   // Live sessions & layout modes
   const [tabs, setTabs] = useState<LiveTab[]>([]);
@@ -600,6 +637,22 @@ export const TerminalPage: React.FC = () => {
   const termApisRef = useRef<Map<string, XtermPaneApi>>(new Map());
   const pendingBufRef = useRef<Map<string, string>>(new Map());
   const openSessionsRef = useRef<Set<string>>(new Set());
+  const subIdsRef = useRef<Map<string, number>>(new Map());
+  const attachedExternalRef = useRef<Set<string>>(new Set());
+
+  // Neighbor Discovery (LLDP / CDP) modal state
+  const [neighborModalOpen, setNeighborModalOpen] = useState(false);
+  const [neighborVendor, setNeighborVendor] = useState<TopoVendor | 'auto'>('auto');
+  const [neighborLocalDevice, setNeighborLocalDevice] = useState('');
+  const [neighborBusy, setNeighborBusy] = useState(false);
+  const [neighborRecords, setNeighborRecords] = useState<NeighborRecord[]>([]);
+  const [neighborWarnings, setNeighborWarnings] = useState<string[]>([]);
+  const neighborCaptureRef = useRef<{
+    sessionId: string | null;
+    buf: string;
+    lastChunkAt: number;
+    pagesSent: number;
+  }>({ sessionId: null, buf: '', lastChunkAt: 0, pagesSent: 0 });
 
   const activeTab = tabs.find((t) => t.sessionId === activeId) ?? null;
   const secondaryTab = useMemo(() => {
@@ -676,25 +729,122 @@ export const TerminalPage: React.FC = () => {
     }
   }, [tabs, hasUnreadOutput, reportTabActivity]);
 
-  // Close native handles ONLY when the Terminal tab is truly unmounted (closed) or window exits
+  // Keep sessions alive across route switches in main window!
+  // Only detach/close when the OS window itself exits (`beforeunload`), never on React navigation.
   useEffect(() => {
     const sessions = openSessionsRef.current;
+    const subIds = subIdsRef.current;
+    const external = attachedExternalRef.current;
     const onUnload = () => {
       for (const sid of sessions) {
-        void nativeBridge.termClose(sid).catch(() => {});
+        const subId = subIds.get(sid);
+        if (standalone && external.has(sid) && subId !== undefined) {
+          void nativeBridge.termDetach(sid, subId).catch(() => {});
+        } else {
+          void nativeBridge.termClose(sid).catch(() => {});
+        }
       }
     };
     window.addEventListener('beforeunload', onUnload);
     return () => {
       window.removeEventListener('beforeunload', onUnload);
       slowPasteCancelRef.current = true;
-      for (const sid of sessions) {
-        void nativeBridge.termClose(sid).catch(() => {});
+      if (standalone) {
+        for (const sid of sessions) {
+          const subId = subIds.get(sid);
+          if (external.has(sid) && subId !== undefined) {
+            void nativeBridge.termDetach(sid, subId).catch(() => {});
+          }
+        }
       }
-      sessions.clear();
-      reportTabActivityRef.current(null);
     };
+  }, [standalone]);
+
+  // Unified stream handler shared by termOpen and termAttach (standalone pop-out)
+  const handleStreamEvent = useCallback((ev: { event: 'data'; data: { sessionId: string; text: string } } | { event: 'closed'; data: { sessionId: string; reason: string } }) => {
+    if (ev.event === 'data') {
+      if (!isPageVisibleRef.current && ev.data.text.trim().length > 0) {
+        setHasUnreadOutput(true);
+      }
+      // Feed active neighbor capture buffer & auto-advance pager if needed
+      const cap = neighborCaptureRef.current;
+      if (cap.sessionId === ev.data.sessionId) {
+        cap.buf += ev.data.text;
+        cap.lastChunkAt = Date.now();
+        if (cap.pagesSent < 18 && /(?:----\s*More\s*----|--\s*More\s*--|<--- More --->)/i.test(ev.data.text)) {
+          cap.pagesSent += 1;
+          void nativeBridge.termWrite(ev.data.sessionId, ' ').catch(() => {});
+        }
+      }
+      const api = termApisRef.current.get(ev.data.sessionId);
+      if (api) {
+        api.write(ev.data.text);
+      } else {
+        const prev = pendingBufRef.current.get(ev.data.sessionId) ?? '';
+        pendingBufRef.current.set(ev.data.sessionId, prev + ev.data.text);
+      }
+    } else if (ev.event === 'closed') {
+      openSessionsRef.current.delete(ev.data.sessionId);
+      subIdsRef.current.delete(ev.data.sessionId);
+      attachedExternalRef.current.delete(ev.data.sessionId);
+      const api = termApisRef.current.get(ev.data.sessionId);
+      api?.write(`\r\n\x1b[33m[会话已结束：${ev.data.reason}]\x1b[0m\r\n`);
+      setTabs((prev) =>
+        prev.map((t) =>
+          t.sessionId === ev.data.sessionId
+            ? { ...t, status: 'closed', closedReason: ev.data.reason, recordingPath: null }
+            : t,
+        ),
+      );
+    }
   }, []);
+
+  // In standalone pop-out window mode, immediately attach to the target live session with full backlog replay
+  const attachedInitDoneRef = useRef(false);
+  useEffect(() => {
+    if (!standalone || !native || !initialAttachSessionId || attachedInitDoneRef.current) return;
+    attachedInitDoneRef.current = true;
+    void nativeBridge
+      .termAttach(initialAttachSessionId, handleStreamEvent)
+      .then((res) => {
+        openSessionsRef.current.add(res.session.sessionId);
+        subIdsRef.current.set(res.session.sessionId, res.subscriberId);
+        attachedExternalRef.current.add(res.session.sessionId);
+        if (res.backlog) {
+          pendingBufRef.current.set(res.session.sessionId, res.backlog);
+        }
+        const attachedTab: LiveTab = {
+          sessionId: res.session.sessionId,
+          protocol: (res.session.protocol as Proto) || 'ssh',
+          title: res.session.title,
+          hostLabel: res.session.hostLabel || 'remote',
+          sftpSupported: res.session.sftpSupported,
+          hostFingerprint: res.session.hostFingerprint,
+          status: 'open',
+          charset: (res.session.charset as TermCharset) || 'auto',
+          lineEnding: 'cr',
+          backspaceAsBs: false,
+          localEcho: false,
+          highlightEnabled: true,
+          timestampsEnabled: false,
+          hexMode: false,
+          recordingPath: null,
+          dims: { cols: res.session.cols || 110, rows: res.session.rows || 30 },
+          commandHistory: [],
+          connectReq: {
+            protocol: (res.session.protocol as Proto) || 'ssh',
+            host: res.session.hostLabel,
+          },
+        };
+        setTabs([attachedTab]);
+        setActiveId(attachedTab.sessionId);
+        setShowConnectForm(false);
+        toast(`已无感接入在线会话：${res.session.title}`);
+      })
+      .catch((e) => {
+        setError(`接入会话失败：${e instanceof Error ? e.message : String(e)}`);
+      });
+  }, [standalone, native, initialAttachSessionId, handleStreamEvent, toast]);
 
   const refreshSerialPorts = useCallback(async () => {
     if (!native) return;
@@ -773,31 +923,7 @@ export const TerminalPage: React.FC = () => {
     }
 
     try {
-      const info = await nativeBridge.termOpen(finalReq, (ev) => {
-        if (ev.event === 'data') {
-          if (!isPageVisibleRef.current && ev.data.text.trim().length > 0) {
-            setHasUnreadOutput(true);
-          }
-          const api = termApisRef.current.get(ev.data.sessionId);
-          if (api) {
-            api.write(ev.data.text);
-          } else {
-            const prev = pendingBufRef.current.get(ev.data.sessionId) ?? '';
-            pendingBufRef.current.set(ev.data.sessionId, prev + ev.data.text);
-          }
-        } else if (ev.event === 'closed') {
-          openSessionsRef.current.delete(ev.data.sessionId);
-          const api = termApisRef.current.get(ev.data.sessionId);
-          api?.write(`\r\n\x1b[33m[会话已结束：${ev.data.reason}]\x1b[0m\r\n`);
-          setTabs((prev) =>
-            prev.map((t) =>
-              t.sessionId === ev.data.sessionId
-                ? { ...t, status: 'closed', closedReason: ev.data.reason, recordingPath: null }
-                : t,
-            ),
-          );
-        }
-      });
+      const info = await nativeBridge.termOpen(finalReq, handleStreamEvent);
 
       // Persist newly trusted SSH fingerprint
       if (finalReq.protocol === 'ssh' && info.hostFingerprint) {
@@ -815,6 +941,9 @@ export const TerminalPage: React.FC = () => {
       }
 
       openSessionsRef.current.add(info.sessionId);
+      if (typeof info.subscriberId === 'number') {
+        subIdsRef.current.set(info.sessionId, info.subscriberId);
+      }
       const tab: LiveTab = {
         sessionId: info.sessionId,
         protocol: (info.protocol as Proto) || (finalReq.protocol as Proto),
@@ -934,7 +1063,15 @@ export const TerminalPage: React.FC = () => {
   const closeTab = async (sessionId: string) => {
     openSessionsRef.current.delete(sessionId);
     pendingBufRef.current.delete(sessionId);
-    void nativeBridge.termClose(sessionId).catch(() => {});
+    const subId = subIdsRef.current.get(sessionId);
+    subIdsRef.current.delete(sessionId);
+    const wasExternal = attachedExternalRef.current.delete(sessionId);
+    if (standalone && wasExternal && subId !== undefined) {
+      // Only detach from standalone window; keep underlying session alive if main window holds it
+      void nativeBridge.termDetach(sessionId, subId).catch(() => {});
+    } else {
+      void nativeBridge.termClose(sessionId).catch(() => {});
+    }
     setTabs((prev) => {
       const next = prev.filter((t) => t.sessionId !== sessionId);
       if (activeId === sessionId) {
@@ -1727,19 +1864,273 @@ export const TerminalPage: React.FC = () => {
     }
   };
 
-  const paneHeight: string | number = zenMode ? '100%' : 440;
+  const popOutTerminalWindow = async (sessionId?: string, title?: string) => {
+    if (!native) {
+      toast('独立窗口仅桌面客户端可用');
+      return;
+    }
+    try {
+      await nativeBridge.openTerminalWindow(sessionId, title);
+      toast(sessionId ? `已在独立终端窗口无感打开：${title || sessionId}` : '已打开独立终端窗口');
+    } catch (e) {
+      toast(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const openNeighborModal = () => {
+    if (!activeTab) return;
+    const screen = termApisRef.current.get(activeTab.sessionId)?.getTranscript() ?? '';
+    const detectedVendor = detectVendorFromText(screen);
+    const detectedHost = detectHostnameFromText(screen) || activeTab.hostLabel || activeTab.title;
+    setNeighborLocalDevice(detectedHost);
+    setNeighborVendor(detectedVendor !== 'unknown' ? detectedVendor : 'auto');
+    // Immediately attempt zero-intrusive parse from existing terminal buffer
+    const parsed = parseNeighborText(screen, {
+      localDevice: detectedHost,
+      localIp: /^\d+\.\d+\.\d+\.\d+$/.test(activeTab.hostLabel) ? activeTab.hostLabel : undefined,
+      vendorHint: detectedVendor,
+    });
+    setNeighborRecords(parsed.neighbors);
+    setNeighborWarnings(parsed.neighbors.length > 0 ? [] : []);
+    setNeighborModalOpen(true);
+  };
+
+  const parseNeighborsFromScreen = () => {
+    if (!activeTab) return;
+    const screen = termApisRef.current.get(activeTab.sessionId)?.getTranscript() ?? '';
+    const vHint: TopoVendor = neighborVendor === 'auto' ? detectVendorFromText(screen) : neighborVendor;
+    const localName = neighborLocalDevice.trim() || detectHostnameFromText(screen) || activeTab.hostLabel;
+    const parsed = parseNeighborText(screen, {
+      localDevice: localName,
+      localIp: /^\d+\.\d+\.\d+\.\d+$/.test(activeTab.hostLabel) ? activeTab.hostLabel : undefined,
+      vendorHint: vHint,
+    });
+    setNeighborRecords(parsed.neighbors);
+    setNeighborWarnings(parsed.warnings);
+    if (parsed.neighbors.length > 0) {
+      toast(`已从当前屏幕解析出 ${parsed.neighbors.length} 条邻居记录`);
+    } else {
+      toast('当前屏幕暂未检测到邻居输出，可点击「自动执行查询并解析」');
+    }
+  };
+
+  const runAutoNeighborQuery = async () => {
+    if (!activeTab || activeTab.status !== 'open') {
+      toast('请先保持设备终端会话处于已连接状态');
+      return;
+    }
+    setNeighborBusy(true);
+    setNeighborWarnings([]);
+    const screen = termApisRef.current.get(activeTab.sessionId)?.getTranscript() ?? '';
+    const resolvedVendor: TopoVendor =
+      neighborVendor === 'auto' ? detectVendorFromText(screen) : neighborVendor;
+    const plan = getNeighborQueryCommands(resolvedVendor);
+    const eol = lineEndingToEol(activeTab.lineEnding);
+
+    neighborCaptureRef.current = {
+      sessionId: activeTab.sessionId,
+      buf: '',
+      lastChunkAt: Date.now(),
+      pagesSent: 0,
+    };
+
+    try {
+      if (plan.disablePaging) {
+        await nativeBridge.termWrite(activeTab.sessionId, `${plan.disablePaging}${eol}`);
+        await sleep(320);
+      }
+      for (const cmd of plan.commands) {
+        await nativeBridge.termWrite(activeTab.sessionId, `${cmd}${eol}`);
+        // Wait until stream goes quiet for 750ms (max 4200ms per command)
+        const cmdStart = Date.now();
+        while (Date.now() - cmdStart < 4200) {
+          await sleep(180);
+          const cap = neighborCaptureRef.current;
+          if (Date.now() - cmdStart > 650 && Date.now() - cap.lastChunkAt > 750) {
+            break;
+          }
+        }
+      }
+
+      const captured = neighborCaptureRef.current.buf;
+      const detectedHost =
+        detectHostnameFromText(captured) ||
+        neighborLocalDevice.trim() ||
+        detectHostnameFromText(screen) ||
+        activeTab.hostLabel;
+      setNeighborLocalDevice(detectedHost);
+      const parsed = parseNeighborText(captured, {
+        localDevice: detectedHost,
+        localIp: /^\d+\.\d+\.\d+\.\d+$/.test(activeTab.hostLabel) ? activeTab.hostLabel : undefined,
+        vendorHint: resolvedVendor,
+      });
+      setNeighborRecords(parsed.neighbors);
+      setNeighborWarnings(parsed.warnings);
+      if (parsed.neighbors.length > 0) {
+        toast(`已采集并解析出 ${parsed.neighbors.length} 条网络邻居（${plan.label}）`);
+      } else {
+        toast('命令已发送，未匹配到标准邻居表；请确认设备已开启 LLDP/CDP 或手动切换厂商');
+      }
+    } catch (e) {
+      setNeighborWarnings([`执行邻居查询失败：${e instanceof Error ? e.message : String(e)}`]);
+    } finally {
+      neighborCaptureRef.current.sessionId = null;
+      setNeighborBusy(false);
+    }
+  };
+
+  const jumpConnectNeighbor = (nb: NeighborRecord, targetProto: 'ssh' | 'telnet') => {
+    if (!nb.remoteIp) {
+      toast('该邻居未上报管理 IP（可使用 verbose/detail 查询或查看 ARP 表）');
+      return;
+    }
+    setProtocol(targetProto);
+    setHost(nb.remoteIp);
+    setPort(targetProto === 'ssh' ? '22' : '23');
+    setProfileName(nb.remoteDevice);
+    setNeighborModalOpen(false);
+    setShowConnectForm(true);
+    toast(`已填充邻居「${nb.remoteDevice} (${nb.remoteIp})」至 ${targetProto.toUpperCase()} 连接栏，点击连接即可跳连`);
+  };
+
+  const sendNeighborsToTopology = () => {
+    if (neighborRecords.length === 0) {
+      toast('当前暂无可发送的邻居链路');
+      return;
+    }
+    stageTopologyHandoff({
+      sourceLabel: activeTab?.title || neighborLocalDevice || '运维终端',
+      localDevice: neighborLocalDevice.trim() || activeTab?.hostLabel || 'LOCAL-DEVICE',
+      localIp: activeTab && /^\d+\.\d+\.\d+\.\d+$/.test(activeTab.hostLabel) ? activeTab.hostLabel : undefined,
+      vendor: neighborVendor === 'auto' ? undefined : neighborVendor,
+      neighbors: neighborRecords,
+      createdAt: Date.now(),
+    });
+    setNeighborModalOpen(false);
+    if (standalone && native) {
+      void nativeBridge.focusMainWindow('/tools/topology').catch(() => {});
+      toast(`已推送 ${neighborRecords.length} 条链路至主窗口「网络拓扑发现」`);
+    } else {
+      navigate('/tools/topology');
+      toast(`已将 ${neighborRecords.length} 条邻居链路导入「网络拓扑发现」`);
+    }
+  };
+
+  const paneHeight: string | number = zenMode
+    ? '100%'
+    : standalone && !showConnectForm
+      ? 'max(420px, calc(100vh - 240px))'
+      : 440;
 
   return (
     <div className="stack">
-      {!zenMode && (
+      {!zenMode && standalone && (
+        <div
+          className="card card-tight"
+          style={{
+            padding: '10px 14px',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            flexWrap: 'wrap',
+            gap: 10,
+          }}
+        >
+          <div className="row" style={{ gap: 10, alignItems: 'center' }}>
+            <img src="./icon.png" alt="NetPulse" style={{ width: 24, height: 24, borderRadius: 6 }} />
+            <div>
+              <div className="row" style={{ gap: 8, alignItems: 'center' }}>
+                <strong style={{ fontSize: 14.5 }}>NetPulse 独立终端窗口</strong>
+                <Pill tone="ok" sq>独立运行 · 切页不中断</Pill>
+              </div>
+            </div>
+          </div>
+          <div className="row-wrap" style={{ gap: 6, alignItems: 'center' }}>
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={() => setShowConnectForm((v) => !v)}
+            >
+              <Plus size={14} />
+              {showConnectForm ? '收起新建' : '新建会话'}
+            </button>
+            {activeTab && activeTab.status === 'open' && (
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={openNeighborModal}
+                title="自动查询并解析当前设备的 LLDP / CDP 网络邻居"
+              >
+                <Network size={14} /> 获取邻居
+              </button>
+            )}
+            {activeTab && activeTab.sftpSupported && activeTab.status === 'open' && (
+              <>
+                <button
+                  type="button"
+                  className={`btn btn-sm${sftpOpen ? ' btn-primary' : ''}`}
+                  onClick={() => {
+                    if (!sftpOpen) setLinuxMonOpen(false);
+                    toggleSftp();
+                  }}
+                >
+                  <FolderOpen size={14} />
+                  {sftpOpen ? '关闭 SFTP' : 'SFTP'}
+                </button>
+                <button
+                  type="button"
+                  className={`btn btn-sm${tunnelModalOpen ? ' btn-primary' : ''}`}
+                  onClick={() => setTunnelModalOpen(true)}
+                >
+                  <Waypoints size={14} />
+                  隧道{tunnels.length > 0 ? ` (${tunnels.length})` : ''}
+                </button>
+                <button
+                  type="button"
+                  className={`btn btn-sm${linuxMonOpen ? ' btn-primary' : ''}`}
+                  onClick={() => {
+                    setLinuxMonOpen((v) => {
+                      if (!v) setSftpOpen(false);
+                      return !v;
+                    });
+                  }}
+                >
+                  <Activity size={14} />
+                  Linux 监控
+                </button>
+              </>
+            )}
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={toggleTheme}
+              title="切换浅色 / 深色主题"
+            >
+              {theme === 'light' ? <Moon size={14} /> : <Sun size={14} />}
+            </button>
+            {native && (
+              <button
+                type="button"
+                className="btn btn-sm"
+                onClick={() => void nativeBridge.focusMainWindow().catch(() => {})}
+                title="切换到 NetPulse 主窗口"
+              >
+                <Home size={14} /> 回到主窗口
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {!zenMode && !standalone && (
         <PageHeader
           title="全协议运维终端（SSH / SFTP / Telnet / 串口 / Shell）"
-          subtitle="RFC 1143 Telnet + 自动 UTF-8/GBK 防乱码 + 命令行安全编辑 + 日志导出/录制 + 同会话完整 SFTP"
+          subtitle="后台永久常驻防断开 + 桌面独立窗口弹出 · 自动 UTF-8/GBK + 一键获取 LLDP/CDP 邻居 + 同会话 SFTP"
           back
-          badge={<Pill tone={native ? 'ok' : 'warn'}>{native ? '本地直连' : '仅客户端可用'}</Pill>}
+          badge={<Pill tone={native ? 'ok' : 'warn'}>{native ? '常驻保活' : '仅客户端可用'}</Pill>}
           actions={
             native ? (
-              <div className="row" style={{ gap: 6 }}>
+              <div className="row-wrap" style={{ gap: 6 }}>
                 <button
                   type="button"
                   className="btn btn-sm"
@@ -1748,6 +2139,37 @@ export const TerminalPage: React.FC = () => {
                   <Plus size={14} />
                   {showConnectForm ? '收起新建连接' : '新建会话'}
                 </button>
+                {!mobileNative && (
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() =>
+                      void popOutTerminalWindow(
+                        activeTab && activeTab.status === 'open' ? activeTab.sessionId : undefined,
+                        activeTab && activeTab.status === 'open' ? activeTab.title : undefined,
+                      )
+                    }
+                    title={
+                      activeTab && activeTab.status === 'open'
+                        ? '将当前在线会话无感弹出到独立桌面窗口（不断线，可双屏使用）'
+                        : '打开独立终端桌面窗口（无侧边栏干扰）'
+                    }
+                  >
+                    <ExternalLink size={14} />
+                    {activeTab && activeTab.status === 'open' ? '弹出独立窗口' : '独立窗口'}
+                  </button>
+                )}
+                {activeTab && activeTab.status === 'open' && (
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={openNeighborModal}
+                    title="一键采集或从屏幕解析当前设备的 LLDP / CDP 网络邻居并送入拓扑图"
+                  >
+                    <Network size={14} />
+                    获取邻居
+                  </button>
+                )}
                 {activeTab && activeTab.sftpSupported && activeTab.status === 'open' && (
                   <>
                     <button
@@ -2412,6 +2834,28 @@ export const TerminalPage: React.FC = () => {
                     </span>
                     {t.recordingPath && (
                       <span style={{ color: 'var(--err)', fontSize: 10, fontWeight: 700 }}>●REC</span>
+                    )}
+                    {!standalone && !mobileNative && native && t.status === 'open' && (
+                      <button
+                        type="button"
+                        aria-label="弹出到独立窗口"
+                        title="无感弹出到独立终端窗口（不断线）"
+                        style={{
+                          background: 'none',
+                          border: 0,
+                          color: 'inherit',
+                          cursor: 'pointer',
+                          display: 'flex',
+                          padding: 0,
+                          opacity: 0.78,
+                        }}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void popOutTerminalWindow(t.sessionId, t.title);
+                        }}
+                      >
+                        <ExternalLink size={11} />
+                      </button>
                     )}
                     <button
                       type="button"
@@ -4436,6 +4880,206 @@ export const TerminalPage: React.FC = () => {
                   </div>
                 )}
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+      {/* Device Neighbor Discovery (LLDP / CDP) Modal */}
+      {neighborModalOpen && activeTab && (
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 92,
+            background: 'rgba(15,23,42,0.58)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: 16,
+          }}
+          onClick={() => !neighborBusy && setNeighborModalOpen(false)}
+        >
+          <div
+            className="card"
+            style={{ width: 'min(860px, 96vw)', maxHeight: '86vh', overflow: 'auto', margin: 0 }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="row-wrap" style={{ justifyContent: 'space-between', alignItems: 'center', marginBottom: 12, gap: 8 }}>
+              <div className="row" style={{ gap: 8, alignItems: 'center' }}>
+                <Network size={16} />
+                <strong style={{ fontSize: 15 }}>获取网络邻居（LLDP / CDP）</strong>
+                <Pill tone="accent" sq mono>{activeTab.title}</Pill>
+              </div>
+              <button
+                type="button"
+                className="btn btn-sm"
+                disabled={neighborBusy}
+                onClick={() => setNeighborModalOpen(false)}
+              >
+                <X size={13} /> 关闭
+              </button>
+            </div>
+
+            <div className="stack" style={{ gap: 10 }}>
+              <div className="grid-3" style={{ gap: 8 }}>
+                <div>
+                  <label className="field-label">当前设备名（用于拓扑节点标识）</label>
+                  <input
+                    className="input mono"
+                    value={neighborLocalDevice}
+                    onChange={(e) => setNeighborLocalDevice(e.target.value)}
+                    placeholder="SW-CORE-01"
+                  />
+                </div>
+                <div>
+                  <label className="field-label">设备厂商命令模板</label>
+                  <select
+                    className="select"
+                    value={neighborVendor}
+                    onChange={(e) => setNeighborVendor(e.target.value as TopoVendor | 'auto')}
+                  >
+                    <option value="auto">自动识别（按终端回显判断）</option>
+                    <option value="h3c">华三 H3C (display lldp neighbor-information)</option>
+                    <option value="huawei">华为 Huawei (display lldp neighbor)</option>
+                    <option value="cisco">思科 Cisco (show cdp / lldp neighbors detail)</option>
+                    <option value="ruijie">锐捷 Ruijie (show lldp neighbors detail)</option>
+                    <option value="juniper">Juniper Junos (show lldp neighbors)</option>
+                    <option value="linux">Linux (lldpctl)</option>
+                  </select>
+                </div>
+                <div style={{ display: 'flex', alignItems: 'flex-end', gap: 6, flexWrap: 'wrap' }}>
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    disabled={neighborBusy || activeTab.status !== 'open'}
+                    onClick={() => void runAutoNeighborQuery()}
+                  >
+                    <RefreshCw size={13} />
+                    {neighborBusy ? '正在采集解析...' : '自动执行查询并解析'}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={neighborBusy}
+                    onClick={parseNeighborsFromScreen}
+                    title="不发送任何新命令，直接从当前终端已显示内容中提取邻居"
+                  >
+                    解析当前屏幕
+                  </button>
+                </div>
+              </div>
+
+              {neighborWarnings.length > 0 && (
+                <Banner tone="warn">{neighborWarnings.join(' ')}</Banner>
+              )}
+
+              {neighborRecords.length === 0 ? (
+                <div
+                  style={{
+                    padding: '22px 14px',
+                    borderRadius: 10,
+                    border: '1px dashed var(--border)',
+                    textAlign: 'center',
+                    color: 'var(--muted)',
+                    fontSize: 12.5,
+                  }}
+                >
+                  点击上方 <strong>「自动执行查询并解析」</strong>（只读 LLDP/CDP 查询，自动处理分页），或先在终端中手动执行{' '}
+                  <code className="mono">display lldp neighbor-information list</code> /{' '}
+                  <code className="mono">show cdp neighbors detail</code> 后点击 <strong>「解析当前屏幕」</strong>。
+                </div>
+              ) : (
+                <>
+                  <div className="row-wrap" style={{ justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                    <div style={{ fontSize: 12.5, color: 'var(--ink-2)' }}>
+                      共识别 <strong>{neighborRecords.length}</strong> 条邻居链路（点击对端 IP 可一键跳连，或直接送入拓扑画布）
+                    </div>
+                    <div className="row-wrap" style={{ gap: 6 }}>
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        onClick={async () => {
+                          const md = [
+                            '| 本端设备 | 本端端口 | 对端设备 | 对端端口 | 对端管理 IP | 协议 |',
+                            '| :--- | :--- | :--- | :--- | :--- | :--- |',
+                            ...neighborRecords.map(
+                              (r) =>
+                                `| ${r.localDevice} | ${r.localPort} | ${r.remoteDevice} | ${r.remotePort} | ${r.remoteIp || '—'} | ${r.protocol} |`,
+                            ),
+                          ].join('\n');
+                          if (await copyText(md)) toast('已复制邻居表 Markdown');
+                        }}
+                      >
+                        <Copy size={12} /> 复制 Markdown
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-sm"
+                        onClick={sendNeighborsToTopology}
+                      >
+                        <Waypoints size={13} /> 送入拓扑图 ({neighborRecords.length} 条链路)
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="table-wrap">
+                    <table className="table">
+                      <thead>
+                        <tr>
+                          <th>本端端口</th>
+                          <th>对端设备</th>
+                          <th>对端端口</th>
+                          <th>管理 IP</th>
+                          <th>协议</th>
+                          <th>快捷操作</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {neighborRecords.map((nb, idx) => (
+                          <tr key={`${nb.localPort}-${nb.remoteDevice}-${nb.remotePort}-${idx}`}>
+                            <td className="mono">{nb.localPort}</td>
+                            <td>
+                              <div style={{ fontWeight: 600 }}>{nb.remoteDevice}</div>
+                              {nb.remotePlatform && (
+                                <div style={{ fontSize: 11, color: 'var(--muted)' }}>
+                                  {nb.remotePlatform.slice(0, 48)}
+                                </div>
+                              )}
+                            </td>
+                            <td className="mono">{nb.remotePort}</td>
+                            <td className="mono">{nb.remoteIp || '—'}</td>
+                            <td>
+                              <Pill tone={nb.protocol === 'CDP' ? 'violet' : 'accent'} sq>
+                                {nb.protocol}
+                              </Pill>
+                            </td>
+                            <td>
+                              <div className="row-wrap" style={{ gap: 4 }}>
+                                <button
+                                  type="button"
+                                  className="btn btn-sm"
+                                  disabled={!nb.remoteIp}
+                                  onClick={() => jumpConnectNeighbor(nb, 'ssh')}
+                                >
+                                  SSH 跳连
+                                </button>
+                                <button
+                                  type="button"
+                                  className="btn btn-sm"
+                                  disabled={!nb.remoteIp}
+                                  onClick={() => jumpConnectNeighbor(nb, 'telnet')}
+                                >
+                                  Telnet
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </>
+              )}
             </div>
           </div>
         </div>

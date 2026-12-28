@@ -1,5 +1,5 @@
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufWriter, Write};
 use std::path::PathBuf;
@@ -21,6 +21,8 @@ use tokio::sync::{mpsc, Mutex as AsyncMutex};
 use super::validate_host;
 
 static TERM_SEQ: AtomicU64 = AtomicU64::new(0);
+static SUB_SEQ: AtomicU64 = AtomicU64::new(0);
+const TERM_RING_MAX_BYTES: usize = 512 * 1024;
 
 // =============================================================================
 // Public Data Models
@@ -89,6 +91,31 @@ pub struct TermSessionInfo {
     pub sftp_supported: bool,
     pub host_fingerprint: Option<String>,
     pub host_key_type: Option<String>,
+    pub subscriber_id: u64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TermSessionSummary {
+    pub session_id: String,
+    pub protocol: String,
+    pub title: String,
+    pub host_label: String,
+    pub sftp_supported: bool,
+    pub host_fingerprint: Option<String>,
+    pub host_key_type: Option<String>,
+    pub cols: u16,
+    pub rows: u16,
+    pub charset: String,
+    pub subscriber_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TermAttachResult {
+    pub session: TermSessionSummary,
+    pub backlog: String,
+    pub subscriber_id: u64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -880,12 +907,114 @@ impl client::Handler for SshClientHandler {
     }
 }
 
+type TermEventCallback = Arc<dyn Fn(TermStreamEvent) + Send + Sync>;
+
+struct TermSessionHub {
+    ring: Mutex<VecDeque<String>>,
+    ring_bytes: AtomicUsize,
+    subscribers: Mutex<HashMap<u64, TermEventCallback>>,
+}
+
+impl TermSessionHub {
+    fn new(initial_cb: TermEventCallback) -> (Arc<Self>, u64) {
+        let sub_id = SUB_SEQ.fetch_add(1, Ordering::SeqCst) + 1;
+        let mut map = HashMap::new();
+        map.insert(sub_id, initial_cb);
+        (
+            Arc::new(Self {
+                ring: Mutex::new(VecDeque::new()),
+                ring_bytes: AtomicUsize::new(0),
+                subscribers: Mutex::new(map),
+            }),
+            sub_id,
+        )
+    }
+
+    fn emit_data(&self, session_id: &str, text: String) {
+        if text.is_empty() {
+            return;
+        }
+        if let Ok(mut ring) = self.ring.lock() {
+            let added = text.len();
+            ring.push_back(text.clone());
+            let mut total = self.ring_bytes.fetch_add(added, Ordering::Relaxed) + added;
+            while total > TERM_RING_MAX_BYTES && ring.len() > 1 {
+                if let Some(old) = ring.pop_front() {
+                    total = total.saturating_sub(old.len());
+                    self.ring_bytes.store(total, Ordering::Relaxed);
+                } else {
+                    break;
+                }
+            }
+        }
+        let listeners: Vec<TermEventCallback> = self
+            .subscribers
+            .lock()
+            .map(|m| m.values().cloned().collect())
+            .unwrap_or_default();
+        for cb in listeners {
+            cb(TermStreamEvent::Data {
+                session_id: session_id.to_string(),
+                text: text.clone(),
+            });
+        }
+    }
+
+    fn emit_closed(&self, session_id: &str, reason: String) {
+        let listeners: Vec<TermEventCallback> = self
+            .subscribers
+            .lock()
+            .map(|mut m| m.drain().map(|(_, v)| v).collect())
+            .unwrap_or_default();
+        for cb in listeners {
+            cb(TermStreamEvent::Closed {
+                session_id: session_id.to_string(),
+                reason: reason.clone(),
+            });
+        }
+    }
+
+    fn subscribe(&self, cb: TermEventCallback) -> (u64, String) {
+        let sub_id = SUB_SEQ.fetch_add(1, Ordering::SeqCst) + 1;
+        let backlog = self
+            .ring
+            .lock()
+            .map(|r| {
+                let mut joined = String::with_capacity(self.ring_bytes.load(Ordering::Relaxed));
+                for chunk in r.iter() {
+                    joined.push_str(chunk);
+                }
+                joined
+            })
+            .unwrap_or_default();
+        if let Ok(mut subs) = self.subscribers.lock() {
+            subs.insert(sub_id, cb);
+        }
+        (sub_id, backlog)
+    }
+
+    fn unsubscribe(&self, sub_id: u64) -> usize {
+        if let Ok(mut subs) = self.subscribers.lock() {
+            subs.remove(&sub_id);
+            subs.len()
+        } else {
+            0
+        }
+    }
+
+    fn subscriber_count(&self) -> usize {
+        self.subscribers.lock().map(|m| m.len()).unwrap_or(0)
+    }
+}
+
 struct TermSessionEntry {
     cmd_tx: mpsc::UnboundedSender<TermCmd>,
     ssh_handle: Option<Arc<AsyncMutex<Handle<SshClientHandler>>>>,
     /// Keeps bastion SSH handle alive for the lifetime of a ProxyJump session.
     _jump_handle: Option<Arc<AsyncMutex<Handle<SshClientHandler>>>>,
     recorder: Arc<Mutex<Option<TermLogRecorder>>>,
+    hub: Arc<TermSessionHub>,
+    summary: TermSessionSummary,
 }
 
 static SESSIONS: OnceLock<Mutex<HashMap<String, TermSessionEntry>>> = OnceLock::new();
@@ -1606,6 +1735,13 @@ async fn open_ssh_session(
     let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel::<TermCmd>();
     let handle_arc = Arc::new(AsyncMutex::new(handle));
     let recorder: Arc<Mutex<Option<TermLogRecorder>>> = Arc::new(Mutex::new(None));
+    let (hub, subscriber_id) = TermSessionHub::new(on_event);
+    let title = if let Some(jh) = req.jump_host.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        format!("{username}@{host}:{port} (经 {jh})")
+    } else {
+        format!("{username}@{host}:{port}")
+    };
+    let charset_name = req.charset.clone().unwrap_or_else(|| "auto".to_string());
 
     if let Ok(mut m) = sessions_map().lock() {
         m.insert(
@@ -1615,11 +1751,26 @@ async fn open_ssh_session(
                 ssh_handle: Some(Arc::clone(&handle_arc)),
                 _jump_handle: jump_handle_arc,
                 recorder: Arc::clone(&recorder),
+                hub: Arc::clone(&hub),
+                summary: TermSessionSummary {
+                    session_id: session_id.clone(),
+                    protocol: "ssh".to_string(),
+                    title: title.clone(),
+                    host_label: host.clone(),
+                    sftp_supported: true,
+                    host_fingerprint: host_fingerprint.clone(),
+                    host_key_type: host_key_type.clone(),
+                    cols,
+                    rows,
+                    charset: charset_name,
+                    subscriber_count: 1,
+                },
             },
         );
     }
 
     let sid = session_id.clone();
+    let hub_task = Arc::clone(&hub);
     tokio::spawn(async move {
         let mut codec = TerminalStreamCodec::new(initial_charset);
         let mut hex_mode = false;
@@ -1666,10 +1817,7 @@ async fn open_ssh_session(
                             };
                             if !text.is_empty() {
                                 record_session_text(&recorder, &text);
-                                on_event(TermStreamEvent::Data {
-                                    session_id: sid.clone(),
-                                    text,
-                                });
+                                hub_task.emit_data(&sid, text);
                             }
                         }
                         Some(ChannelMsg::ExitStatus { exit_status }) => {
@@ -1684,17 +1832,8 @@ async fn open_ssh_session(
             }
         }
         remove_session(&sid);
-        on_event(TermStreamEvent::Closed {
-            session_id: sid,
-            reason,
-        });
+        hub_task.emit_closed(&sid, reason);
     });
-
-    let title = if let Some(jh) = req.jump_host.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        format!("{username}@{host}:{port} (经 {jh})")
-    } else {
-        format!("{username}@{host}:{port}")
-    };
 
     Ok(TermSessionInfo {
         session_id,
@@ -1703,6 +1842,7 @@ async fn open_ssh_session(
         sftp_supported: true,
         host_fingerprint,
         host_key_type,
+        subscriber_id,
     })
 }
 
@@ -1740,6 +1880,9 @@ async fn open_telnet_session(
     let session_id = next_session_id();
     let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel::<TermCmd>();
     let recorder: Arc<Mutex<Option<TermLogRecorder>>> = Arc::new(Mutex::new(None));
+    let (hub, subscriber_id) = TermSessionHub::new(on_event);
+    let title = format!("telnet://{host}:{port}");
+    let charset_name = req.charset.clone().unwrap_or_else(|| "auto".to_string());
 
     if let Ok(mut m) = sessions_map().lock() {
         m.insert(
@@ -1749,11 +1892,26 @@ async fn open_telnet_session(
                 ssh_handle: None,
                 _jump_handle: None,
                 recorder: Arc::clone(&recorder),
+                hub: Arc::clone(&hub),
+                summary: TermSessionSummary {
+                    session_id: session_id.clone(),
+                    protocol: "telnet".to_string(),
+                    title: title.clone(),
+                    host_label: host.clone(),
+                    sftp_supported: false,
+                    host_fingerprint: None,
+                    host_key_type: None,
+                    cols,
+                    rows,
+                    charset: charset_name,
+                    subscriber_count: 1,
+                },
             },
         );
     }
 
     let sid = session_id.clone();
+    let hub_task = Arc::clone(&hub);
     tokio::spawn(async move {
         let (mut rd, mut wr) = stream.into_split();
         let mut cur_cols = cols;
@@ -1846,10 +2004,7 @@ async fn open_telnet_session(
                                 };
                                 if !text.is_empty() {
                                     record_session_text(&recorder, &text);
-                                    on_event(TermStreamEvent::Data {
-                                        session_id: sid.clone(),
-                                        text,
-                                    });
+                                    hub_task.emit_data(&sid, text);
                                 }
                             }
                         }
@@ -1858,19 +2013,17 @@ async fn open_telnet_session(
             }
         }
         remove_session(&sid);
-        on_event(TermStreamEvent::Closed {
-            session_id: sid,
-            reason,
-        });
+        hub_task.emit_closed(&sid, reason);
     });
 
     Ok(TermSessionInfo {
         session_id,
         protocol: "telnet".to_string(),
-        title: format!("telnet://{host}:{port}"),
+        title,
         sftp_supported: false,
         host_fingerprint: None,
         host_key_type: None,
+        subscriber_id,
     })
 }
 
@@ -1930,6 +2083,18 @@ fn open_serial_session(
         let session_id = next_session_id();
         let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel::<TermCmd>();
         let recorder: Arc<Mutex<Option<TermLogRecorder>>> = Arc::new(Mutex::new(None));
+        let (hub, subscriber_id) = TermSessionHub::new(on_event);
+        let parity_ch = match req.parity.as_deref().unwrap_or("none") {
+            "odd" => 'O',
+            "even" => 'E',
+            _ => 'N',
+        };
+        let title = format!(
+            "{dev} @ {baud}-{}-{parity_ch}-{}",
+            req.data_bits.unwrap_or(8),
+            req.stop_bits.unwrap_or(1)
+        );
+        let charset_name = req.charset.clone().unwrap_or_else(|| "auto".to_string());
         if let Ok(mut m) = sessions_map().lock() {
             m.insert(
                 session_id.clone(),
@@ -1938,11 +2103,26 @@ fn open_serial_session(
                     ssh_handle: None,
                     _jump_handle: None,
                     recorder: Arc::clone(&recorder),
+                    hub: Arc::clone(&hub),
+                    summary: TermSessionSummary {
+                        session_id: session_id.clone(),
+                        protocol: "serial".to_string(),
+                        title: title.clone(),
+                        host_label: dev.clone(),
+                        sftp_supported: false,
+                        host_fingerprint: None,
+                        host_key_type: None,
+                        cols: 110,
+                        rows: 30,
+                        charset: charset_name,
+                        subscriber_count: 1,
+                    },
                 },
             );
         }
 
         let sid = session_id.clone();
+        let hub_task = Arc::clone(&hub);
         std::thread::spawn(move || {
             let mut buf = [0u8; 2048];
             let mut codec = TerminalStreamCodec::new(initial_charset);
@@ -1956,10 +2136,7 @@ fn open_serial_session(
                             if !bytes.is_empty() {
                                 if port.write_all(&bytes).is_err() {
                                     remove_session(&sid);
-                                    on_event(TermStreamEvent::Closed {
-                                        session_id: sid,
-                                        reason: "写入串口失败".to_string(),
-                                    });
+                                    hub_task.emit_closed(&sid, "写入串口失败".to_string());
                                     return;
                                 }
                                 let _ = port.flush();
@@ -1975,10 +2152,7 @@ fn open_serial_session(
                         TermCmd::Resize(_, _) | TermCmd::KeepAlive => {}
                         TermCmd::Close => {
                             remove_session(&sid);
-                            on_event(TermStreamEvent::Closed {
-                                session_id: sid,
-                                reason: "本地已关闭串口".to_string(),
-                            });
+                            hub_task.emit_closed(&sid, "本地已关闭串口".to_string());
                             return;
                         }
                     }
@@ -1992,10 +2166,7 @@ fn open_serial_session(
                         };
                         if !text.is_empty() {
                             record_session_text(&recorder, &text);
-                            on_event(TermStreamEvent::Data {
-                                session_id: sid.clone(),
-                                text,
-                            });
+                            hub_task.emit_data(&sid, text);
                         }
                     }
                     Ok(_) => {}
@@ -2007,28 +2178,17 @@ fn open_serial_session(
                 }
             }
             remove_session(&sid);
-            on_event(TermStreamEvent::Closed {
-                session_id: sid,
-                reason,
-            });
+            hub_task.emit_closed(&sid, reason);
         });
 
-        let parity_ch = match req.parity.as_deref().unwrap_or("none") {
-            "odd" => 'O',
-            "even" => 'E',
-            _ => 'N',
-        };
         Ok(TermSessionInfo {
             session_id,
             protocol: "serial".to_string(),
-            title: format!(
-                "{dev} @ {baud}-{}-{parity_ch}-{}",
-                req.data_bits.unwrap_or(8),
-                req.stop_bits.unwrap_or(1)
-            ),
+            title,
             sftp_supported: false,
             host_fingerprint: None,
             host_key_type: None,
+            subscriber_id,
         })
     }
     #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
@@ -2099,6 +2259,9 @@ fn open_local_shell_session(
         let session_id = next_session_id();
         let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel::<TermCmd>();
         let recorder: Arc<Mutex<Option<TermLogRecorder>>> = Arc::new(Mutex::new(None));
+        let (hub, subscriber_id) = TermSessionHub::new(on_event);
+        let title = format!("Local ({shell_cmd})");
+        let charset_name = req.charset.clone().unwrap_or_else(|| "auto".to_string());
         let shared_codec = Arc::new(Mutex::new(TerminalStreamCodec::new(initial_charset)));
         let shared_hex = Arc::new(std::sync::atomic::AtomicBool::new(false));
         if let Ok(mut m) = sessions_map().lock() {
@@ -2109,6 +2272,20 @@ fn open_local_shell_session(
                     ssh_handle: None,
                     _jump_handle: None,
                     recorder: Arc::clone(&recorder),
+                    hub: Arc::clone(&hub),
+                    summary: TermSessionSummary {
+                        session_id: session_id.clone(),
+                        protocol: "local".to_string(),
+                        title: title.clone(),
+                        host_label: "local".to_string(),
+                        sftp_supported: false,
+                        host_fingerprint: None,
+                        host_key_type: None,
+                        cols,
+                        rows,
+                        charset: charset_name,
+                        subscriber_count: 1,
+                    },
                 },
             );
         }
@@ -2163,6 +2340,7 @@ fn open_local_shell_session(
         });
 
         let sid_rd = session_id.clone();
+        let hub_rd = Arc::clone(&hub);
         std::thread::spawn(move || {
             let mut buf = [0u8; 4096];
             loop {
@@ -2178,28 +2356,23 @@ fn open_local_shell_session(
                         };
                         if !text.is_empty() {
                             record_session_text(&recorder, &text);
-                            on_event(TermStreamEvent::Data {
-                                session_id: sid_rd.clone(),
-                                text,
-                            });
+                            hub_rd.emit_data(&sid_rd, text);
                         }
                     }
                 }
             }
             remove_session(&sid_rd);
-            on_event(TermStreamEvent::Closed {
-                session_id: sid_rd,
-                reason: "本地 Shell 进程已退出".to_string(),
-            });
+            hub_rd.emit_closed(&sid_rd, "本地 Shell 进程已退出".to_string());
         });
 
         Ok(TermSessionInfo {
             session_id,
             protocol: "local".to_string(),
-            title: format!("Local ({shell_cmd})"),
+            title,
             sftp_supported: false,
             host_fingerprint: None,
             host_key_type: None,
+            subscriber_id,
         })
     }
     #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
@@ -2320,6 +2493,57 @@ pub fn native_term_log_stop(session_id: String) -> Result<Option<String>, String
         let _ = r.writer.flush();
         r.path
     }))
+}
+
+pub fn native_term_list_sessions() -> Result<Vec<TermSessionSummary>, String> {
+    let m = sessions_map()
+        .lock()
+        .map_err(|_| "终端会话锁异常".to_string())?;
+    let mut list: Vec<TermSessionSummary> = m
+        .values()
+        .map(|entry| {
+            let mut s = entry.summary.clone();
+            s.subscriber_count = entry.hub.subscriber_count();
+            s
+        })
+        .collect();
+    list.sort_by(|a, b| a.session_id.cmp(&b.session_id));
+    Ok(list)
+}
+
+pub fn native_term_attach<F>(session_id: String, on_event: F) -> Result<TermAttachResult, String>
+where
+    F: Fn(TermStreamEvent) + Send + Sync + 'static,
+{
+    let (hub, mut summary) = {
+        let m = sessions_map()
+            .lock()
+            .map_err(|_| "终端会话锁异常".to_string())?;
+        let entry = m
+            .get(&session_id)
+            .ok_or_else(|| "终端会话不存在或已关闭".to_string())?;
+        (Arc::clone(&entry.hub), entry.summary.clone())
+    };
+    let (subscriber_id, backlog) = hub.subscribe(Arc::new(on_event));
+    summary.subscriber_count = hub.subscriber_count();
+    Ok(TermAttachResult {
+        session: summary,
+        backlog,
+        subscriber_id,
+    })
+}
+
+pub fn native_term_detach(session_id: String, subscriber_id: u64) -> Result<usize, String> {
+    let hub = {
+        let m = sessions_map()
+            .lock()
+            .map_err(|_| "终端会话锁异常".to_string())?;
+        match m.get(&session_id) {
+            Some(entry) => Arc::clone(&entry.hub),
+            None => return Ok(0),
+        }
+    };
+    Ok(hub.unsubscribe(subscriber_id))
 }
 
 pub fn native_term_close(session_id: String) -> Result<(), String> {
@@ -3334,5 +3558,76 @@ Inter-|   Receive | Transmit
         assert!(out.contains("Hi"), "expected Hi in output: {out:?}");
         assert!(!out.contains('\0'), "NUL bytes must be stripped");
         assert!(out.contains("ping"), "expected echoed ping in output: {out:?}");
+    }
+
+    #[tokio::test]
+    async fn term_session_hub_replays_backlog_and_supports_detach_without_closing() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            if let Ok((mut s, _)) = listener.accept().await {
+                let _ = s.write_all(b"Welcome-Router>\r\n").await;
+                let mut buf = [0u8; 256];
+                while let Ok(n) = s.read(&mut buf).await {
+                    if n == 0 {
+                        break;
+                    }
+                    if s.write_all(&buf[..n]).await.is_err() {
+                        break;
+                    }
+                }
+            }
+        });
+
+        let primary = Arc::new(Mutex::new(String::new()));
+        let p_cb = Arc::clone(&primary);
+        let info = native_term_open(
+            TermOpenRequest {
+                protocol: "telnet".to_string(),
+                host: Some("127.0.0.1".to_string()),
+                port: Some(port),
+                cols: Some(80),
+                rows: Some(24),
+                timeout_ms: Some(3000),
+                ..Default::default()
+            },
+            move |ev| {
+                if let TermStreamEvent::Data { text, .. } = ev {
+                    if let Ok(mut g) = p_cb.lock() {
+                        g.push_str(&text);
+                    }
+                }
+            },
+        )
+        .await
+        .unwrap();
+
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        let listed = native_term_list_sessions().unwrap();
+        assert!(listed.iter().any(|s| s.session_id == info.session_id));
+
+        // Attach a standalone window subscriber and verify backlog replay + live stream
+        let popped = Arc::new(Mutex::new(String::new()));
+        let pop_cb = Arc::clone(&popped);
+        let attached = native_term_attach(info.session_id.clone(), move |ev| {
+            if let TermStreamEvent::Data { text, .. } = ev {
+                if let Ok(mut g) = pop_cb.lock() {
+                    g.push_str(&text);
+                }
+            }
+        })
+        .unwrap();
+        assert!(attached.backlog.contains("Welcome-Router>"));
+        assert_eq!(attached.session.subscriber_count, 2);
+
+        // Detach primary window — underlying session MUST remain alive!
+        let remaining = native_term_detach(info.session_id.clone(), info.subscriber_id).unwrap();
+        assert_eq!(remaining, 1);
+
+        native_term_write(info.session_id.clone(), "show lldp\r".to_string()).unwrap();
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        assert!(popped.lock().unwrap().contains("show lldp"));
+
+        native_term_close(info.session_id).unwrap();
     }
 }

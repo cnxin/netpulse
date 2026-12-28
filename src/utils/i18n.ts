@@ -86,6 +86,7 @@ export const TOOL_EN_MAP: Record<string, LocalizedTextPair> = {
   assets: { title: 'Device Inventory & Vault', shortTitle: 'Assets / Vault', subtitle: 'CMDB asset inventory, config snapshots & Argon2id + AES-256-GCM encrypted vault', modeLabel: 'Hybrid' },
   'wifi-info': { title: 'Wi-Fi & Channel Analyzer', shortTitle: 'Wi-Fi', subtitle: 'Inspect RSSI, noise, SNR, link rate and channel congestion recommendations', modeLabel: 'Native' },
   terminal: { title: 'Multi-Protocol Ops Terminal', shortTitle: 'Terminal', subtitle: 'SSH/SFTP/Tunnels, Telnet, Serial & local PTY with session recording and batch send', modeLabel: 'Native' },
+  topology: { title: 'Network Topology Discovery', shortTitle: 'Topology', subtitle: 'Build interactive L2/L3 switch topologies from LLDP/CDP CLI output, SNMP multi-hop crawl or SSH collection', modeLabel: 'Hybrid' },
   shark: { title: 'NetPulse Shark Analyzer', shortTitle: 'Shark', subtitle: 'Local Npcap/SSH tcpdump/PCAP dissection, traffic audit, packet builder & replay', modeLabel: 'Hybrid' },
   'cutover-ops': { title: 'Cutover Checklist & Batch Ops', shortTitle: 'Cutover Ops', subtitle: 'Structured pre/post cutover verification checklists and multi-device command runs', modeLabel: 'Hybrid' },
   'net-checkup': { title: '10s Full-Link Checkup', shortTitle: 'Checkup', subtitle: 'One-click serial diagnosis across NIC, gateway, DHCP, DNS, latency and egress', modeLabel: 'Hybrid' },

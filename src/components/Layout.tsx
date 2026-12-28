@@ -166,6 +166,7 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
     openTabs,
     activeTabId,
     tabActivities,
+    terminalActivity,
     openNewTab,
     activateTab,
     closeTab,
@@ -226,8 +227,13 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
   const monDown = monitorTargets.filter((t) => monitorStates[t.id]?.lastOk === false).length;
   const monOk = monitorTargets.filter((t) => monitorStates[t.id]?.lastOk === true).length;
 
-  const liveTermTab = openTabs.find((t) => t.path === '/tools/terminal' && tabActivities[t.id]?.active);
-  const liveTermAct = liveTermTab ? tabActivities[liveTermTab.id] : undefined;
+  const liveTermTab = openTabs.find((t) => t.path === '/tools/terminal');
+  const liveTermAct =
+    terminalActivity?.active
+      ? terminalActivity
+      : liveTermTab && tabActivities[liveTermTab.id]?.active
+        ? tabActivities[liveTermTab.id]
+        : undefined;
 
   const navClick = (e: React.MouseEvent, path: string, moduleFilter?: string, root = false) => {
     e.preventDefault();
@@ -494,7 +500,7 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
                     tab={tab}
                     idx={idx}
                     isActive={tab.id === activeTabId}
-                    act={tabActivities[tab.id]}
+                    act={tab.key === '/tools/terminal' && terminalActivity?.active ? terminalActivity : tabActivities[tab.id]}
                     canClose={openTabs.length > 1 || tab.path !== '/'}
                     onActivate={() => activateTab(tab.id)}
                     onClose={() => closeTab(tab.id)}
@@ -523,20 +529,23 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
           </DndContext>
 
           <div className="topbar-right">
-            {native && liveTermTab && liveTermTab.id !== activeTabId && (
-              <Tooltip content="点击切回活跃终端标签" placement="bottom">
+            {native && liveTermAct?.active && toolId !== 'terminal' && (
+              <Tooltip content={tr(locale, '点击切回后台常驻终端会话', 'Return to active background terminal')} placement="bottom">
                 <button
                   type="button"
                   className="topbar-pill"
-                  onClick={() => activateTab(liveTermTab.id)}
+                  onClick={() => {
+                    if (liveTermTab) activateTab(liveTermTab.id);
+                    else navigate('/tools/terminal');
+                  }}
                   style={{
-                    borderColor: liveTermAct?.tone === 'accent' ? 'var(--accent)' : 'var(--ok)',
-                    color: liveTermAct?.tone === 'accent' ? 'var(--accent)' : 'var(--ok)',
+                    borderColor: liveTermAct.tone === 'accent' ? 'var(--accent)' : 'var(--ok)',
+                    color: liveTermAct.tone === 'accent' ? 'var(--accent)' : 'var(--ok)',
                     fontWeight: 600,
                   }}
                 >
                   <Terminal size={12} />
-                  <span>终端 · {liveTermAct?.label || '在线'}</span>
+                  <span>{tr(locale, '终端', 'Term')} · {liveTermAct.label || tr(locale, '在线', 'Live')}</span>
                 </button>
               </Tooltip>
             )}

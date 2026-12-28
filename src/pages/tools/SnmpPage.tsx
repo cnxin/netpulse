@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { Copy, Play, RefreshCw, ShieldCheck } from 'lucide-react';
 import {
   isTauriNative,
@@ -30,11 +30,17 @@ function formatBytes(b: number): string {
 }
 
 export const SnmpPage: React.FC = () => {
-  const { toast } = useApp();
+  const { toast, route } = useApp();
   const native = isTauriNative();
 
   const [mode, setMode] = useState<'summary' | 'walk' | 'get'>('summary');
   const [host, setHost] = useState('192.168.1.1');
+
+  useEffect(() => {
+    if (route.path === '/tools/snmp' && route.query.trim()) {
+      setHost(route.query.trim());
+    }
+  }, [route.path, route.query]);
   const [port, setPort] = useState('161');
   const [version, setVersion] = useState<'v1' | 'v2c' | 'v3'>('v2c');
   const [community, setCommunity] = useState('public');

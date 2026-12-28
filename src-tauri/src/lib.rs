@@ -39,9 +39,14 @@ use netpulse_core::net::{
     syslog::{self, SyslogPollResult, SyslogStatus},
     terminal::{
         self, LinuxStatsSnapshot, SerialPortRow, SftpDownloadResult, SftpFileEntry, SshTunnelInfo,
-        SshTunnelStartRequest, TermOpenRequest, TermSessionInfo, TermStreamEvent,
+        SshTunnelStartRequest, TermAttachResult, TermOpenRequest, TermSessionInfo,
+        TermSessionSummary, TermStreamEvent,
     },
     tls_cert::{self, TlsInspectResult},
+    topology::{
+        self, TopologyDiscoveryResult, TopologyProgressEvent, TopologySnmpRequest,
+        TopologySshRequest,
+    },
     twamp::{self, TwampProbeSummary, TwampReflectorStatus, TwampStreamEvent},
     wifi::{self, WifiAnalysisResult},
     wol_pmtud::{self, PmtudResult, WolResult},
@@ -56,11 +61,13 @@ use tauri::Manager;
 use tauri::{
     menu::{Menu, MenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
-    UserAttentionType, WindowEvent,
+    Emitter, UserAttentionType, WebviewUrl, WebviewWindowBuilder, WindowEvent,
 };
 
 static CLOSE_TO_TRAY: AtomicBool = AtomicBool::new(false);
 static FORCE_QUIT: AtomicBool = AtomicBool::new(false);
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+static TERM_WIN_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 #[cfg(not(any(target_os = "android", target_os = "ios")))]
 struct TrayUiState {
@@ -132,6 +139,33 @@ async fn native_snmp_walk(
 #[tauri::command]
 async fn native_snmp_summary(cfg: SnmpTargetConfig) -> Result<SnmpDeviceSummary, String> {
     snmp::native_snmp_summary(cfg).await
+}
+
+#[tauri::command]
+async fn native_topology_discover_snmp(
+    req: TopologySnmpRequest,
+    on_event: Channel<TopologyProgressEvent>,
+) -> Result<TopologyDiscoveryResult, String> {
+    topology::native_topology_discover_snmp(req, move |ev| {
+        let _ = on_event.send(ev);
+    })
+    .await
+}
+
+#[tauri::command]
+async fn native_topology_discover_ssh(
+    req: TopologySshRequest,
+    on_event: Channel<TopologyProgressEvent>,
+) -> Result<TopologyDiscoveryResult, String> {
+    topology::native_topology_discover_ssh(req, move |ev| {
+        let _ = on_event.send(ev);
+    })
+    .await
+}
+
+#[tauri::command]
+fn native_topology_cancel() {
+    topology::native_topology_cancel();
 }
 
 #[tauri::command]
@@ -303,6 +337,98 @@ fn native_term_resize(session_id: String, cols: u16, rows: u16) -> Result<(), St
 #[tauri::command]
 fn native_term_close(session_id: String) -> Result<(), String> {
     terminal::native_term_close(session_id)
+}
+
+#[tauri::command]
+fn native_term_list_sessions() -> Result<Vec<TermSessionSummary>, String> {
+    terminal::native_term_list_sessions()
+}
+
+#[tauri::command]
+fn native_term_attach(
+    session_id: String,
+    on_event: Channel<TermStreamEvent>,
+) -> Result<TermAttachResult, String> {
+    terminal::native_term_attach(session_id, move |ev| {
+        let _ = on_event.send(ev);
+    })
+}
+
+#[tauri::command]
+fn native_term_detach(session_id: String, subscriber_id: u64) -> Result<usize, String> {
+    terminal::native_term_detach(session_id, subscriber_id)
+}
+
+#[tauri::command]
+#[allow(unused_variables)]
+async fn native_open_terminal_window(
+    app: tauri::AppHandle,
+    session_id: Option<String>,
+    title: Option<String>,
+) -> Result<String, String> {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        let clean_sid = session_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'))
+            .map(str::to_string);
+
+        let label = if let Some(ref sid) = clean_sid {
+            let existing_label = format!("term-{sid}");
+            if let Some(win) = app.get_webview_window(&existing_label) {
+                let _ = win.unminimize();
+                let _ = win.show();
+                let _ = win.set_focus();
+                return Ok(existing_label);
+            }
+            existing_label
+        } else {
+            let n = TERM_WIN_SEQ.fetch_add(1, Ordering::SeqCst) + 1;
+            format!("term-win-{n}")
+        };
+
+        let url_str = match &clean_sid {
+            Some(sid) => format!("index.html?standalone=terminal&sid={sid}"),
+            None => "index.html?standalone=terminal".to_string(),
+        };
+        let win_title = match title.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            Some(t) => format!("NetPulse 独立终端 — {t}"),
+            None => "NetPulse 独立终端".to_string(),
+        };
+
+        WebviewWindowBuilder::new(&app, &label, WebviewUrl::App(url_str.into()))
+            .title(win_title)
+            .inner_size(1160.0, 760.0)
+            .min_inner_size(720.0, 500.0)
+            .resizable(true)
+            .center()
+            .build()
+            .map_err(|e| format!("打开独立终端窗口失败：{e}"))?;
+
+        Ok(label)
+    }
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        Err("移动端不支持独立多窗口，已在主界面自动启用常驻终端保活".to_string())
+    }
+}
+
+#[tauri::command]
+#[allow(unused_variables)]
+fn native_focus_main_window(app: tauri::AppHandle, route_path: Option<String>) -> Result<(), String> {
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        show_and_focus_main_window(&app);
+        if let Some(path) = route_path.as_deref().map(str::trim).filter(|s| s.starts_with('/')) {
+            let _ = app.emit_to("main", "netpulse-navigate", path.to_string());
+        }
+        Ok(())
+    }
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        Ok(())
+    }
 }
 
 #[tauri::command]
@@ -1439,7 +1565,10 @@ pub fn run() {
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     let builder = builder.on_window_event(|window, event| {
         if let WindowEvent::CloseRequested { api, .. } = event {
-            if CLOSE_TO_TRAY.load(Ordering::SeqCst) && !FORCE_QUIT.load(Ordering::SeqCst) {
+            if window.label() == "main"
+                && CLOSE_TO_TRAY.load(Ordering::SeqCst)
+                && !FORCE_QUIT.load(Ordering::SeqCst)
+            {
                 api.prevent_close();
                 let _ = window.hide();
             }
@@ -1454,6 +1583,9 @@ pub fn run() {
             native_snmp_get,
             native_snmp_walk,
             native_snmp_summary,
+            native_topology_discover_snmp,
+            native_topology_discover_ssh,
+            native_topology_cancel,
             native_bench_server_start,
             native_bench_server_stop,
             native_bench_server_status,
@@ -1480,6 +1612,11 @@ pub fn run() {
             native_term_write,
             native_term_resize,
             native_term_close,
+            native_term_list_sessions,
+            native_term_attach,
+            native_term_detach,
+            native_open_terminal_window,
+            native_focus_main_window,
             native_term_set_charset,
             native_term_set_hex_mode,
             native_term_send_break,

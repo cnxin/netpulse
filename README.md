@@ -13,7 +13,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/cnxin/netpulse/releases/latest"><img src="https://img.shields.io/badge/release-v3.4.0-2563eb?style=flat-square" alt="Release v3.4.0" /></a>
+  <a href="https://github.com/cnxin/netpulse/releases/latest"><img src="https://img.shields.io/badge/release-v3.5.0-2563eb?style=flat-square" alt="Release v3.5.0" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-10b981?style=flat-square" alt="MIT License" /></a>
   <img src="https://img.shields.io/badge/engine-Rust%20%2B%20Tauri%20v2-f97316?style=flat-square" alt="Rust + Tauri v2" />
   <img src="https://img.shields.io/badge/platforms-Win%20%7C%20macOS%20%7C%20Linux%20%7C%20Android%20%7C%20iOS%20%7C%20CLI-6366f1?style=flat-square" alt="Cross-Platform" />
@@ -21,7 +21,7 @@
 
 <p align="center">
   基于 <strong>Rust (Tokio) + Tauri v2 + 统一 React 18 / TypeScript 前端</strong> 打造，同源编译 <strong>5 端图形客户端 + 纯静态 Web 版 + 无头 CLI / 全屏交互 TUI</strong>。<br />
-  内置 <strong>48 项高频网络与运维工具</strong>，全新引入 <strong>扩展平台（插件系统）</strong> 与 <strong>官方文本与配置编辑器</strong>，全程本地直连执行、数据零上传。
+  内置 <strong>49 项高频网络与运维工具</strong>，全新引入 <strong>扩展平台（插件系统）</strong> 与 <strong>官方文本与配置编辑器</strong>，全程本地直连执行、数据零上传。
 </p>
 
 <p align="center">
@@ -83,12 +83,12 @@
 
 | 平台 | 交付产物 | 核心特性与说明 |
 | :--- | :--- | :--- |
-| **Windows x64** | `NetPulse-v3.4.0-windows-x64.exe`（绿色单文件）<br />`NetPulse-v3.4.0-windows-x64-setup.exe`（安装包） | 复用系统 WebView2，单文件约 10 MB；支持进程内原子自更新与失败回滚、系统托盘常驻、Npcap 实时抓包与发包 |
-| **macOS Apple Silicon** | `NetPulse-v3.4.0-macos-arm64.zip` | 原生 `.app` 应用包，完整桌面端网络诊断、抓包、终端、托盘通知与大文件拖拽 |
-| **Linux x86_64** | `NetPulse-v3.4.0-linux-amd64.deb`<br />`NetPulse-v3.4.0-linux-x86_64.tar.gz` | 适配 Ubuntu / Debian 及主流桌面发行版，支持 libpcap 抓包与本地文件读写 |
-| **Android arm64** | `NetPulse-v3.4.0-android.apk`（正式签名） | 移动端自适应界面；原生读取网关/DNS/Wi-Fi 链路、SSH 触屏虚拟按键、应用内校验直装升级与浅/深色状态栏自适应 |
-| **iOS arm64** | `NetPulse-v3.4.0-ios-unsigned.ipa` | 无签名 IPA，适用于自签或企业内部测试分发 |
-| **独立 CLI / TUI / MCP** | `netpulse-cli-v3.4.0-{linux-x86_64-musl,linux-aarch64-musl,windows-x64,macos-arm64}` | 零运行时依赖静态二进制；支持 `--json` / `--jsonl` / `--csv`、`netpulse mcp` 只读 MCP 服务、`--rules-file` 与 9 页签全屏 `netpulse tui` |
+| **Windows x64** | `NetPulse-v3.5.0-windows-x64.exe`（绿色单文件）<br />`NetPulse-v3.5.0-windows-x64-setup.exe`（安装包） | 复用系统 WebView2，单文件约 10 MB；支持进程内原子自更新与失败回滚、系统托盘常驻、Npcap 实时抓包与发包 |
+| **macOS Apple Silicon** | `NetPulse-v3.5.0-macos-arm64.zip` | 原生 `.app` 应用包，完整桌面端网络诊断、抓包、终端、托盘通知与大文件拖拽 |
+| **Linux x86_64** | `NetPulse-v3.5.0-linux-amd64.deb`<br />`NetPulse-v3.5.0-linux-x86_64.tar.gz` | 适配 Ubuntu / Debian 及主流桌面发行版，支持 libpcap 抓包与本地文件读写 |
+| **Android arm64** | `NetPulse-v3.5.0-android.apk`（正式签名） | 移动端自适应界面；原生读取网关/DNS/Wi-Fi 链路、SSH 触屏虚拟按键、应用内校验直装升级与浅/深色状态栏自适应 |
+| **iOS arm64** | `NetPulse-v3.5.0-ios-unsigned.ipa` | 无签名 IPA，适用于自签或企业内部测试分发 |
+| **独立 CLI / TUI / MCP** | `netpulse-cli-v3.5.0-{linux-x86_64-musl,linux-aarch64-musl,windows-x64,macos-arm64}` | 零运行时依赖静态二进制；支持 `--json` / `--jsonl` / `--csv`、`netpulse mcp` 只读 MCP 服务、`--rules-file` 与 9 页签全屏 `netpulse tui` |
 
 ---
 
@@ -104,7 +104,8 @@
 - **应用层调试**：本地 HTTP 抓包代理、HAR 流量分析、Socket 原始报文收发、REST API / WebSocket 调试。
 
 ### 3. 设备运维、安全与割接
-- **全协议运维终端**：纯 Rust 原生 SSH / SFTP / 端口转发隧道 / Telnet / 串口 / 本地终端，支持实时 Linux 状态仪表盘、会话自动录屏、快捷命令按钮、关键字高亮与多设备批量慢发。
+- **全协议运维终端**：纯 Rust 原生 SSH / SFTP / 端口转发隧道 / Telnet / 串口 / 本地终端，支持主窗口永久常驻防断开、桌面端一键弹出独立终端窗口（热附着不断线）、一键解析 LLDP/CDP 网络邻居与跳连、实时 Linux 状态仪表盘、会话自动录屏、快捷命令按钮与多设备批量慢发。
+- **网络拓扑发现（LLDP / CDP / SNMP）**：支持终端一键推送邻居、多厂商 CLI 离线文本粘贴解析、原生 SNMP v1/v2c/v3 与 SSH/Telnet 1–3 跳自动发现，交互式分层/环形拖拽画布与 SVG / PNG / Mermaid / Draw.io (`.drawio`) 导出。
 - **本地加密凭据保险箱（Vault）**：基于 `Argon2id` + `AES-256-GCM` 的本地 `.npv` 加密库，支持空闲自动锁库、无损改密、加密跨机导入合并，向终端填充凭据全程走内存一次性交接，绝不写明文。
 - **配置与大日志工作台**：流式检查点索引大文件（原生拖拽直读多 GB 日志，自动识别 UTF-8 / GBK / UTF-16 零乱码）、OR/AND/通配符/正则与上下文过滤、流式编码转换另存、多厂商配置语法高亮、序号/Excel 表格批量配置生成、文本清洗流水线、Hex 实时编码查看。
 - **规范体检、对比与割接**：20+ 项多厂商配置安全体检 Lint（支持扩展规则注入）、配置 Diff 对比、SNMP v1/v2c/v3 巡检、设备资产台账、割接倒计时与世界时间、全局后台掉线监控（桌面托盘常驻、OS 原生弹窗、飞书/钉钉/企微 Webhook 告警）。

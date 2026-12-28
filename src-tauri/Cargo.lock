@@ -2671,7 +2671,7 @@ dependencies = [
 
 [[package]]
 name = "netpulse"
-version = "3.4.0"
+version = "3.5.0"
 dependencies = [
  "netpulse-core",
  "serde",
@@ -2682,7 +2682,7 @@ dependencies = [
 
 [[package]]
 name = "netpulse-core"
-version = "3.4.0"
+version = "3.5.0"
 dependencies = [
  "aes 0.8.4",
  "argon2",

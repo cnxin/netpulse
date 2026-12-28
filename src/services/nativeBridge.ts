@@ -481,7 +481,104 @@ export interface TermSessionInfo {
   sftpSupported: boolean;
   hostFingerprint: string | null;
   hostKeyType: string | null;
+  subscriberId?: number;
 }
+
+export interface TermSessionSummary {
+  sessionId: string;
+  protocol: string;
+  title: string;
+  hostLabel: string;
+  sftpSupported: boolean;
+  hostFingerprint: string | null;
+  hostKeyType: string | null;
+  cols: number;
+  rows: number;
+  charset: string;
+  subscriberCount: number;
+}
+
+export interface TermAttachResult {
+  session: TermSessionSummary;
+  backlog: string;
+  subscriberId: number;
+}
+
+export interface TopologySnmpRequest {
+  seedHosts: string[];
+  port?: number;
+  version?: 'v1' | 'v2c' | 'v3';
+  community?: string;
+  v3Username?: string;
+  v3SecLevel?: 'noAuthNoPriv' | 'authNoPriv' | 'authPriv';
+  v3AuthProto?: 'md5' | 'sha1' | 'sha256';
+  v3AuthPassword?: string;
+  v3PrivProto?: 'aes128';
+  v3PrivPassword?: string;
+  v3ContextName?: string;
+  timeoutMs?: number;
+  maxHops?: number;
+  maxDevices?: number;
+}
+
+export interface TopologySshRequest {
+  seedHosts: string[];
+  protocol?: 'ssh' | 'telnet';
+  port?: number;
+  vendor?: string;
+  username?: string;
+  password?: string;
+  privateKeyPem?: string;
+  keyPassphrase?: string;
+  jumpHost?: string;
+  jumpPort?: number;
+  jumpUsername?: string;
+  jumpPassword?: string;
+  connectTimeoutMs?: number;
+  commandTimeoutMs?: number;
+  maxHops?: number;
+  maxDevices?: number;
+}
+
+export interface NativeDiscoveredNeighbor {
+  localDevice: string;
+  localIp: string | null;
+  localPort: string;
+  remoteDevice: string;
+  remotePort: string;
+  remoteIp: string | null;
+  remotePlatform: string | null;
+  remoteChassisId: string | null;
+  protocol: string;
+  vendor: string;
+}
+
+export interface NativeDiscoveredDevice {
+  host: string;
+  resolvedIp: string | null;
+  sysName: string;
+  sysDescr: string | null;
+  vendor: string;
+  depth: number;
+  ok: boolean;
+  error: string | null;
+  neighborCount: number;
+  rawOutput: string | null;
+}
+
+export interface TopologyDiscoveryResult {
+  mode: string;
+  devices: NativeDiscoveredDevice[];
+  neighbors: NativeDiscoveredNeighbor[];
+  cancelled: boolean;
+  elapsedMs: number;
+}
+
+export type TopologyProgressEvent =
+  | { event: 'started'; data: { mode: string; seedCount: number; maxHops: number; maxDevices: number } }
+  | { event: 'deviceProbing'; data: { host: string; depth: number; scanned: number } }
+  | { event: 'deviceDone'; data: { device: NativeDiscoveredDevice; neighbors: NativeDiscoveredNeighbor[] } }
+  | { event: 'finished'; data: { result: TopologyDiscoveryResult } };
 
 export type TermStreamEvent =
   | { event: 'data'; data: { sessionId: string; text: string } }
@@ -1770,6 +1867,23 @@ export const nativeBridge = {
   snmpWalk: (cfg: SnmpTargetConfig, rootOid: string, maxRows = 200) =>
     invoke<SnmpQueryResult>('native_snmp_walk', { cfg, rootOid, maxRows }),
   snmpSummary: (cfg: SnmpTargetConfig) => invoke<SnmpDeviceSummary>('native_snmp_summary', { cfg }),
+  topologyDiscoverSnmp: (
+    req: TopologySnmpRequest,
+    onEvent: (ev: TopologyProgressEvent) => void,
+  ) => {
+    const channel = new Channel<TopologyProgressEvent>();
+    channel.onmessage = onEvent;
+    return invoke<TopologyDiscoveryResult>('native_topology_discover_snmp', { req, onEvent: channel });
+  },
+  topologyDiscoverSsh: (
+    req: TopologySshRequest,
+    onEvent: (ev: TopologyProgressEvent) => void,
+  ) => {
+    const channel = new Channel<TopologyProgressEvent>();
+    channel.onmessage = onEvent;
+    return invoke<TopologyDiscoveryResult>('native_topology_discover_ssh', { req, onEvent: channel });
+  },
+  topologyCancel: () => invoke<void>('native_topology_cancel'),
   benchServerStart: (port = 5209, token?: string) =>
     invoke<BenchServerStatus>('native_bench_server_start', { port, token }),
   benchServerStop: () => invoke<BenchServerStatus>('native_bench_server_stop'),
@@ -1828,6 +1942,18 @@ export const nativeBridge = {
   termResize: (sessionId: string, cols: number, rows: number) =>
     invoke<void>('native_term_resize', { sessionId, cols, rows }),
   termClose: (sessionId: string) => invoke<void>('native_term_close', { sessionId }),
+  termListSessions: () => invoke<TermSessionSummary[]>('native_term_list_sessions'),
+  termAttach: (sessionId: string, onEvent: (ev: TermStreamEvent) => void) => {
+    const channel = new Channel<TermStreamEvent>();
+    channel.onmessage = onEvent;
+    return invoke<TermAttachResult>('native_term_attach', { sessionId, onEvent: channel });
+  },
+  termDetach: (sessionId: string, subscriberId: number) =>
+    invoke<number>('native_term_detach', { sessionId, subscriberId }),
+  openTerminalWindow: (sessionId?: string, title?: string) =>
+    invoke<string>('native_open_terminal_window', { sessionId: sessionId || null, title: title || null }),
+  focusMainWindow: (routePath?: string) =>
+    invoke<void>('native_focus_main_window', { routePath: routePath || null }),
   termSetCharset: (sessionId: string, charset: TermCharset) =>
     invoke<void>('native_term_set_charset', { sessionId, charset }),
   termSetHexMode: (sessionId: string, enabled: boolean) =>

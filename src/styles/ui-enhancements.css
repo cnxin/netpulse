@@ -6,7 +6,13 @@
 .seg-btn,
 .icon-btn,
 .wb-tab,
-.wb-tab-plus {
+.wb-tab-plus,
+.ide-tool-btn,
+.page-info-btn,
+.back-chip,
+.topbar-back,
+.topbar-pill,
+.mobile-nav-tile {
   transition:
     background 0.14s ease,
     border-color 0.14s ease,
@@ -20,8 +26,21 @@
 .chip:active:not(:disabled),
 .seg-btn:active:not(:disabled),
 .icon-btn:active:not(:disabled),
-.tool-card:active {
+.ide-tool-btn:active:not(:disabled),
+.page-info-btn:active:not(:disabled),
+.back-chip:active:not(:disabled),
+.topbar-back:active:not(:disabled),
+.topbar-pill:active:not(:disabled),
+.mobile-nav-tile:active {
   transform: scale(0.968);
+}
+
+.tool-card:active,
+.tool-sub-card:active,
+.mod-hub-card:active,
+.mobile-quick-card:active,
+.recent-card:active {
+  transform: scale(0.985);
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -29,7 +48,17 @@
   .chip:active:not(:disabled),
   .seg-btn:active:not(:disabled),
   .icon-btn:active:not(:disabled),
-  .tool-card:active {
+  .ide-tool-btn:active:not(:disabled),
+  .page-info-btn:active:not(:disabled),
+  .back-chip:active:not(:disabled),
+  .topbar-back:active:not(:disabled),
+  .topbar-pill:active:not(:disabled),
+  .mobile-nav-tile:active,
+  .tool-card:active,
+  .tool-sub-card:active,
+  .mod-hub-card:active,
+  .mobile-quick-card:active,
+  .recent-card:active {
     transform: none;
   }
 }

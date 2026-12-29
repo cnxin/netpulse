@@ -2,6 +2,16 @@
 
 本文件记录 **NetPulse** 每个版本的变更内容；GitHub Actions 在检测到版本升级时会自动生成对应标签的 GitHub Release 与全平台产物及校验文件。
 
+## v3.6.1 — 2026-12-29
+
+### 修复 Android 端圆角按钮点击出现直角蓝色方框问题与触控反馈优化
+- **消除 Android WebView 触摸直角蓝色高亮方框（`global.css` + `ui-enhancements.css`）**：
+  - 全局设置 `-webkit-tap-highlight-color: transparent`，彻底关闭 Android System WebView 在圆角按钮、标签与卡片上绘制的默认蓝色直角点击高亮遮罩；
+  - 统一规范 `button / a / [role="button"] / [role="tab"]` 的聚焦样式：触控点击不再出现浏览器默认直角 `outline`，键盘 Tab 导航（`:focus-visible`）使用贴合圆角的 `box-shadow` 焦点环；
+  - 将细腻的按压缩放反馈扩展至工具卡片、分类卡片、页头 `ⓘ` 按钮、返回按钮与底栏，提升移动端点击手感。
+- **防复发自动化检查（`scripts/layout-check.mjs`）**：
+  - 在 360×800 移动端回归测试中新增全页可点击元素 `-webkit-tap-highlight-color` 透明校验；Android `versionCode` 升级至 `3000161`。
+
 ## v3.6.0 — 2026-12-28
 
 ### 桌面紧凑顶栏与单行编辑器工具栏、移动端全站去拥挤与表单对齐、扩展平台三期（SDK v3 / 权限审查 / 内置模块裁剪）

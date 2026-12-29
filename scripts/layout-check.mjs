@@ -272,6 +272,20 @@ async function auditCurrentRoute(evaluate, viewportName, hash) {
     const ideToolbar = document.querySelector('.ide-toolbar');
     const ideToolbarHeight = ideToolbar ? Math.round(ideToolbar.getBoundingClientRect().height) : 0;
 
+    const tapHighlightViolations = [];
+    for (const el of document.querySelectorAll('button, a')) {
+      const r = el.getBoundingClientRect();
+      if (r.width === 0 || r.height === 0) continue;
+      const thc = getComputedStyle(el).webkitTapHighlightColor;
+      if (thc && thc !== 'rgba(0, 0, 0, 0)' && thc !== 'transparent') {
+        tapHighlightViolations.push({
+          label: el.getAttribute('aria-label') || el.textContent?.trim()?.slice(0, 20) || el.tagName,
+          thc,
+        });
+        if (tapHighlightViolations.length >= 5) break;
+      }
+    }
+
     return {
       vw,
       docScrollW,
@@ -286,6 +300,7 @@ async function auditCurrentRoute(evaluate, viewportName, hash) {
       mobileDupTitleHeight,
       pageHeaderHeight,
       ideToolbarHeight,
+      tapHighlightViolations,
     };
   })()`);
 
@@ -305,6 +320,11 @@ async function auditCurrentRoute(evaluate, viewportName, hash) {
   );
 
   if (viewportName === 'mobile-360') {
+    assert.equal(
+      report.tapHighlightViolations.length,
+      0,
+      `[${viewportName} ${hash}] Interactive controls must disable non-transparent -webkit-tap-highlight-color: ${JSON.stringify(report.tapHighlightViolations)}`,
+    );
     assert.equal(
       report.clockPillVisible,
       false,

@@ -13,7 +13,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/cnxin/netpulse/releases/latest"><img src="https://img.shields.io/badge/release-v3.6.0-2563eb?style=flat-square" alt="Release v3.6.0" /></a>
+  <a href="https://github.com/cnxin/netpulse/releases/latest"><img src="https://img.shields.io/badge/release-v3.6.1-2563eb?style=flat-square" alt="Release v3.6.1" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-10b981?style=flat-square" alt="MIT License" /></a>
   <img src="https://img.shields.io/badge/engine-Rust%20%2B%20Tauri%20v2-f97316?style=flat-square" alt="Rust + Tauri v2" />
   <img src="https://img.shields.io/badge/platforms-Win%20%7C%20macOS%20%7C%20Linux%20%7C%20Android%20%7C%20iOS%20%7C%20CLI-6366f1?style=flat-square" alt="Cross-Platform" />
@@ -83,12 +83,12 @@ Download signed releases from [GitHub Releases](https://github.com/cnxin/netpuls
 
 | Platform | Artifacts | Highlights |
 | :--- | :--- | :--- |
-| **Windows x64** | `NetPulse-v3.6.0-windows-x64.exe` (single-file portable)<br />`NetPulse-v3.6.0-windows-x64-setup.exe` (NSIS installer) | Uses system WebView2 (~10 MB single EXE); in-process atomic self-updater with rollback, tray monitoring, Npcap live capture &amp; L2 injection |
-| **macOS Apple Silicon** | `NetPulse-v3.6.0-macos-arm64.zip` | Native `.app` bundle with full diagnostics, capture, terminal, tray alerts &amp; large-file drag-and-drop |
-| **Linux x86_64** | `NetPulse-v3.6.0-linux-amd64.deb`<br />`NetPulse-v3.6.0-linux-x86_64.tar.gz` | Built for Ubuntu / Debian &amp; modern Linux desktops with libpcap capture and native file I/O |
-| **Android arm64** | `NetPulse-v3.6.0-android.apk` (signed) | Mobile-optimized UI; native gateway/DNS/Wi-Fi bridge, SSH touch virtual keybar, verified in-app APK install &amp; adaptive status bar |
-| **iOS arm64** | `NetPulse-v3.6.0-ios-unsigned.ipa` | Unsigned IPA ready for sideloading or enterprise re-signing |
-| **Headless CLI / TUI / MCP** | `netpulse-cli-v3.6.0-{linux-x86_64-musl,linux-aarch64-musl,windows-x64,macos-arm64}` | Zero-dependency static binaries with `--json` / `--jsonl` / `--csv`, read-only `netpulse mcp`, `--rules-file` CI linting &amp; 9-tab `netpulse tui` |
+| **Windows x64** | `NetPulse-v3.6.1-windows-x64.exe` (single-file portable)<br />`NetPulse-v3.6.1-windows-x64-setup.exe` (NSIS installer) | Uses system WebView2 (~10 MB single EXE); in-process atomic self-updater with rollback, tray monitoring, Npcap live capture &amp; L2 injection |
+| **macOS Apple Silicon** | `NetPulse-v3.6.1-macos-arm64.zip` | Native `.app` bundle with full diagnostics, capture, terminal, tray alerts &amp; large-file drag-and-drop |
+| **Linux x86_64** | `NetPulse-v3.6.1-linux-amd64.deb`<br />`NetPulse-v3.6.1-linux-x86_64.tar.gz` | Built for Ubuntu / Debian &amp; modern Linux desktops with libpcap capture and native file I/O |
+| **Android arm64** | `NetPulse-v3.6.1-android.apk` (signed) | Mobile-optimized UI; native gateway/DNS/Wi-Fi bridge, SSH touch virtual keybar, verified in-app APK install &amp; adaptive status bar |
+| **iOS arm64** | `NetPulse-v3.6.1-ios-unsigned.ipa` | Unsigned IPA ready for sideloading or enterprise re-signing |
+| **Headless CLI / TUI / MCP** | `netpulse-cli-v3.6.1-{linux-x86_64-musl,linux-aarch64-musl,windows-x64,macos-arm64}` | Zero-dependency static binaries with `--json` / `--jsonl` / `--csv`, read-only `netpulse mcp`, `--rules-file` CI linting &amp; 9-tab `netpulse tui` |
 
 ---
 

@@ -31,6 +31,9 @@ import {
   Home,
   LayoutGrid,
   Moon,
+  PanelLeft,
+  PanelLeftClose,
+  PanelLeftOpen,
   Plus,
   Puzzle,
   Radar,
@@ -60,6 +63,25 @@ import { ToolGlyph } from './ui';
 const CommandPalette = lazy(() => import('./CommandPalette').then((m) => ({ default: m.CommandPalette })));
 
 const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/i.test(navigator.platform || navigator.userAgent);
+
+/** Heavy workbench pages that benefit from 100% full-bleed width on wide / fullscreen monitors. */
+const FULL_WIDTH_WORKSPACE_TOOLS = new Set([
+  'text-editor',
+  'terminal',
+  'shark',
+  'topology',
+  'config-diff',
+  'log-workbench',
+  'api-debug',
+  'capture',
+  'har',
+  'sys-info',
+  'assets',
+  'reference',
+  'vendor-cli',
+  'syslog',
+  'ip-matrix',
+]);
 
 function renderTabIcon(iconId?: string) {
   if (iconId === 'home') return <Home size={13} />;
@@ -152,6 +174,9 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
     toggleTheme,
     locale,
     toggleLocale,
+    layoutWidthMode,
+    sidebarMode,
+    cycleSidebarMode,
     privacy,
     togglePrivacy,
     route,
@@ -224,6 +249,24 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
   const isDesktop = route.path === '/desktop';
   const isSettings = route.path === '/settings';
   const isExtensions = route.path === '/extensions';
+  const isWorkspaceRoute =
+    isProbe ||
+    (isTool && FULL_WIDTH_WORKSPACE_TOOLS.has(toolId)) ||
+    route.path.startsWith('/plugin/');
+
+  const contentWidthClass =
+    layoutWidthMode === 'classic'
+      ? 'content-classic'
+      : layoutWidthMode === 'full' || isWorkspaceRoute
+        ? 'content-full'
+        : 'content-wide';
+
+  const shellSidebarClass =
+    sidebarMode === 'rail'
+      ? ' sidebar-rail'
+      : sidebarMode === 'hidden'
+        ? ' sidebar-hidden'
+        : '';
 
   const monDown = monitorTargets.filter((t) => monitorStates[t.id]?.lastOk === false).length;
   const monOk = monitorTargets.filter((t) => monitorStates[t.id]?.lastOk === true).length;
@@ -270,11 +313,11 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
                   : tr(locale, '工具箱', 'Toolbox');
 
   return (
-    <div className="app-shell">
+    <div className={`app-shell${shellSidebarClass}`}>
       <aside className="sidebar" aria-label="主导航">
-        <a href="#/" className="brand" onClick={(e) => navClick(e, '/', undefined, true)}>
+        <a href="#/" className="brand" onClick={(e) => navClick(e, '/', undefined, true)} title="NetPulse">
           <img src="./icon.png" alt="NetPulse" />
-          <div style={{ minWidth: 0 }}>
+          <div className="brand-copy" style={{ minWidth: 0 }}>
             <div className="brand-title">
               NetPulse
               <span className="brand-tag">{native ? 'v3' : 'Web'}</span>
@@ -290,9 +333,10 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
             className={`nav-item${isHome ? ' active' : ''}`}
             onClick={(e) => navClick(e, '/', undefined, true)}
             onMouseDown={(e) => navMiddleClick(e, '/')}
+            title={native ? tr(locale, '网络概览', 'Overview') : tr(locale, '概览与 IPv6', 'Overview & IPv6')}
           >
             <Home size={16} />
-            <span>{native ? tr(locale, '网络概览', 'Overview') : tr(locale, '概览与 IPv6', 'Overview & IPv6')}</span>
+            <span className="nav-label">{native ? tr(locale, '网络概览', 'Overview') : tr(locale, '概览与 IPv6', 'Overview & IPv6')}</span>
             {!native && <span className="nav-dot" title={tr(locale, '纯静态在线', 'Static Web')} />}
           </a>
           <a
@@ -300,9 +344,10 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
             className={`nav-item${isProbe ? ' active' : ''}`}
             onClick={(e) => navClick(e, '/probe', undefined, true)}
             onMouseDown={(e) => navMiddleClick(e, '/probe')}
+            title={tr(locale, '连通诊断 / MTR', 'Probe / MTR')}
           >
             <Activity size={16} />
-            <span>{tr(locale, '连通诊断 / MTR', 'Probe / MTR')}</span>
+            <span className="nav-label">{tr(locale, '连通诊断 / MTR', 'Probe / MTR')}</span>
             <span className="nav-count">{native ? 'MTR' : 'Ping'}</span>
           </a>
           {native && (
@@ -312,9 +357,10 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
                 className={`nav-item${toolId === 'terminal' ? ' active' : ''}`}
                 onClick={(e) => navClick(e, '/tools/terminal')}
                 onMouseDown={(e) => navMiddleClick(e, '/tools/terminal')}
+                title={tr(locale, '运维终端', 'Ops Terminal')}
               >
                 <Terminal size={16} />
-                <span>{tr(locale, '运维终端', 'Ops Terminal')}</span>
+                <span className="nav-label">{tr(locale, '运维终端', 'Ops Terminal')}</span>
                 <span className="nav-count" style={liveTermAct?.active ? { color: 'var(--ok)', fontWeight: 700 } : undefined}>
                   {liveTermAct?.active ? liveTermAct.label || tr(locale, '在线', 'Live') : 'SSH'}
                 </span>
@@ -324,9 +370,10 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
                 className={`nav-item${toolId === 'monitor' ? ' active' : ''}`}
                 onClick={(e) => navClick(e, '/tools/monitor')}
                 onMouseDown={(e) => navMiddleClick(e, '/tools/monitor')}
+                title={tr(locale, '掉线监控', 'Outage Monitor')}
               >
                 <BellRing size={16} />
-                <span>{tr(locale, '掉线监控', 'Outage Monitor')}</span>
+                <span className="nav-label">{tr(locale, '掉线监控', 'Outage Monitor')}</span>
                 <span className="nav-count">
                   {monitorRunning
                     ? monDown > 0
@@ -343,9 +390,10 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
               className={`nav-item${toolId === 'text-editor' ? ' active' : ''}`}
               onClick={(e) => navClick(e, '/tools/text-editor')}
               onMouseDown={(e) => navMiddleClick(e, '/tools/text-editor')}
+              title={tr(locale, '文本编辑器', 'Text Editor')}
             >
               <FilePenLine size={16} />
-              <span>{tr(locale, '文本编辑器', 'Text Editor')}</span>
+              <span className="nav-label">{tr(locale, '文本编辑器', 'Text Editor')}</span>
               <span className="nav-count">{tr(locale, '扩展', 'Ext')}</span>
             </a>
           )}
@@ -356,9 +404,10 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
             className={`nav-item${isToolbox && !route.moduleFilter ? ' active' : ''}`}
             onClick={(e) => navClick(e, '/toolbox', undefined, true)}
             onMouseDown={(e) => navMiddleClick(e, '/toolbox')}
+            title={tr(locale, '全部工具', 'All Tools')}
           >
             <LayoutGrid size={16} />
-            <span>{tr(locale, '全部工具', 'All Tools')}</span>
+            <span className="nav-label">{tr(locale, '全部工具', 'All Tools')}</span>
             <span className="nav-count">{visibleToolCount + 1}</span>
           </a>
           {TOOL_MODULES.map((rawMod) => {
@@ -376,6 +425,7 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
                 title={m.title}
               >
                 <span
+                  className="nav-cat-dot"
                   style={{
                     width: 7,
                     height: 7,
@@ -386,7 +436,7 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
                     flexShrink: 0,
                   }}
                 />
-                <span>{m.title}</span>
+                <span className="nav-label">{m.title}</span>
                 <span className="nav-count">{displayCount}</span>
               </a>
             );
@@ -398,9 +448,10 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
             className={`nav-item${toolId === 'cutover-clock' ? ' active' : ''}`}
             onClick={(e) => navClick(e, '/tools/cutover-clock')}
             onMouseDown={(e) => navMiddleClick(e, '/tools/cutover-clock')}
+            title={tr(locale, '割接时钟', 'Cutover Clock')}
           >
             <Clock size={16} />
-            <span>{tr(locale, '割接时钟', 'Cutover Clock')}</span>
+            <span className="nav-label">{tr(locale, '割接时钟', 'Cutover Clock')}</span>
             <span className="nav-count mono" style={{ fontVariantNumeric: 'tabular-nums' }}>
               {clock.countdown.active ? clock.countdownDisplay.replace(' ', '') : topClock.time.slice(0, 8)}
             </span>
@@ -410,9 +461,10 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
             className={`nav-item${isExtensions ? ' active' : ''}`}
             onClick={(e) => navClick(e, '/extensions', undefined, true)}
             onMouseDown={(e) => navMiddleClick(e, '/extensions')}
+            title={tr(locale, '扩展中心', 'Extensions')}
           >
             <Puzzle size={16} />
-            <span>{tr(locale, '扩展中心', 'Extensions')}</span>
+            <span className="nav-label">{tr(locale, '扩展中心', 'Extensions')}</span>
             <span className="nav-count">{enabledExtCount}</span>
           </a>
           <a
@@ -420,14 +472,20 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
             className={`nav-item${isSettings ? ' active' : ''}`}
             onClick={(e) => navClick(e, '/settings', undefined, true)}
             onMouseDown={(e) => navMiddleClick(e, '/settings')}
+            title={tr(locale, '设置与更新', 'Settings')}
           >
             <Settings size={16} />
-            <span>{tr(locale, '设置与更新', 'Settings')}</span>
+            <span className="nav-label">{tr(locale, '设置与更新', 'Settings')}</span>
           </a>
           {!native && (
-            <a href="#/desktop" className={`nav-item${isDesktop ? ' active' : ''}`} onClick={(e) => navClick(e, '/desktop')}>
+            <a
+              href="#/desktop"
+              className={`nav-item${isDesktop ? ' active' : ''}`}
+              onClick={(e) => navClick(e, '/desktop')}
+              title={tr(locale, '客户端专属', 'Desktop Apps')}
+            >
               <Download size={16} />
-              <span>{tr(locale, '客户端专属', 'Desktop Apps')}</span>
+              <span className="nav-label">{tr(locale, '客户端专属', 'Desktop Apps')}</span>
               <span className="nav-count">{liveClientVersion}</span>
             </a>
           )}
@@ -483,6 +541,33 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
           )}
 
           <div className="topbar-mobile-title">{mobilePageTitle}</div>
+
+          {/* Desktop 3-state Sidebar Toggle (full -> rail -> hidden) */}
+          <Tooltip
+            content={
+              sidebarMode === 'full'
+                ? tr(locale, `折叠侧边栏为窄图标轨 (${isMac ? '⌘B' : 'Ctrl+B'})`, `Collapse sidebar to rail (${isMac ? '⌘B' : 'Ctrl+B'})`)
+                : sidebarMode === 'rail'
+                  ? tr(locale, `隐藏侧边栏铺满全屏 (${isMac ? '⌘B' : 'Ctrl+B'})`, `Hide sidebar (${isMac ? '⌘B' : 'Ctrl+B'})`)
+                  : tr(locale, `展开完整侧边栏 (${isMac ? '⌘B' : 'Ctrl+B'})`, `Expand sidebar (${isMac ? '⌘B' : 'Ctrl+B'})`)
+            }
+            placement="bottom"
+          >
+            <button
+              type="button"
+              className={`icon-btn sidebar-toggle-btn${sidebarMode !== 'full' ? ' active' : ''}`}
+              onClick={cycleSidebarMode}
+              aria-label={tr(locale, '切换侧边栏显示', 'Toggle sidebar')}
+            >
+              {sidebarMode === 'full' ? (
+                <PanelLeftClose size={16} />
+              ) : sidebarMode === 'rail' ? (
+                <PanelLeft size={16} />
+              ) : (
+                <PanelLeftOpen size={16} />
+              )}
+            </button>
+          </Tooltip>
 
           {/* Desktop Browser/Terminal-Style Free Workspace Tab Strip (dnd-kit horizontal sortable) */}
           <DndContext
@@ -630,7 +715,7 @@ export const Layout: React.FC<{ children: React.ReactNode }> = ({ children }) =>
           </div>
         </header>
 
-        <main className="content-wrap">{children}</main>
+        <main className={`content-wrap ${contentWidthClass}`}>{children}</main>
       </div>
 
       <nav className={`mobile-nav${native ? ' mobile-nav-5' : ''}`} aria-label="移动端底部导航">

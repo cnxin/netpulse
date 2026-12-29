@@ -82,6 +82,12 @@ export interface ParseNeighborsResult {
   warnings: string[];
 }
 
+export interface NeighborClassification {
+  isNetworkDevice: boolean;
+  category: 'network' | 'endpoint';
+  reason: string;
+}
+
 export interface TopologyHandoffPayload {
   sourceLabel: string;
   localDevice?: string;
@@ -237,12 +243,99 @@ export function canonicalDeviceId(name: string): string {
   return cleaned.toLowerCase();
 }
 
+function isPlaceholderToken(raw: string): boolean {
+  const s = raw.trim();
+  if (!s) return true;
+  if (/^[-–—_*]+$/.test(s)) return true;
+  return /^(?:n\/a|none|null|unknown|not\s+advertised)$/i.test(s);
+}
+
+export function isMacLikeIdentifier(raw: string): boolean {
+  const s = raw.trim();
+  if (!s) return false;
+  return (
+    /^(?:[0-9a-f]{2}[:-]){5}[0-9a-f]{2}$/i.test(s) ||
+    /^(?:[0-9a-f]{4}[.-]){2}[0-9a-f]{4}$/i.test(s) ||
+    /^[0-9a-f]{12}$/i.test(s)
+  );
+}
+
+export function classifyNeighborDevice(nb: NeighborRecord): NeighborClassification {
+  const dev = nb.remoteDevice.trim();
+  const port = nb.remotePort.trim();
+  const plat = (nb.remotePlatform || '').trim();
+  const hasNetPort = looksLikePortToken(port);
+  const hasMgmtIp = Boolean(nb.remoteIp && isIpv4(nb.remoteIp));
+
+  // 1. Authoritative network OS / vendor platform signature
+  if (
+    plat &&
+    /\b(?:Comware|H3C|Huawei|VRP|Cisco|IOS|NX-OS|Ruijie|RGOS|Juniper|Junos|Arista|EOS|Aruba|FortiGate|FortiOS|Hillstone|Sangfor|MikroTik|RouterOS|Ubiquiti|UniFi|ProCurve|ExtremeXOS|ZTE|Maipu|BDCOM|Switch|Router|Firewall|Gateway|WLAN|Access\s+Point)\b/i.test(
+      plat,
+    )
+  ) {
+    return { isNetworkDevice: true, category: 'network', reason: '识别到网络设备系统描述' };
+  }
+
+  // 2. Explicit endpoint OS / IP phone platform signature
+  if (
+    plat &&
+    /\b(?:Windows|Microsoft|macOS|Darwin|iPhone|Android|Ubuntu\s+Desktop|VoIP|IP\s+Phone|Polycom|Yealink)\b/i.test(
+      plat,
+    )
+  ) {
+    return { isNetworkDevice: false, category: 'endpoint', reason: '系统描述为终端主机/话机' };
+  }
+
+  // 3. Empty or placeholder system name
+  if (isPlaceholderToken(dev)) {
+    return { isNetworkDevice: false, category: 'endpoint', reason: '无设备名（占位符）' };
+  }
+
+  // 4. Obvious PC / workstation hostname prefixes
+  if (
+    /^(?:DESKTOP|LAPTOP|WIN|PC|WORKSTATION|NB|MACBOOK|IMAC|IPHONE|IPAD|ANDROID|MININT)[-_][A-Z0-9-]+$/i.test(
+      dev,
+    ) &&
+    !(hasNetPort && hasMgmtIp)
+  ) {
+    return { isNetworkDevice: false, category: 'endpoint', reason: '疑似 PC / 终端主机名' };
+  }
+
+  // 5. Bare MAC address as device name
+  if (isMacLikeIdentifier(dev)) {
+    if (hasNetPort && hasMgmtIp) {
+      return { isNetworkDevice: true, category: 'network', reason: '含标准网络端口与管理 IP' };
+    }
+    return { isNetworkDevice: false, category: 'endpoint', reason: '无系统名（仅 MAC 地址）' };
+  }
+
+  // 6. Bare MAC address as remote port without management IP
+  if (isMacLikeIdentifier(port) && !hasMgmtIp && !hasNetPort) {
+    return { isNetworkDevice: false, category: 'endpoint', reason: '对端端口为 MAC 且无管理 IP' };
+  }
+
+  // 7. Standard network port / CDP / Management IP
+  if (hasNetPort) {
+    return { isNetworkDevice: true, category: 'network', reason: '标准网络设备端口' };
+  }
+  if (nb.protocol === 'CDP' || nb.protocol === 'SNMP-CDP') {
+    return { isNetworkDevice: true, category: 'network', reason: 'CDP 网络设备邻居' };
+  }
+  if (hasMgmtIp) {
+    return { isNetworkDevice: true, category: 'network', reason: '含对端管理 IP' };
+  }
+
+  return { isNetworkDevice: false, category: 'endpoint', reason: '未检测到网络端口或管理 IP' };
+}
+
 function cleanDisplayDeviceName(raw: string): string {
-  return raw
+  const s = raw
     .trim()
     .replace(/^["']|["']$/g, '')
     .replace(/\s*\([^)]*\)\s*$/, '')
     .trim();
+  return isPlaceholderToken(s) ? '' : s;
 }
 
 function looksLikePortToken(s: string): boolean {
@@ -281,14 +374,15 @@ function parseH3cVerbose(text: string, localDevice: string, localIp?: string): N
     const subBlocks = block.split(/(?=LLDP\s+neighbor\s+index\s*:)/i);
     for (const sub of subBlocks) {
       if (!/Port\s+ID|System\s+name|Chassis\s+ID/i.test(sub)) continue;
-      const sysName = sub.match(/System\s+name\s*:\s*([^\n]+)/i)?.[1]?.trim() || '';
+      const rawSysName = sub.match(/System\s+name\s*:\s*([^\n]+)/i)?.[1]?.trim() || '';
+      const sysName = isPlaceholderToken(rawSysName) ? '' : rawSysName;
       const chassisId = sub.match(/Chassis\s+ID\s*:\s*([^\n]+)/i)?.[1]?.trim() || '';
       const portId = sub.match(/Port\s+ID\s*:\s*([^\n]+)/i)?.[1]?.trim() || '';
       const portDesc = sub.match(/Port\s+description\s*:\s*([^\n]+)/i)?.[1]?.trim() || '';
       const mgmtIp = sub.match(/Management\s+address(?:\s+value)?\s*:\s*(\d{1,3}(?:\.\d{1,3}){3})/i)?.[1];
       const sysDesc = sub.match(/System\s+description\s*:\s*([^\n]+)/i)?.[1]?.trim();
 
-      const remoteDevice = cleanDisplayDeviceName(sysName || mgmtIp || chassisId);
+      const remoteDevice = cleanDisplayDeviceName(sysName) || (mgmtIp && isIpv4(mgmtIp) ? mgmtIp : '') || cleanDisplayDeviceName(chassisId);
       const rawRemotePort = looksLikePortToken(portId) ? portId : portDesc || portId;
       if (!remoteDevice) continue;
       out.push({
@@ -322,14 +416,15 @@ function parseHuaweiVerbose(text: string, localDevice: string, localIp?: string)
     const subBlocks = block.split(/(?=Neighbor\s+index\s*:)/i);
     for (const sub of subBlocks) {
       if (!/Port\s+ID|System\s+name|Chassis\s+ID/i.test(sub)) continue;
-      const sysName = sub.match(/System\s+name\s*:\s*([^\n]+)/i)?.[1]?.trim() || '';
+      const rawSysName = sub.match(/System\s+name\s*:\s*([^\n]+)/i)?.[1]?.trim() || '';
+      const sysName = isPlaceholderToken(rawSysName) ? '' : rawSysName;
       const chassisId = sub.match(/Chassis\s+ID\s*:\s*([^\n]+)/i)?.[1]?.trim() || '';
       const portId = sub.match(/Port\s+ID\s*:\s*([^\n]+)/i)?.[1]?.trim() || '';
       const portDesc = sub.match(/Port\s+description\s*:\s*([^\n]+)/i)?.[1]?.trim() || '';
       const mgmtIp = sub.match(/Management\s+address(?:\s+value)?\s*:\s*(\d{1,3}(?:\.\d{1,3}){3})/i)?.[1];
       const sysDesc = sub.match(/System\s+description\s*:\s*([^\n]+)/i)?.[1]?.trim();
 
-      const remoteDevice = cleanDisplayDeviceName(sysName || mgmtIp || chassisId);
+      const remoteDevice = cleanDisplayDeviceName(sysName) || (mgmtIp && isIpv4(mgmtIp) ? mgmtIp : '') || cleanDisplayDeviceName(chassisId);
       const rawRemotePort = looksLikePortToken(portId) ? portId : portDesc || portId;
       if (!remoteDevice) continue;
       out.push({
@@ -519,11 +614,13 @@ function parseTabularNeighbors(
       // System Name | Local Interface | Chassis ID | Port ID
       if (cols.length >= 4) {
         const [sysName, localPort, chassisId, ...rest] = cols;
+        const remoteDevice = cleanDisplayDeviceName(sysName) || cleanDisplayDeviceName(chassisId);
+        if (!remoteDevice) continue;
         out.push({
           localDevice,
           localIp,
           localPort: normalizePortName(localPort),
-          remoteDevice: cleanDisplayDeviceName(sysName),
+          remoteDevice,
           remotePort: normalizePortName(rest.join(' ')),
           remoteChassisId: chassisId,
           protocol: 'LLDP',
@@ -537,11 +634,13 @@ function parseTabularNeighbors(
       // Local Interface | Chassis ID | Port ID | System Name
       if (cols.length >= 4) {
         const [localPort, chassisId, remotePort, ...rest] = cols;
+        const remoteDevice = cleanDisplayDeviceName(rest.join(' ')) || cleanDisplayDeviceName(chassisId);
+        if (!remoteDevice) continue;
         out.push({
           localDevice,
           localIp,
           localPort: normalizePortName(localPort),
-          remoteDevice: cleanDisplayDeviceName(rest.join(' ')),
+          remoteDevice,
           remotePort: normalizePortName(remotePort),
           remoteChassisId: chassisId,
           protocol: 'LLDP',
@@ -549,11 +648,13 @@ function parseTabularNeighbors(
         });
       } else if (cols.length === 3 && looksLikePortToken(cols[0])) {
         const [localPort, chassisId, remotePort] = cols;
+        const remoteDevice = cleanDisplayDeviceName(chassisId);
+        if (!remoteDevice) continue;
         out.push({
           localDevice,
           localIp,
           localPort: normalizePortName(localPort),
-          remoteDevice: cleanDisplayDeviceName(chassisId),
+          remoteDevice,
           remotePort: normalizePortName(remotePort),
           remoteChassisId: chassisId,
           protocol: 'LLDP',
@@ -700,24 +801,66 @@ export function parseNeighborText(
 
   const tabularRecords = parseTabularNeighbors(cleaned, localDevice, localIp, detectedVendor);
 
-  // Merge: keep verbose records and supplement any missing (localPort, remoteDevice) from tabular
+  // Merge: keep verbose records and supplement any missing (localPort, remoteDevice) from tabular.
+  // Also deduplicate placeholder/MAC-only tabular rows that share the same (localDevice, localPort)
+  // and remoteChassisId or remotePort with a richer verbose record.
   const merged: NeighborRecord[] = [];
   const seen = new Map<string, number>();
+  const seenByPortChassis = new Map<string, number>();
+  const seenByPortRemotePort = new Map<string, number>();
+
+  const isWeakDeviceName = (name: string): boolean =>
+    isPlaceholderToken(name) || isMacLikeIdentifier(name);
 
   const pushOrEnrich = (rec: NeighborRecord) => {
-    const key = `${canonicalDeviceId(rec.localDevice)}|${rec.localPort.toLowerCase()}|${canonicalDeviceId(rec.remoteDevice)}`;
-    const existingIdx = seen.get(key);
+    if (isPlaceholderToken(rec.remoteDevice)) return;
+    const basePrefix = `${canonicalDeviceId(rec.localDevice)}|${rec.localPort.toLowerCase()}`;
+    const exactKey = `${basePrefix}|${canonicalDeviceId(rec.remoteDevice)}`;
+    const chassisKey = rec.remoteChassisId
+      ? `${basePrefix}|chassis:${rec.remoteChassisId.trim().toLowerCase()}`
+      : null;
+    const rPortKey =
+      rec.remotePort && rec.remotePort !== '—'
+        ? `${basePrefix}|rport:${rec.remotePort.trim().toLowerCase()}`
+        : null;
+
+    let existingIdx = seen.get(exactKey);
+    if (existingIdx === undefined && chassisKey) {
+      existingIdx = seenByPortChassis.get(chassisKey);
+    }
+    if (existingIdx === undefined && rPortKey) {
+      const candidateIdx = seenByPortRemotePort.get(rPortKey);
+      if (candidateIdx !== undefined) {
+        const cand = merged[candidateIdx];
+        if (isWeakDeviceName(rec.remoteDevice) || isWeakDeviceName(cand.remoteDevice)) {
+          existingIdx = candidateIdx;
+        }
+      }
+    }
+
     if (existingIdx !== undefined) {
       const cur = merged[existingIdx];
+      // Upgrade bare MAC / weak name if the new record carries a real hostname
+      if (isWeakDeviceName(cur.remoteDevice) && !isWeakDeviceName(rec.remoteDevice)) {
+        cur.remoteDevice = rec.remoteDevice;
+        seen.set(exactKey, existingIdx);
+      }
       if (!cur.remoteIp && rec.remoteIp) cur.remoteIp = rec.remoteIp;
       if (!cur.remotePlatform && rec.remotePlatform) cur.remotePlatform = rec.remotePlatform;
-      if (!cur.remoteChassisId && rec.remoteChassisId) cur.remoteChassisId = rec.remoteChassisId;
+      if (!cur.remoteChassisId && rec.remoteChassisId) {
+        cur.remoteChassisId = rec.remoteChassisId;
+        if (chassisKey) seenByPortChassis.set(chassisKey, existingIdx);
+      }
       if ((cur.remotePort === '—' || !looksLikePortToken(cur.remotePort)) && looksLikePortToken(rec.remotePort)) {
         cur.remotePort = rec.remotePort;
       }
       return;
     }
-    seen.set(key, merged.length);
+
+    const idx = merged.length;
+    seen.set(exactKey, idx);
+    if (chassisKey) seenByPortChassis.set(chassisKey, idx);
+    if (rPortKey) seenByPortRemotePort.set(rPortKey, idx);
     merged.push({ ...rec });
   };
 

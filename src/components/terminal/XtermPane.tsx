@@ -5,9 +5,9 @@ import '@xterm/xterm/css/xterm.css';
 import { nativeBridge } from '../../services/nativeBridge';
 import {
   cleanCopiedSelection,
-  lineEndingToEol,
   TerminalHighlighter,
   TerminalLineTimestamper,
+  translateTerminalInputChunk,
   type HighlightRule,
   type LineEndingMode,
 } from '../../utils/terminalHelpers';
@@ -164,6 +164,7 @@ export const XtermPane: React.FC<XtermPaneProps> = ({
     const term = new XTerm({
       cursorBlink: true,
       convertEol: protocol === 'telnet' || protocol === 'serial',
+      macOptionIsMeta: true,
       fontSize,
       lineHeight: 1.26,
       fontFamily:
@@ -213,21 +214,84 @@ export const XtermPane: React.FC<XtermPaneProps> = ({
       return true;
     };
 
+    const sendRawChunk = (chunk: string) => {
+      const out = translateTerminalInputChunk(chunk, {
+        backspaceAsBs: backspaceAsBsRef.current,
+        lineEnding: lineEndingRef.current,
+      });
+
+      if (localEchoRef.current) {
+        if (chunk === '\r') term.write('\r\n');
+        else if (chunk === '\x7f' || chunk === '\x08') term.write('\b \b');
+        else if (chunk !== '\x1b[3~') term.write(chunk);
+      }
+      void nativeBridge.termWrite(sessionId, out).catch(() => {});
+    };
+
+    let lastKeydownBackspaceAt = 0;
+
     term.attachCustomKeyEventHandler((ev: KeyboardEvent) => {
       if (ev.type !== 'keydown') return true;
       const isMac = navigator.platform.toUpperCase().includes('MAC');
       const primaryMod = isMac ? ev.metaKey && !ev.ctrlKey : ev.ctrlKey && !ev.metaKey;
+      const lower = ev.key.toLowerCase();
 
-      // F11 toggles Zen fullscreen
+      // Track genuine hardware/desktop Backspace keydowns so Android IME beforeinput fallback never double-fires
+      if (ev.key === 'Backspace' && !ev.ctrlKey && !ev.altKey && !ev.metaKey) {
+        lastKeydownBackspaceAt = Date.now();
+        return true;
+      }
+
+      // Ctrl+Backspace -> delete previous word (Ctrl+W / 0x17)
+      if (ev.key === 'Backspace' && ev.ctrlKey && !ev.altKey && !ev.metaKey && !ev.shiftKey) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        lastKeydownBackspaceAt = Date.now();
+        sendRawChunk('\x17');
+        return false;
+      }
+
+      // Shift+PageUp / Shift+PageDown / Shift+Home / Shift+End scroll local terminal scrollback
+      if (ev.shiftKey && !ev.ctrlKey && !ev.altKey && !ev.metaKey) {
+        if (ev.key === 'PageUp') {
+          ev.preventDefault();
+          term.scrollPages(-1);
+          return false;
+        }
+        if (ev.key === 'PageDown') {
+          ev.preventDefault();
+          term.scrollPages(1);
+          return false;
+        }
+        if (ev.key === 'Home') {
+          ev.preventDefault();
+          term.scrollToTop();
+          return false;
+        }
+        if (ev.key === 'End') {
+          ev.preventDefault();
+          term.scrollToBottom();
+          return false;
+        }
+      }
+
+      // F11 toggles Zen fullscreen (stopPropagation prevents double-toggle from window listener!)
       if (ev.key === 'F11' && !ev.ctrlKey && !ev.altKey && !ev.metaKey) {
         ev.preventDefault();
+        ev.stopPropagation();
         onToggleZenRef.current();
         return false;
       }
 
-      // Ctrl/Cmd + F toggles buffer search
-      if (primaryMod && !ev.altKey && ev.key.toLowerCase() === 'f') {
+      // Buffer search: Cmd+F on macOS, Ctrl+Shift+F on Windows/Linux (leaves Ctrl+F free for CLI/Vim!)
+      if (
+        ((isMac && ev.metaKey && !ev.ctrlKey && !ev.shiftKey) ||
+          (!isMac && ev.ctrlKey && ev.shiftKey && !ev.metaKey)) &&
+        !ev.altKey &&
+        lower === 'f'
+      ) {
         ev.preventDefault();
+        ev.stopPropagation();
         onToggleSearchRef.current();
         return false;
       }
@@ -236,23 +300,25 @@ export const XtermPane: React.FC<XtermPaneProps> = ({
       if (primaryMod && !ev.altKey) {
         if (ev.key === '=' || ev.key === '+') {
           ev.preventDefault();
+          ev.stopPropagation();
           onZoomRef.current(1);
           return false;
         }
         if (ev.key === '-') {
           ev.preventDefault();
+          ev.stopPropagation();
           onZoomRef.current(-1);
           return false;
         }
         if (ev.key === '0') {
           ev.preventDefault();
+          ev.stopPropagation();
           onZoomRef.current('reset');
           return false;
         }
       }
 
       // Copy selection: Cmd+C / Ctrl+Shift+C / smart Ctrl+C when selection exists
-      const lower = ev.key.toLowerCase();
       if (
         (isMac && ev.metaKey && !ev.ctrlKey && lower === 'c') ||
         (ev.ctrlKey && ev.shiftKey && lower === 'c') ||
@@ -260,8 +326,17 @@ export const XtermPane: React.FC<XtermPaneProps> = ({
       ) {
         if (copyCurrentSelection()) {
           ev.preventDefault();
+          ev.stopPropagation();
           return false;
         }
+      }
+
+      // Literal Ctrl+V (0x16) for Vim visual-block mode via Ctrl+Alt+V
+      if (ev.ctrlKey && ev.altKey && !ev.metaKey && !ev.shiftKey && lower === 'v') {
+        ev.preventDefault();
+        ev.stopPropagation();
+        sendRawChunk('\x16');
+        return false;
       }
 
       // Smart paste interception: Cmd+V / Ctrl+V / Ctrl+Shift+V / Shift+Insert
@@ -271,12 +346,41 @@ export const XtermPane: React.FC<XtermPaneProps> = ({
         (ev.shiftKey && ev.key === 'Insert')
       ) {
         ev.preventDefault();
+        ev.stopPropagation();
         readClipboardAndPaste();
         return false;
       }
 
+      // Shield critical CLI Ctrl+<key> shortcuts from WebView/browser defaults (reload, close, print, save, palette)
+      // while returning `true` so xterm.js still encodes and sends the exact ASCII control byte to the remote device!
+      if (
+        ev.ctrlKey &&
+        !ev.metaKey &&
+        !ev.altKey &&
+        !ev.shiftKey &&
+        ['k', 'r', 'w', 'p', 's', 'l', 'f', 'b', 'u', 'a', 'e', 'h', 'd', 'n', 't'].includes(lower)
+      ) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        return true;
+      }
+
       return true;
     });
+
+    // Android WebView soft-keyboard (Gboard / Sogou / Huawei IME) fallback:
+    // tapping Backspace on an empty xterm-helper-textarea emits beforeinput(deleteContentBackward)
+    // without a standard Backspace keydown. Synthesize the session Backspace byte cleanly.
+    const handleBeforeInput = (ev: Event) => {
+      const ie = ev as InputEvent;
+      if (ie.inputType !== 'deleteContentBackward' || ie.isComposing) return;
+      if (Date.now() - lastKeydownBackspaceAt <= 80) return;
+      const targetEl = ie.target as HTMLTextAreaElement | null;
+      if (targetEl && targetEl.value.length > 0) return;
+      ie.preventDefault();
+      sendRawChunk('\x7f');
+    };
+    el.addEventListener('beforeinput', handleBeforeInput, true);
 
     const handleDomPaste = (ev: ClipboardEvent) => {
       const txt = ev.clipboardData?.getData('text/plain');
@@ -297,19 +401,7 @@ export const XtermPane: React.FC<XtermPaneProps> = ({
     el.addEventListener('wheel', handleWheel, { passive: false });
 
     const dataSub = term.onData((chunk) => {
-      let out = chunk;
-      if (backspaceAsBsRef.current && out === '\x7f') {
-        out = '\x08';
-      } else if (out === '\r' && lineEndingRef.current !== 'cr') {
-        out = lineEndingToEol(lineEndingRef.current);
-      }
-
-      if (localEchoRef.current) {
-        if (chunk === '\r') term.write('\r\n');
-        else if (chunk === '\x7f' || chunk === '\x08') term.write('\b \b');
-        else term.write(chunk);
-      }
-      void nativeBridge.termWrite(sessionId, out).catch(() => {});
+      sendRawChunk(chunk);
     });
 
     const ro = new ResizeObserver(() => {
@@ -380,6 +472,7 @@ export const XtermPane: React.FC<XtermPaneProps> = ({
 
     return () => {
       cancelAnimationFrame(raf);
+      el.removeEventListener('beforeinput', handleBeforeInput, true);
       el.removeEventListener('paste', handleDomPaste, true);
       el.removeEventListener('wheel', handleWheel);
       ro.disconnect();

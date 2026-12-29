@@ -633,7 +633,7 @@ export const HighlightRulesModal: React.FC<{
             >
               <div>
                 <span style={{ color: !pureVanilla && promptAccent ? '#38bdf8' : previewTheme.fg, fontWeight: !pureVanilla && promptAccent ? 700 : 400 }}>
-                  &lt;WX-4F-187&gt;
+                  &lt;SW-CORE-01&gt;
                 </span>{' '}
                 display interface brief
               </div>
@@ -661,7 +661,7 @@ export const HighlightRulesModal: React.FC<{
               </div>
               <div>
                 <span style={{ color: !pureVanilla && promptAccent ? '#fbbf24' : previewTheme.fg, fontWeight: !pureVanilla && promptAccent ? 700 : 400 }}>
-                  [WX-4F-187-GigabitEthernet1/0/2]
+                  [SW-CORE-01-GigabitEthernet1/0/2]
                 </span>{' '}
                 <span style={{ color: !pureVanilla && preset !== 'off' ? '#f87171' : previewTheme.fg, fontWeight: !pureVanilla && preset !== 'off' ? 700 : 400 }}>
                   shutdown
@@ -1023,7 +1023,7 @@ export const SnapshotCaptureModal: React.FC<{
               className="input input-sm"
               value={deviceName}
               onChange={(e) => setDeviceName(e.target.value)}
-              placeholder="如 WX-4F-187"
+              placeholder="如 SW-CORE-01"
             />
           </div>
           <div>

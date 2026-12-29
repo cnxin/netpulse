@@ -600,6 +600,99 @@ async function main() {
     assert.ok(i18nCheck.heading.includes('Settings'), `Expected English Settings heading, got "${i18nCheck.heading}"`);
     assert.equal(i18nCheck.overflow, false, 'English + Compact mode caused horizontal overflow');
 
+    // 3. Desktop Fullscreen 1920x1080 wide-screen adaptive layout, collapsible sidebar & TextEditor Live Diff checks
+    await cdp.send('Emulation.setDeviceMetricsOverride', {
+      width: 1920,
+      height: 1080,
+      deviceScaleFactor: 1,
+      mobile: false,
+    });
+    await sleep(220);
+
+    // Verify TextEditor fills wide workspace cleanly, keeps right toolbar button in viewport, and cycles sidebar 3 states
+    await waitForRouteSettled(cdp.evaluate, '#/tools/text-editor');
+    const fsEditorCheck = await cdp.evaluate(`(async () => {
+      const content = document.querySelector('.content-wrap');
+      const contentW = content ? Math.round(content.getBoundingClientRect().width) : 0;
+      const hasFullClass = Boolean(content?.classList.contains('content-full'));
+      const sendBtn = Array.from(document.querySelectorAll('.ide-tool-right button')).find((b) =>
+        b.textContent?.includes('终端慢发'),
+      );
+      const sendRect = sendBtn ? sendBtn.getBoundingClientRect() : null;
+      const sendVisible = Boolean(sendRect && sendRect.width > 0 && sendRect.right <= window.innerWidth + 1);
+      const overflow = document.documentElement.scrollWidth > window.innerWidth + 1;
+
+      // Cycle sidebar: full -> rail -> hidden -> full
+      const toggleBtn = document.querySelector('.sidebar-toggle-btn');
+      const shell = document.querySelector('.app-shell');
+      const wFull = Math.round(document.querySelector('.sidebar')?.getBoundingClientRect().width ?? 0);
+      toggleBtn?.click();
+      await new Promise((r) => setTimeout(r, 240));
+      const isRail = Boolean(shell?.classList.contains('sidebar-rail'));
+      const wRail = Math.round(document.querySelector('.sidebar')?.getBoundingClientRect().width ?? 0);
+      toggleBtn?.click();
+      await new Promise((r) => setTimeout(r, 240));
+      const isHidden = Boolean(shell?.classList.contains('sidebar-hidden'));
+      const hiddenMainLeft = Math.round(document.querySelector('.main-col')?.getBoundingClientRect().left ?? -1);
+      toggleBtn?.click();
+      await new Promise((r) => setTimeout(r, 240));
+      const restoredFull = !shell?.classList.contains('sidebar-rail') && !shell?.classList.contains('sidebar-hidden');
+
+      // Open Live Diff with 2 distinct tabs & check symmetric pickers + inline word highlight spans
+      const findBtn = (label) => Array.from(document.querySelectorAll('button')).find((b) => b.textContent?.trim() === label);
+      findBtn('新建')?.click();
+      await new Promise((r) => setTimeout(r, 120));
+      findBtn('实时对比')?.click();
+      await new Promise((r) => setTimeout(r, 220));
+      const hasLeftPicker = Boolean(document.querySelector('select[aria-label="选择左侧基准文档"]'));
+      const hasRightPicker = Boolean(document.querySelector('select[aria-label="选择右侧对比文档"]'));
+      const diffRows = document.querySelectorAll('.editor-diff-row').length;
+      const tokMarks = document.querySelectorAll('.tok-del, .tok-add').length;
+      findBtn('退出对比')?.click();
+      await new Promise((r) => setTimeout(r, 120));
+
+      return {
+        contentW,
+        hasFullClass,
+        sendVisible,
+        overflow,
+        wFull,
+        isRail,
+        wRail,
+        isHidden,
+        hiddenMainLeft,
+        restoredFull,
+        hasLeftPicker,
+        hasRightPicker,
+        diffRows,
+        tokMarks,
+      };
+    })()`);
+    assert.equal(fsEditorCheck.hasFullClass, true, 'TextEditor should use .content-full on fullscreen desktop');
+    assert.ok(fsEditorCheck.contentW >= 1500, `Expected full-width TextEditor >= 1500px on 1920px monitor, got ${fsEditorCheck.contentW}px`);
+    assert.equal(fsEditorCheck.sendVisible, true, 'TextEditor right handoff button (终端慢发) should stay visible inside viewport');
+    assert.equal(fsEditorCheck.overflow, false, 'Fullscreen 1920px TextEditor caused horizontal overflow');
+    assert.ok(fsEditorCheck.wFull >= 200, `Expected full sidebar >= 200px, got ${fsEditorCheck.wFull}`);
+    assert.equal(fsEditorCheck.isRail, true, 'Sidebar first click should switch to rail mode');
+    assert.ok(fsEditorCheck.wRail > 40 && fsEditorCheck.wRail <= 70, `Expected rail sidebar ~58px, got ${fsEditorCheck.wRail}`);
+    assert.equal(fsEditorCheck.isHidden, true, 'Sidebar second click should switch to hidden mode');
+    assert.equal(fsEditorCheck.hiddenMainLeft, 0, `Expected main-col left=0 when sidebar hidden, got ${fsEditorCheck.hiddenMainLeft}`);
+    assert.equal(fsEditorCheck.restoredFull, true, 'Sidebar third click should restore full mode');
+    assert.equal(fsEditorCheck.hasLeftPicker, true, 'Live Diff must show left baseline document picker');
+    assert.equal(fsEditorCheck.hasRightPicker, true, 'Live Diff must show right compare document picker');
+    assert.ok(fsEditorCheck.diffRows >= 1, `Expected Live Diff rows >= 1, got ${fsEditorCheck.diffRows}`);
+
+    // Verify Toolbox uses wide 1400px tier on 1920x1080
+    await waitForRouteSettled(cdp.evaluate, '#/toolbox?m=diag');
+    const fsToolboxCheck = await cdp.evaluate(`(() => {
+      const content = document.querySelector('.content-wrap');
+      const w = content ? Math.round(content.getBoundingClientRect().width) : 0;
+      const hasWide = Boolean(content?.classList.contains('content-wide'));
+      return { w, hasWide };
+    })()`);
+    assert.equal(fsToolboxCheck.hasWide, true, 'Toolbox should use .content-wide tier');
+    assert.ok(fsToolboxCheck.w >= 1280 && fsToolboxCheck.w <= 1410, `Expected wide Toolbox ~1400px, got ${fsToolboxCheck.w}px`);
+
     assert.equal(
       cdp.exceptions.length,
       0,
@@ -607,7 +700,7 @@ async function main() {
     );
 
     console.log(
-      `PASS: Layout regression guard verified ${mobileRoutes.length} mobile (360x800) + ${desktopRoutes.length} desktop (1280x820) routes with 0 overflow, 0 clipping, 0 stuck touch tooltips, and 0 runtime errors.`,
+      `PASS: Layout regression guard verified ${mobileRoutes.length} mobile (360x800) + ${desktopRoutes.length} desktop (1280x820) + 1920x1080 fullscreen checks with 0 overflow, 0 clipping, 0 stuck touch tooltips, and 0 runtime errors.`,
     );
   } finally {
     try {

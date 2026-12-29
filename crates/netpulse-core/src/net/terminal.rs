@@ -10,7 +10,7 @@ use std::time::{Duration, UNIX_EPOCH};
 use jiff::Zoned;
 use russh::client::{self, Handle, KeyboardInteractiveAuthResponse};
 use russh::keys::{decode_secret_key, HashAlg, PrivateKeyWithHashAlg, PublicKeyOrCertificate};
-use russh::{cipher, kex, mac, ChannelMsg, Preferred};
+use russh::{cipher, kex, mac, ChannelMsg, Preferred, Pty};
 use russh_sftp::client::SftpSession;
 use russh_sftp::protocol::FileAttributes;
 use serde::{Deserialize, Serialize};
@@ -1098,6 +1098,7 @@ const BRK: u8 = 243;
 const NOP: u8 = 241;
 const SE: u8 = 240;
 
+const OPT_BINARY: u8 = 0;
 const OPT_ECHO: u8 = 1;
 const OPT_SGA: u8 = 3;
 const OPT_TTYPE: u8 = 24;
@@ -1203,7 +1204,7 @@ impl TelnetParser {
     fn handle_negotiation(&mut self, cmd: u8, opt: u8, cols: u16, rows: u16, reply: &mut Vec<u8>) {
         match cmd {
             DO => {
-                let supported_local = matches!(opt, OPT_TTYPE | OPT_SGA | OPT_NAWS);
+                let supported_local = matches!(opt, OPT_BINARY | OPT_TTYPE | OPT_SGA | OPT_NAWS);
                 if supported_local {
                     if self.local_opt.get(&opt).copied() != Some(true) {
                         self.local_opt.insert(opt, true);
@@ -1234,7 +1235,7 @@ impl TelnetParser {
                 }
             }
             WILL => {
-                let supported_remote = matches!(opt, OPT_ECHO | OPT_SGA);
+                let supported_remote = matches!(opt, OPT_BINARY | OPT_ECHO | OPT_SGA);
                 if supported_remote {
                     if self.remote_opt.get(&opt).copied() != Some(true) {
                         self.remote_opt.insert(opt, true);
@@ -1352,9 +1353,27 @@ pub fn process_telnet_bytes(input: &[u8], cols: u16, rows: u16) -> (Vec<u8>, Vec
     parser.feed(input, cols, rows)
 }
 
-// =============================================================================
-// Unified Open / Write / Resize / Charset / Hex / Break / Log / Close
-// =============================================================================
+/// Standard RFC 4254 POSIX PTY terminal modes advertised during SSH `pty-req`,
+/// ensuring consistent Backspace (`VERASE = 0x7F`), interrupt (`Ctrl+C`), word erase (`Ctrl+W`),
+/// line kill (`Ctrl+U`), and UTF-8 handling across Linux, BSD, and embedded network switch SSH daemons.
+pub fn default_ssh_pty_modes() -> &'static [(Pty, u32)] {
+    &[
+        (Pty::VINTR, 0x03),
+        (Pty::VEOF, 0x04),
+        (Pty::VERASE, 0x7f),
+        (Pty::VKILL, 0x15),
+        (Pty::VWERASE, 0x17),
+        (Pty::VSUSP, 0x1a),
+        (Pty::ICRNL, 1),
+        (Pty::ONLCR, 1),
+        (Pty::ECHO, 1),
+        (Pty::ECHOE, 1),
+        (Pty::ECHOK, 1),
+        (Pty::ICANON, 1),
+        (Pty::ISIG, 1),
+        (Pty::IUTF8, 1),
+    ]
+}
 
 pub async fn native_term_open<F>(
     req: TermOpenRequest,
@@ -1723,7 +1742,15 @@ async fn open_ssh_session(
         .await
         .map_err(|e| format!("打开 SSH 会话通道失败：{e}"))?;
     channel
-        .request_pty(false, "xterm-256color", cols as u32, rows as u32, 0, 0, &[])
+        .request_pty(
+            false,
+            "xterm-256color",
+            cols as u32,
+            rows as u32,
+            0,
+            0,
+            default_ssh_pty_modes(),
+        )
         .await
         .map_err(|e| format!("申请远端 PTY 失败：{e}"))?;
     channel
@@ -3402,6 +3429,12 @@ mod tests {
         let (_, r2_dup) = p.feed(&[IAC, DO, OPT_NAWS], 120, 36);
         assert!(r2_dup.is_empty());
 
+        // DO/WILL BINARY (Option 0) accepted once for clean 8-bit UTF-8/GBK streams.
+        let (_, r_bin) = p.feed(&[IAC, DO, OPT_BINARY, IAC, WILL, OPT_BINARY], 120, 36);
+        assert_eq!(r_bin, vec![IAC, WILL, OPT_BINARY, IAC, DO, OPT_BINARY]);
+        let (_, r_bin_dup) = p.feed(&[IAC, DO, OPT_BINARY, IAC, WILL, OPT_BINARY], 120, 36);
+        assert!(r_bin_dup.is_empty());
+
         // NVT CR-NUL, stray NUL, TTYPE cycle (xterm-256color -> xterm -> vt100), and broken SB recovery.
         let mut payload = Vec::new();
         payload.extend_from_slice(b"Password:\r");
@@ -3412,18 +3445,23 @@ mod tests {
         }
         // Embedded IAC WILL ECHO inside broken SB must recover cleanly without leaking bytes
         payload.extend_from_slice(&[IAC, SB, 39, 1, IAC, WILL, OPT_ECHO]);
-        payload.extend_from_slice(b"<WX-4F-187>");
+        payload.extend_from_slice(b"<SW-CORE-01>");
 
         let (disp, r3) = p.feed(&payload, 120, 36);
-        assert_eq!(String::from_utf8(disp).unwrap(), "Password:\r<WX-4F-187>");
+        assert_eq!(String::from_utf8(disp).unwrap(), "Password:\r<SW-CORE-01>");
         let r3_str = String::from_utf8_lossy(&r3);
         assert!(r3_str.contains("xterm-256color"));
         assert!(r3_str.contains("xterm"));
         assert!(r3_str.contains("vt100"));
 
         // Outbound must NOT double bare CR into CRLF (fixes H3C triple-login bug), only escape 0xFF.
-        assert_eq!(encode_telnet_outbound(b"watone\r"), b"watone\r");
+        assert_eq!(encode_telnet_outbound(b"admin\r"), b"admin\r");
         assert_eq!(encode_telnet_outbound(&[IAC]), &[IAC, IAC]);
+
+        // SSH PTY modes explicitly advertise VERASE=0x7F and IUTF8=1
+        let modes = default_ssh_pty_modes();
+        assert!(modes.iter().any(|&(m, v)| m == Pty::VERASE && v == 0x7f));
+        assert!(modes.iter().any(|&(m, v)| m == Pty::IUTF8 && v == 1));
     }
 
     #[test]
@@ -3448,16 +3486,16 @@ mod tests {
         // 3. Orphan reflected Telnet/control high bytes right before switch prompt -> zero U+FFFD & zero PUA mojibake
         let mut c3 = TerminalStreamCodec::new(TermCharset::Auto);
         let mut raw = vec![0xFF, 0xFB, 0x01, 0xFF, 0xFD, 0x18, 0xFA, 0xFE];
-        raw.extend_from_slice(b"<WX-4F-187>dis this");
+        raw.extend_from_slice(b"<SW-CORE-01>dis this");
         let decoded = c3.decode(&raw);
         assert!(!decoded.contains('\u{FFFD}'), "got U+FFFD in: {decoded:?}");
-        assert!(decoded.ends_with("<WX-4F-187>dis this"));
+        assert!(decoded.ends_with("<SW-CORE-01>dis this"));
 
         // 4. H3C Comware Telnet Synch leaked 0xF2 (DM) bytes before prompt -> must NEVER decode as `蝌蝌蝌`
         let mut c4 = TerminalStreamCodec::new(TermCharset::Auto);
         let mut h3c = vec![0xF2, 0xF2, 0xF2, 0xF2, 0xF2, 0xF2];
-        h3c.extend_from_slice(b"<WX-4F-187>");
-        assert_eq!(c4.decode(&h3c), "<WX-4F-187>");
+        h3c.extend_from_slice(b"<SW-CORE-01>");
+        assert_eq!(c4.decode(&h3c), "<SW-CORE-01>");
         assert!(!c4.auto_detected_gbk());
         // Split lone 0xF2 across TCP chunks must also be dropped cleanly without corrupting next ASCII char
         assert_eq!(c4.decode(&[0xF2]), "");
@@ -3502,8 +3540,8 @@ Inter-|   Receive | Transmit
 
     #[test]
     fn strips_ansi_and_decodes_base64() {
-        let s = "\x1b[1;32mUP\x1b[0m \x1b]0;title\x07<WX-4F-187>";
-        assert_eq!(strip_ansi_codes(s), "UP <WX-4F-187>");
+        let s = "\x1b[1;32mUP\x1b[0m \x1b]0;title\x07<SW-CORE-01>";
+        assert_eq!(strip_ansi_codes(s), "UP <SW-CORE-01>");
         assert_eq!(decode_base64_bytes("SGVsbG8gV29ybGQ=").unwrap(), b"Hello World");
     }
 

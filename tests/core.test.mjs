@@ -52,6 +52,7 @@ import {
   consumeLintHandoff,
   consumeTerminalScriptHandoff,
   DEFAULT_HIGHLIGHT_RULES,
+  defaultBackspaceAsBsForProtocol,
   formatForDirectPaste,
   formatQuickCommandForEditor,
   isDangerousCommand,
@@ -59,6 +60,7 @@ import {
   stripAnsi,
   TerminalHighlighter,
   TerminalLineTimestamper,
+  translateTerminalInputChunk,
   writeLintHandoff,
   writeTerminalScriptHandoff,
 } from '../src/utils/terminalHelpers.ts';
@@ -150,6 +152,7 @@ import {
 import {
   buildDemoEnterpriseTopology,
   buildTopologyGraph,
+  classifyNeighborDevice,
   exportTopologyDrawioXml,
   exportTopologyMermaid,
   exportTopologySvg,
@@ -703,16 +706,16 @@ describe('terminal safety, quick buttons, highlighter & timestamper (v3.0.0-alph
     const richHl = new TerminalHighlighter();
     richHl.setRules(CRT_NETWORK_HIGHLIGHT_RULES);
     const switchOut = richHl.apply(
-      '<WX-4F-187>dis int brief\r\n[WX-4F-187-GigabitEthernet1/0/1] shutdown 85% 22%\r\n',
+      '<SW-CORE-01>dis int brief\r\n[SW-CORE-01-GigabitEthernet1/0/1] shutdown 85% 22%\r\n',
       true,
       true,
     );
-    assert.ok(switchOut.includes('\x1b[1;38;2;56;189;248m<WX-4F-187>\x1b[0m'));
-    assert.ok(switchOut.includes('\x1b[1;38;2;251;191;36m[WX-4F-187-GigabitEthernet1/0/1]\x1b[0m'));
+    assert.ok(switchOut.includes('\x1b[1;38;2;56;189;248m<SW-CORE-01>\x1b[0m'));
+    assert.ok(switchOut.includes('\x1b[1;38;2;251;191;36m[SW-CORE-01-GigabitEthernet1/0/1]\x1b[0m'));
     assert.ok(switchOut.includes('\x1b[1;38;2;248;113;113m85%\x1b[0m'));
     assert.ok(switchOut.includes('\x1b[1;38;2;74;222;128m22%\x1b[0m'));
     // Vanilla mode (both disabled) must pass text 100% untouched
-    assert.equal(richHl.apply('<WX-4F-187> UP 85%', false, false), '<WX-4F-187> UP 85%');
+    assert.equal(richHl.apply('<SW-CORE-01> UP 85%', false, false), '<SW-CORE-01> UP 85%');
 
     // 4. 6 curated themes & OMZ CLI autosuggest (history first, then 156 vendor CLIs)
     assert.equal(TERMINAL_THEMES.length, 6);
@@ -1409,6 +1412,76 @@ Interface: GigabitEthernet0/0/1,  Port ID (outgoing port): GigabitEthernet0
     const drawio = exportTopologyDrawioXml(demo, false);
     assert.ok(drawio.includes('<mxfile '));
     assert.ok(drawio.includes('SW-CORE-01'));
+  });
+
+  it('v3.7.0: translates terminal Backspace/Delete by protocol and classifies/deduplicates LLDP endpoints vs switches', () => {
+    // Protocol-specific Backspace defaults
+    assert.equal(defaultBackspaceAsBsForProtocol('telnet'), true);
+    assert.equal(defaultBackspaceAsBsForProtocol('serial'), true);
+    assert.equal(defaultBackspaceAsBsForProtocol('ssh'), false);
+    assert.equal(defaultBackspaceAsBsForProtocol('local'), false);
+
+    // Telnet / Serial mode (backspaceAsBs=true): Backspace 0x7F -> BS 0x08, Delete ESC[3~ -> 0x7F
+    assert.equal(translateTerminalInputChunk('\x7f', { backspaceAsBs: true, lineEnding: 'cr' }), '\x08');
+    assert.equal(translateTerminalInputChunk('\x1b[3~', { backspaceAsBs: true, lineEnding: 'cr' }), '\x7f');
+    assert.equal(translateTerminalInputChunk('\r', { backspaceAsBs: true, lineEnding: 'crlf' }), '\r\n');
+
+    // SSH / Linux mode (backspaceAsBs=false): keep DEL 0x7F and ESC[3~
+    assert.equal(translateTerminalInputChunk('\x7f', { backspaceAsBs: false, lineEnding: 'cr' }), '\x7f');
+    assert.equal(translateTerminalInputChunk('\x1b[3~', { backspaceAsBs: false, lineEnding: 'cr' }), '\x1b[3~');
+    assert.equal(translateTerminalInputChunk('\r', { backspaceAsBs: false, lineEnding: 'lf' }), '\n');
+
+    // H3C verbose + list combined output containing PCs, bare MACs, real switch, and duplicate "-" row
+    const mixedH3c = `
+<SW-ACCESS-01>display lldp neighbor-information verbose
+LLDP neighbor-information of port 2[GigabitEthernet1/0/2]:
+LLDP neighbor index : 1
+Chassis ID          : aabb-ccdd-0001
+Port ID             : aabb-ccdd-0001
+System name         : WORKSTATION-01
+
+LLDP neighbor-information of port 5[GigabitEthernet1/0/5]:
+LLDP neighbor index : 1
+Chassis ID          : aabb-ccdd-0002
+Port ID             : aabb-ccdd-0002
+System name         : DESKTOP-LAB09
+
+LLDP neighbor-information of port 47[GigabitEthernet1/0/47]:
+LLDP neighbor index : 1
+Chassis ID          : 0011-2233-4455
+Port ID             : GigabitEthernet1/0/5
+System name         : SW-DIST-01
+System description  : H3C Comware Platform Software
+Management address  : 10.20.0.10
+
+<SW-ACCESS-01>display lldp neighbor-information list
+System Name          Local Interface Chassis ID      Port ID
+-                    GE1/0/2         aabb-ccdd-0001  aabb-ccdd-0001
+aabb-ccdd-0003       GE1/0/10        aabb-ccdd-0003  aabb-ccdd-0003
+SW-DIST-01           GE1/0/47        0011-2233-4455  GE1/0/5
+`;
+    const parsed = parseNeighborText(mixedH3c);
+    // Duplicate "-" row on GE1/0/2 MUST be merged with WORKSTATION-01 (total 4 unique neighbors, zero "-" rows)
+    assert.equal(parsed.neighbors.length, 4);
+    assert.equal(parsed.neighbors.some((r) => r.remoteDevice === '-'), false);
+
+    const byPort = new Map(parsed.neighbors.map((r) => [r.localPort, r]));
+    assert.equal(classifyNeighborDevice(byPort.get('GE1/0/47')).isNetworkDevice, true);
+    assert.equal(classifyNeighborDevice(byPort.get('GE1/0/2')).isNetworkDevice, false);
+    assert.equal(classifyNeighborDevice(byPort.get('GE1/0/5')).isNetworkDevice, false);
+    assert.equal(classifyNeighborDevice(byPort.get('GE1/0/10')).isNetworkDevice, false);
+
+    // Brief switch neighbor without Mgmt IP or platform still recognized as network device via standard port
+    assert.equal(
+      classifyNeighborDevice({
+        localDevice: 'SW-CORE-01',
+        localPort: 'GE1/0/48',
+        remoteDevice: 'SW-FLOOR-02',
+        remotePort: 'GE1/0/1',
+        protocol: 'LLDP',
+      }).isNetworkDevice,
+      true,
+    );
   });
 
   it('provides complete English i18n translations for all 6 modules and all 48 tools', () => {

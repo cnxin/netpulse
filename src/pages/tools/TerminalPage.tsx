@@ -76,6 +76,7 @@ import {
   analyzePasteText,
   consumeTerminalScriptHandoff,
   DEFAULT_QUICK_BUTTONS,
+  defaultBackspaceAsBsForProtocol,
   formatForDirectPaste,
   formatQuickCommandForEditor,
   formatTimestampedLog,
@@ -100,6 +101,7 @@ import {
 } from '../../utils/terminalThemes';
 import { consumeVaultTerminalConnect } from '../../utils/vaultMemoryHandoff';
 import {
+  classifyNeighborDevice,
   detectHostnameFromText,
   detectVendorFromText,
   getNeighborQueryCommands,
@@ -646,6 +648,9 @@ export const TerminalPage: React.FC<TerminalPageProps> = ({
   const [neighborLocalDevice, setNeighborLocalDevice] = useState('');
   const [neighborBusy, setNeighborBusy] = useState(false);
   const [neighborRecords, setNeighborRecords] = useState<NeighborRecord[]>([]);
+  const [neighborSelectedKeys, setNeighborSelectedKeys] = useState<Set<string>>(() => new Set());
+  const [neighborHideEndpoints, setNeighborHideEndpoints] = useState(false);
+  const [neighborFilterKw, setNeighborFilterKw] = useState('');
   const [neighborWarnings, setNeighborWarnings] = useState<string[]>([]);
   const neighborCaptureRef = useRef<{
     sessionId: string | null;
@@ -813,9 +818,10 @@ export const TerminalPage: React.FC<TerminalPageProps> = ({
         if (res.backlog) {
           pendingBufRef.current.set(res.session.sessionId, res.backlog);
         }
+        const attachedProto = (res.session.protocol as Proto) || 'ssh';
         const attachedTab: LiveTab = {
           sessionId: res.session.sessionId,
-          protocol: (res.session.protocol as Proto) || 'ssh',
+          protocol: attachedProto,
           title: res.session.title,
           hostLabel: res.session.hostLabel || 'remote',
           sftpSupported: res.session.sftpSupported,
@@ -823,7 +829,7 @@ export const TerminalPage: React.FC<TerminalPageProps> = ({
           status: 'open',
           charset: (res.session.charset as TermCharset) || 'auto',
           lineEnding: 'cr',
-          backspaceAsBs: false,
+          backspaceAsBs: defaultBackspaceAsBsForProtocol(attachedProto),
           localEcho: false,
           highlightEnabled: true,
           timestampsEnabled: false,
@@ -944,9 +950,10 @@ export const TerminalPage: React.FC<TerminalPageProps> = ({
       if (typeof info.subscriberId === 'number') {
         subIdsRef.current.set(info.sessionId, info.subscriberId);
       }
+      const resolvedProto = (info.protocol as Proto) || (finalReq.protocol as Proto);
       const tab: LiveTab = {
         sessionId: info.sessionId,
-        protocol: (info.protocol as Proto) || (finalReq.protocol as Proto),
+        protocol: resolvedProto,
         title: info.title,
         hostLabel: finalReq.host || finalReq.serialPort || 'local',
         sftpSupported: info.sftpSupported,
@@ -954,7 +961,7 @@ export const TerminalPage: React.FC<TerminalPageProps> = ({
         status: 'open',
         charset: finalReq.charset || 'auto',
         lineEnding: 'cr',
-        backspaceAsBs: false,
+        backspaceAsBs: defaultBackspaceAsBsForProtocol(resolvedProto),
         localEcho: false,
         highlightEnabled: true,
         timestampsEnabled: false,
@@ -1877,6 +1884,59 @@ export const TerminalPage: React.FC<TerminalPageProps> = ({
     }
   };
 
+  const neighborRowKey = useCallback(
+    (nb: NeighborRecord, idx: number) =>
+      `${nb.localPort}|${nb.remoteDevice}|${nb.remotePort}|${nb.remoteChassisId || ''}|${idx}`,
+    [],
+  );
+
+  const neighborAnnotated = useMemo(
+    () =>
+      neighborRecords.map((nb, idx) => ({
+        nb,
+        idx,
+        key: neighborRowKey(nb, idx),
+        cls: classifyNeighborDevice(nb),
+      })),
+    [neighborRecords, neighborRowKey],
+  );
+
+  const neighborNetworkCount = useMemo(
+    () => neighborAnnotated.filter((item) => item.cls.isNetworkDevice).length,
+    [neighborAnnotated],
+  );
+  const neighborEndpointCount = neighborAnnotated.length - neighborNetworkCount;
+
+  const neighborFilteredRows = useMemo(() => {
+    const kw = neighborFilterKw.trim().toLowerCase();
+    return neighborAnnotated.filter(({ nb, cls }) => {
+      if (neighborHideEndpoints && !cls.isNetworkDevice) return false;
+      if (!kw) return true;
+      return (
+        nb.localPort.toLowerCase().includes(kw) ||
+        nb.remoteDevice.toLowerCase().includes(kw) ||
+        nb.remotePort.toLowerCase().includes(kw) ||
+        (nb.remoteIp || '').toLowerCase().includes(kw) ||
+        (nb.remotePlatform || '').toLowerCase().includes(kw)
+      );
+    });
+  }, [neighborAnnotated, neighborHideEndpoints, neighborFilterKw]);
+
+  const applyParsedNeighbors = useCallback(
+    (list: NeighborRecord[]) => {
+      setNeighborRecords(list);
+      const nextSel = new Set<string>();
+      list.forEach((nb, idx) => {
+        if (classifyNeighborDevice(nb).isNetworkDevice) {
+          nextSel.add(neighborRowKey(nb, idx));
+        }
+      });
+      setNeighborSelectedKeys(nextSel);
+      setNeighborFilterKw('');
+    },
+    [neighborRowKey],
+  );
+
   const openNeighborModal = () => {
     if (!activeTab) return;
     const screen = termApisRef.current.get(activeTab.sessionId)?.getTranscript() ?? '';
@@ -1890,8 +1950,8 @@ export const TerminalPage: React.FC<TerminalPageProps> = ({
       localIp: /^\d+\.\d+\.\d+\.\d+$/.test(activeTab.hostLabel) ? activeTab.hostLabel : undefined,
       vendorHint: detectedVendor,
     });
-    setNeighborRecords(parsed.neighbors);
-    setNeighborWarnings(parsed.neighbors.length > 0 ? [] : []);
+    applyParsedNeighbors(parsed.neighbors);
+    setNeighborWarnings([]);
     setNeighborModalOpen(true);
   };
 
@@ -1905,10 +1965,11 @@ export const TerminalPage: React.FC<TerminalPageProps> = ({
       localIp: /^\d+\.\d+\.\d+\.\d+$/.test(activeTab.hostLabel) ? activeTab.hostLabel : undefined,
       vendorHint: vHint,
     });
-    setNeighborRecords(parsed.neighbors);
+    applyParsedNeighbors(parsed.neighbors);
     setNeighborWarnings(parsed.warnings);
     if (parsed.neighbors.length > 0) {
-      toast(`已从当前屏幕解析出 ${parsed.neighbors.length} 条邻居记录`);
+      const netCnt = parsed.neighbors.filter((r) => classifyNeighborDevice(r).isNetworkDevice).length;
+      toast(`已解析 ${parsed.neighbors.length} 条邻居（自动勾选 ${netCnt} 条网络设备）`);
     } else {
       toast('当前屏幕暂未检测到邻居输出，可点击「自动执行查询并解析」');
     }
@@ -1964,10 +2025,11 @@ export const TerminalPage: React.FC<TerminalPageProps> = ({
         localIp: /^\d+\.\d+\.\d+\.\d+$/.test(activeTab.hostLabel) ? activeTab.hostLabel : undefined,
         vendorHint: resolvedVendor,
       });
-      setNeighborRecords(parsed.neighbors);
+      applyParsedNeighbors(parsed.neighbors);
       setNeighborWarnings(parsed.warnings);
       if (parsed.neighbors.length > 0) {
-        toast(`已采集并解析出 ${parsed.neighbors.length} 条网络邻居（${plan.label}）`);
+        const netCnt = parsed.neighbors.filter((r) => classifyNeighborDevice(r).isNetworkDevice).length;
+        toast(`已采集 ${parsed.neighbors.length} 条邻居，自动勾选 ${netCnt} 条网络设备（${plan.label}）`);
       } else {
         toast('命令已发送，未匹配到标准邻居表；请确认设备已开启 LLDP/CDP 或手动切换厂商');
       }
@@ -1993,9 +2055,17 @@ export const TerminalPage: React.FC<TerminalPageProps> = ({
     toast(`已填充邻居「${nb.remoteDevice} (${nb.remoteIp})」至 ${targetProto.toUpperCase()} 连接栏，点击连接即可跳连`);
   };
 
+  const selectedNeighborRecords = useMemo(
+    () =>
+      neighborAnnotated
+        .filter((item) => neighborSelectedKeys.has(item.key))
+        .map((item) => item.nb),
+    [neighborAnnotated, neighborSelectedKeys],
+  );
+
   const sendNeighborsToTopology = () => {
-    if (neighborRecords.length === 0) {
-      toast('当前暂无可发送的邻居链路');
+    if (selectedNeighborRecords.length === 0) {
+      toast('请至少勾选 1 条需要加入拓扑图的邻居链路');
       return;
     }
     stageTopologyHandoff({
@@ -2003,16 +2073,16 @@ export const TerminalPage: React.FC<TerminalPageProps> = ({
       localDevice: neighborLocalDevice.trim() || activeTab?.hostLabel || 'LOCAL-DEVICE',
       localIp: activeTab && /^\d+\.\d+\.\d+\.\d+$/.test(activeTab.hostLabel) ? activeTab.hostLabel : undefined,
       vendor: neighborVendor === 'auto' ? undefined : neighborVendor,
-      neighbors: neighborRecords,
+      neighbors: selectedNeighborRecords,
       createdAt: Date.now(),
     });
     setNeighborModalOpen(false);
     if (standalone && native) {
       void nativeBridge.focusMainWindow('/tools/topology').catch(() => {});
-      toast(`已推送 ${neighborRecords.length} 条链路至主窗口「网络拓扑发现」`);
+      toast(`已推送 ${selectedNeighborRecords.length} 条已选链路至主窗口「网络拓扑发现」`);
     } else {
       navigate('/tools/topology');
-      toast(`已将 ${neighborRecords.length} 条邻居链路导入「网络拓扑发现」`);
+      toast(`已将 ${selectedNeighborRecords.length} 条已选邻居链路导入「网络拓扑发现」`);
     }
   };
 
@@ -3054,6 +3124,36 @@ export const TerminalPage: React.FC<TerminalPageProps> = ({
                   {activeTab.dims.cols}×{activeTab.dims.rows}
                 </span>
 
+                {/* Visible 1-click Backspace & Local Echo toggles (prevents hunting in More menu) */}
+                <button
+                  type="button"
+                  className={`btn btn-sm${activeTab.backspaceAsBs ? ' btn-primary' : ''}`}
+                  onClick={() => {
+                    const nextBs = !activeTab.backspaceAsBs;
+                    updateTab(activeTab.sessionId, (t) => ({ ...t, backspaceAsBs: nextBs }));
+                    toast(
+                      nextBs
+                        ? '已切换退格键为 BS (0x08) / Delete→0x7F（适配 Telnet、串口与华三/华为/思科设备）'
+                        : '已切换退格键为 DEL (0x7F) / Delete→ESC[3~（适配 SSH 与 Linux）',
+                    );
+                  }}
+                  title="一键切换退格键发送码：Telnet/串口/交换机推荐 BS(0x08)，SSH/Linux 推荐 DEL(0x7F)"
+                >
+                  退格:{activeTab.backspaceAsBs ? 'BS' : 'DEL'}
+                </button>
+                <button
+                  type="button"
+                  className={`btn btn-sm${activeTab.localEcho ? ' btn-primary' : ''}`}
+                  onClick={() => {
+                    const nextEcho = !activeTab.localEcho;
+                    updateTab(activeTab.sessionId, (t) => ({ ...t, localEcho: nextEcho }));
+                    toast(nextEcho ? '已开启本地回显（若出现双字请关闭）' : '已关闭本地回显');
+                  }}
+                  title="若输入字符屏幕不显示（常见于部分串口或半双工 Telnet），可开启本地回显"
+                >
+                  回显{activeTab.localEcho ? '开' : ''}
+                </button>
+
                 {activeTab.hostFingerprint && (
                   <Pill tone="ok" sq mono title="SSH 主机公钥 SHA-256 指纹">
                     {activeTab.hostFingerprint.slice(0, 22)}…
@@ -3156,7 +3256,7 @@ export const TerminalPage: React.FC<TerminalPageProps> = ({
                     >
                       {[
                         {
-                          label: `${showSearch ? '✓ ' : ''}缓冲搜索 (Ctrl+F)`,
+                          label: `${showSearch ? '✓ ' : ''}缓冲搜索 (Ctrl+Shift+F / ⌘F)`,
                           action: () => {
                             setShowSearch((v) => !v);
                             requestAnimationFrame(() => searchInputRef.current?.focus());
@@ -4008,32 +4108,40 @@ export const TerminalPage: React.FC<TerminalPageProps> = ({
             )}
           </div>
 
-          {/* Mobile Touch Virtual Key Bar (Esc / Tab / Ctrl+C / Arrows / Pipe) */}
+          {/* Mobile Touch Virtual Key Bar (Backspace / Del / Esc / Tab / Space / Ctrl / Home-End / Arrows / Pipe) */}
           {activeTab && activeTab.status === 'open' && (
             <div className="term-touch-keys" role="toolbar" aria-label="移动端终端虚拟按键">
               {(
                 [
-                  { label: 'Esc', seq: '\x1b' },
-                  { label: 'Tab', seq: '\t' },
-                  { label: 'Ctrl+C', seq: '\x03' },
-                  { label: 'Ctrl+D', seq: '\x04' },
-                  { label: 'Ctrl+Z', seq: '\x1a' },
-                  { label: 'Ctrl+L', seq: '\x0c' },
-                  { label: '↑', seq: '\x1b[A' },
-                  { label: '↓', seq: '\x1b[B' },
-                  { label: '←', seq: '\x1b[D' },
-                  { label: '→', seq: '\x1b[C' },
-                  { label: '|', seq: '|' },
-                  { label: '/', seq: '/' },
-                  { label: '-', seq: '-' },
-                  { label: '~', seq: '~' },
-                  { label: '↵', seq: '\r' },
+                  { label: '⌫', seq: activeTab.backspaceAsBs ? '\x08' : '\x7f', title: '退格删除' },
+                  { label: 'Del', seq: activeTab.backspaceAsBs ? '\x7f' : '\x1b[3~', title: '向前删除' },
+                  { label: 'Esc', seq: '\x1b', title: 'Escape' },
+                  { label: 'Tab', seq: '\t', title: '自动补全' },
+                  { label: 'Space', seq: ' ', title: '空格 / 翻页' },
+                  { label: 'Ctrl+C', seq: '\x03', title: '中断当前命令' },
+                  { label: 'Ctrl+D', seq: '\x04', title: 'EOF / 退出' },
+                  { label: 'Ctrl+U', seq: '\x15', title: '删除整行' },
+                  { label: 'Ctrl+W', seq: '\x17', title: '删除前词' },
+                  { label: 'Ctrl+Z', seq: '\x1a', title: '退回用户视图 / 挂起' },
+                  { label: 'Ctrl+L', seq: '\x0c', title: '清屏' },
+                  { label: 'Home', seq: '\x1b[H', title: '行首' },
+                  { label: 'End', seq: '\x1b[F', title: '行尾' },
+                  { label: '↑', seq: '\x1b[A', title: '上一条命令' },
+                  { label: '↓', seq: '\x1b[B', title: '下一条命令' },
+                  { label: '←', seq: '\x1b[D', title: '左移光标' },
+                  { label: '→', seq: '\x1b[C', title: '右移光标' },
+                  { label: '|', seq: '|', title: '管道符' },
+                  { label: '/', seq: '/', title: '斜杠' },
+                  { label: '-', seq: '-', title: '短横' },
+                  { label: '~', seq: '~', title: '波浪号' },
+                  { label: '↵', seq: '\r', title: '回车' },
                 ] as const
               ).map((k) => (
                 <button
                   key={k.label}
                   type="button"
                   className="term-touch-key mono"
+                  title={k.title}
                   onMouseDown={(e) => e.preventDefault()}
                   onClick={() => {
                     void nativeBridge.termWrite(activeTab.sessionId, k.seq).catch(() => {});
@@ -4990,34 +5098,103 @@ export const TerminalPage: React.FC<TerminalPageProps> = ({
                 </div>
               ) : (
                 <>
+                  {/* Smart selection & endpoint filter bar */}
+                  <div
+                    className="row-wrap"
+                    style={{
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      gap: 8,
+                      padding: '8px 10px',
+                      borderRadius: 10,
+                      background: 'var(--surface-2)',
+                      border: '1px solid var(--border)',
+                    }}
+                  >
+                    <div className="row-wrap" style={{ gap: 6, alignItems: 'center' }}>
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        onClick={() => {
+                          const next = new Set<string>();
+                          neighborAnnotated.forEach((item) => {
+                            if (item.cls.isNetworkDevice) next.add(item.key);
+                          });
+                          setNeighborSelectedKeys(next);
+                        }}
+                      >
+                        仅选网络设备 ({neighborNetworkCount})
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        onClick={() =>
+                          setNeighborSelectedKeys(new Set(neighborAnnotated.map((item) => item.key)))
+                        }
+                      >
+                        全选 ({neighborAnnotated.length})
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        onClick={() => setNeighborSelectedKeys(new Set())}
+                      >
+                        全不选
+                      </button>
+                      <label
+                        className="row"
+                        style={{ gap: 5, fontSize: 12, color: 'var(--ink-2)', cursor: 'pointer', userSelect: 'none' }}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={neighborHideEndpoints}
+                          onChange={(e) => setNeighborHideEndpoints(e.target.checked)}
+                        />
+                        <span>隐藏疑似 PC/终端 ({neighborEndpointCount})</span>
+                      </label>
+                    </div>
+                    <input
+                      className="input input-sm"
+                      style={{ width: 170 }}
+                      value={neighborFilterKw}
+                      onChange={(e) => setNeighborFilterKw(e.target.value)}
+                      placeholder="过滤端口 / 设备 / IP..."
+                    />
+                  </div>
+
                   <div className="row-wrap" style={{ justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
                     <div style={{ fontSize: 12.5, color: 'var(--ink-2)' }}>
-                      共识别 <strong>{neighborRecords.length}</strong> 条邻居链路（点击对端 IP 可一键跳连，或直接送入拓扑画布）
+                      共识别 <strong>{neighborRecords.length}</strong> 条（网络设备{' '}
+                      <strong style={{ color: 'var(--ok)' }}>{neighborNetworkCount}</strong> · 疑似终端/PC{' '}
+                      <strong>{neighborEndpointCount}</strong>），当前已勾选{' '}
+                      <strong style={{ color: 'var(--accent)' }}>{selectedNeighborRecords.length}</strong> 条
                     </div>
                     <div className="row-wrap" style={{ gap: 6 }}>
                       <button
                         type="button"
                         className="btn btn-sm"
+                        disabled={selectedNeighborRecords.length === 0}
                         onClick={async () => {
                           const md = [
                             '| 本端设备 | 本端端口 | 对端设备 | 对端端口 | 对端管理 IP | 协议 |',
                             '| :--- | :--- | :--- | :--- | :--- | :--- |',
-                            ...neighborRecords.map(
+                            ...selectedNeighborRecords.map(
                               (r) =>
                                 `| ${r.localDevice} | ${r.localPort} | ${r.remoteDevice} | ${r.remotePort} | ${r.remoteIp || '—'} | ${r.protocol} |`,
                             ),
                           ].join('\n');
-                          if (await copyText(md)) toast('已复制邻居表 Markdown');
+                          if (await copyText(md)) toast(`已复制已选 ${selectedNeighborRecords.length} 条邻居 Markdown`);
                         }}
                       >
-                        <Copy size={12} /> 复制 Markdown
+                        <Copy size={12} /> 复制已选 Markdown
                       </button>
                       <button
                         type="button"
                         className="btn btn-primary btn-sm"
+                        disabled={selectedNeighborRecords.length === 0}
                         onClick={sendNeighborsToTopology}
                       >
-                        <Waypoints size={13} /> 送入拓扑图 ({neighborRecords.length} 条链路)
+                        <Waypoints size={13} /> 送入拓扑图 (已选 {selectedNeighborRecords.length} / {neighborRecords.length})
                       </button>
                     </div>
                   </div>
@@ -5026,55 +5203,117 @@ export const TerminalPage: React.FC<TerminalPageProps> = ({
                     <table className="table">
                       <thead>
                         <tr>
+                          <th style={{ width: 34, textAlign: 'center' }}>
+                            <input
+                              type="checkbox"
+                              aria-label="全选或取消全选当前可见邻居"
+                              checked={
+                                neighborFilteredRows.length > 0 &&
+                                neighborFilteredRows.every((item) => neighborSelectedKeys.has(item.key))
+                              }
+                              onChange={(e) => {
+                                const checked = e.target.checked;
+                                setNeighborSelectedKeys((prev) => {
+                                  const next = new Set(prev);
+                                  neighborFilteredRows.forEach((item) => {
+                                    if (checked) next.add(item.key);
+                                    else next.delete(item.key);
+                                  });
+                                  return next;
+                                });
+                              }}
+                            />
+                          </th>
                           <th>本端端口</th>
-                          <th>对端设备</th>
+                          <th>对端设备 & 类型</th>
                           <th>对端端口</th>
                           <th>管理 IP</th>
                           <th>协议</th>
-                          <th>快捷操作</th>
+                          <th style={{ whiteSpace: 'nowrap' }}>快捷跳连</th>
                         </tr>
                       </thead>
                       <tbody>
-                        {neighborRecords.map((nb, idx) => (
-                          <tr key={`${nb.localPort}-${nb.remoteDevice}-${nb.remotePort}-${idx}`}>
-                            <td className="mono">{nb.localPort}</td>
-                            <td>
-                              <div style={{ fontWeight: 600 }}>{nb.remoteDevice}</div>
-                              {nb.remotePlatform && (
-                                <div style={{ fontSize: 11, color: 'var(--muted)' }}>
-                                  {nb.remotePlatform.slice(0, 48)}
+                        {neighborFilteredRows.map(({ nb, key, cls }) => {
+                          const checked = neighborSelectedKeys.has(key);
+                          const toggleRow = () => {
+                            setNeighborSelectedKeys((prev) => {
+                              const next = new Set(prev);
+                              if (next.has(key)) next.delete(key);
+                              else next.add(key);
+                              return next;
+                            });
+                          };
+                          return (
+                            <tr
+                              key={key}
+                              onClick={toggleRow}
+                              style={{
+                                cursor: 'pointer',
+                                opacity: checked ? 1 : 0.56,
+                                background: checked ? 'var(--accent-soft)' : undefined,
+                              }}
+                            >
+                              <td style={{ textAlign: 'center' }} onClick={(e) => e.stopPropagation()}>
+                                <input
+                                  type="checkbox"
+                                  checked={checked}
+                                  onChange={toggleRow}
+                                />
+                              </td>
+                              <td className="mono">{nb.localPort}</td>
+                              <td>
+                                <div className="row-wrap" style={{ gap: 6, alignItems: 'center' }}>
+                                  <span style={{ fontWeight: 600 }}>{nb.remoteDevice}</span>
+                                  <Pill
+                                    tone={cls.isNetworkDevice ? 'ok' : 'neutral'}
+                                    sq
+                                    title={cls.reason}
+                                  >
+                                    {cls.isNetworkDevice ? '网络设备' : '疑似终端/PC'}
+                                  </Pill>
                                 </div>
-                              )}
-                            </td>
-                            <td className="mono">{nb.remotePort}</td>
-                            <td className="mono">{nb.remoteIp || '—'}</td>
-                            <td>
-                              <Pill tone={nb.protocol === 'CDP' ? 'violet' : 'accent'} sq>
-                                {nb.protocol}
-                              </Pill>
-                            </td>
-                            <td>
-                              <div className="row-wrap" style={{ gap: 4 }}>
-                                <button
-                                  type="button"
-                                  className="btn btn-sm"
-                                  disabled={!nb.remoteIp}
-                                  onClick={() => jumpConnectNeighbor(nb, 'ssh')}
-                                >
-                                  SSH 跳连
-                                </button>
-                                <button
-                                  type="button"
-                                  className="btn btn-sm"
-                                  disabled={!nb.remoteIp}
-                                  onClick={() => jumpConnectNeighbor(nb, 'telnet')}
-                                >
-                                  Telnet
-                                </button>
-                              </div>
-                            </td>
-                          </tr>
-                        ))}
+                                {nb.remotePlatform ? (
+                                  <div style={{ fontSize: 11, color: 'var(--muted)', marginTop: 2 }}>
+                                    {nb.remotePlatform.slice(0, 56)}
+                                  </div>
+                                ) : !cls.isNetworkDevice ? (
+                                  <div style={{ fontSize: 11, color: 'var(--muted)', marginTop: 2 }}>
+                                    {cls.reason}
+                                  </div>
+                                ) : null}
+                              </td>
+                              <td className="mono">{nb.remotePort}</td>
+                              <td className="mono">{nb.remoteIp || '—'}</td>
+                              <td>
+                                <Pill tone={nb.protocol === 'CDP' ? 'violet' : 'accent'} sq>
+                                  {nb.protocol}
+                                </Pill>
+                              </td>
+                              <td style={{ whiteSpace: 'nowrap' }} onClick={(e) => e.stopPropagation()}>
+                                {nb.remoteIp ? (
+                                  <div className="row" style={{ gap: 4, flexWrap: 'nowrap' }}>
+                                    <button
+                                      type="button"
+                                      className="btn btn-sm"
+                                      onClick={() => jumpConnectNeighbor(nb, 'ssh')}
+                                    >
+                                      SSH
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className="btn btn-sm"
+                                      onClick={() => jumpConnectNeighbor(nb, 'telnet')}
+                                    >
+                                      Telnet
+                                    </button>
+                                  </div>
+                                ) : (
+                                  <span style={{ color: 'var(--muted)', fontSize: 12 }}>—</span>
+                                )}
+                              </td>
+                            </tr>
+                          );
+                        })}
                       </tbody>
                     </table>
                   </div>

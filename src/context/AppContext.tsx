@@ -5,6 +5,7 @@ import { WEB_TOOLS, findModule, findTool, type ModuleId, type WebToolMeta } from
 import { playPingCue, speakPingAnnouncement } from '../utils/audioCue';
 import type { Locale, UiDensity } from '../utils/i18n';
 import { readStorage, writeStorage } from '../utils/format';
+import { isTerminalFocusedElement } from '../utils/terminalHelpers';
 import { detectPublicIp, lookupIpGeo, type PublicIpInfo } from '../utils/network';
 import {
   isSafeExternalUrl,
@@ -189,6 +190,8 @@ const DEFAULT_MONITOR_CFG: MonitorConfig = {
 
 export type ThemeMode = 'light' | 'dark';
 export type ViewMode = 'card' | 'grid' | 'list';
+export type LayoutWidthMode = 'adaptive' | 'full' | 'classic';
+export type SidebarMode = 'full' | 'rail' | 'hidden';
 
 export interface RouteState {
   path: string; // '/', '/probe', '/toolbox', '/desktop', '/tools/dns', '/tools/codec/aes'
@@ -214,6 +217,11 @@ interface AppContextValue {
   expandPageSubtitle: boolean;
   setExpandPageSubtitle: (next: boolean) => void;
   toggleExpandPageSubtitle: () => void;
+  layoutWidthMode: LayoutWidthMode;
+  setLayoutWidthMode: (next: LayoutWidthMode) => void;
+  sidebarMode: SidebarMode;
+  setSidebarMode: (next: SidebarMode) => void;
+  cycleSidebarMode: () => void;
   privacy: boolean;
   togglePrivacy: () => void;
   viewMode: ViewMode;
@@ -328,6 +336,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [expandPageSubtitle, setExpandPageSubtitleState] = useState<boolean>(() =>
     readStorage<boolean>('np_v3_expand_page_subtitle', false),
   );
+  const [layoutWidthMode, setLayoutWidthModeState] = useState<LayoutWidthMode>(() => {
+    const saved = readStorage<string | null>('np_v3_layout_width', null);
+    return saved === 'full' || saved === 'classic' ? saved : 'adaptive';
+  });
+  const [sidebarMode, setSidebarModeState] = useState<SidebarMode>(() => {
+    const saved = readStorage<string | null>('np_v3_sidebar_mode', null);
+    return saved === 'rail' || saved === 'hidden' ? saved : 'full';
+  });
   const [privacy, setPrivacy] = useState<boolean>(() => readStorage('np_web_privacy', false));
   const [viewMode, setViewModeState] = useState<ViewMode>(() => {
     const saved = readStorage<ViewMode | null>('np_web_view', null);
@@ -859,7 +875,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === 'k') {
+        // Leave plain Ctrl+K free for CLI "kill to end of line" when terminal canvas is focused
+        // (macOS Cmd+K still toggles the command palette cleanly).
+        if (e.ctrlKey && !e.metaKey && isTerminalFocusedElement(document.activeElement)) return;
         e.preventDefault();
         setPaletteOpen((v) => !v);
       } else if (e.key === 'Escape') {
@@ -1252,10 +1271,40 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   }, [activateTab]);
 
+  const setLayoutWidthMode = useCallback((next: LayoutWidthMode) => {
+    writeStorage('np_v3_layout_width', next);
+    setLayoutWidthModeState(next);
+  }, []);
+  const setSidebarMode = useCallback((next: SidebarMode) => {
+    writeStorage('np_v3_sidebar_mode', next);
+    setSidebarModeState(next);
+  }, []);
+  const cycleSidebarMode = useCallback(() => {
+    setSidebarModeState((cur) => {
+      const next: SidebarMode = cur === 'full' ? 'rail' : cur === 'rail' ? 'hidden' : 'full';
+      writeStorage('np_v3_sidebar_mode', next);
+      return next;
+    });
+  }, []);
+
   useEffect(() => {
     const onTabShortcut = (e: KeyboardEvent) => {
-      // Alt+1..9 switches workspace tabs directly
+      const el = document.activeElement as HTMLElement | null;
+      const inTerm = isTerminalFocusedElement(el);
+
+      // Ctrl/Cmd + B cycles desktop sidebar collapse (skip inside terminal so tmux/CLI Ctrl+B works!)
+      if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 'b') {
+        if (inTerm) return;
+        const tag = el?.tagName?.toLowerCase();
+        if (tag === 'input' || tag === 'textarea' || el?.isContentEditable) return;
+        e.preventDefault();
+        cycleSidebarMode();
+        return;
+      }
+
+      // Alt+1..9 switches workspace tabs directly (skip when terminal is focused)
       if (e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey && e.key >= '1' && e.key <= '9') {
+        if (inTerm) return;
         const idx = Number(e.key) - 1;
         const tab = openTabsRef.current[idx];
         if (tab) {
@@ -1266,8 +1315,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
       // Ctrl+Tab / Ctrl+Shift+Tab cycles open workspace tabs (skip if typing inside xterm canvas)
       if (e.ctrlKey && !e.metaKey && !e.altKey && e.key === 'Tab') {
-        const el = document.activeElement as HTMLElement | null;
-        if (el?.classList.contains('xterm-helper-textarea')) return;
+        if (inTerm) return;
         const tabs = openTabsRef.current;
         if (tabs.length > 1) {
           e.preventDefault();
@@ -1280,15 +1328,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
       // Ctrl/Cmd + T opens a fresh free-choice New Tab (skip if typing inside xterm canvas)
       if ((e.metaKey || e.ctrlKey) && !e.altKey && !e.shiftKey && e.key.toLowerCase() === 't') {
-        const el = document.activeElement as HTMLElement | null;
-        if (el?.classList.contains('xterm-helper-textarea')) return;
+        if (inTerm) return;
         e.preventDefault();
         openNewTab('/new-tab');
       }
     };
     window.addEventListener('keydown', onTabShortcut);
     return () => window.removeEventListener('keydown', onTabShortcut);
-  }, [activateTab, openNewTab]);
+  }, [activateTab, openNewTab, cycleSidebarMode]);
 
   const activeRouteDerived = useMemo<RouteState>(() => {
     const active = openTabs.find((t) => t.id === activeTabId);
@@ -1349,6 +1396,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         expandPageSubtitle,
         setExpandPageSubtitle,
         toggleExpandPageSubtitle,
+        layoutWidthMode,
+        setLayoutWidthMode,
+        sidebarMode,
+        setSidebarMode,
+        cycleSidebarMode,
         privacy,
         togglePrivacy,
         viewMode,

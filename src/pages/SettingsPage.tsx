@@ -88,10 +88,12 @@ const MCP_TOOLS_SUMMARY = [
 ];
 
 const KEYBOARD_SHORTCUTS: Array<{ keys: string; zh: string; en: string }> = [
-  { keys: 'Ctrl / ⌘ + K', zh: '打开全局命令面板（搜工具、IP、域名、端口）', en: 'Open command palette (tools, IPs, domains, ports)' },
+  { keys: 'Ctrl / ⌘ + K', zh: '打开全局命令面板（搜工具、IP、域名、端口；终端聚焦时自动放行给 CLI）', en: 'Open command palette (yields to CLI when terminal is focused)' },
+  { keys: 'Ctrl / ⌘ + B', zh: '循环切换桌面侧边栏：标准展开 → 图标窄轨 → 沉浸隐藏', en: 'Cycle desktop sidebar: Full → Icon Rail → Hidden' },
   { keys: 'Ctrl / ⌘ + T', zh: '新建自由工作台标签页', en: 'Open a new workspace tab' },
   { keys: 'Ctrl + Tab / Shift+Tab', zh: '正序 / 逆序循环切换已打开标签页', en: 'Cycle forward / backward through open tabs' },
   { keys: 'Alt + 1..9', zh: '直达第 1–9 个工作台标签页', en: 'Jump directly to tab 1–9' },
+  { keys: 'Ctrl+Shift+F / ⌘F', zh: '运维终端缓冲搜索（释放 Ctrl+F 给远程 Vim / CLI）', en: 'Terminal buffer search (keeps Ctrl+F free for Vim/CLI)' },
   { keys: '悬停 / 按住 Ctrl', zh: '冻结活跃连接、MTR、抓包与 Syslog 实时表刷新', en: 'Freeze live tables (Connections, MTR, Shark, Syslog)' },
   { keys: 'F2 / Ctrl+F / Alt+拖拽', zh: '文本编辑器书签、查找替换与列块选择', en: 'Text editor bookmarks, find/replace & column select' },
 ];
@@ -111,6 +113,10 @@ export const SettingsPage: React.FC = () => {
     setLocale,
     density,
     setDensity,
+    layoutWidthMode,
+    setLayoutWidthMode,
+    sidebarMode,
+    setSidebarMode,
     expandPageSubtitle,
     setExpandPageSubtitle,
     privacy,
@@ -393,6 +399,76 @@ export const SettingsPage: React.FC = () => {
             </button>
             <button type="button" className={`seg-btn${density === 'compact' ? ' active' : ''}`} onClick={() => setDensity('compact')}>
               {tr(locale, '紧凑监控', 'Compact')}
+            </button>
+          </div>
+        </div>
+        <div className="row-wrap" style={{ justifyContent: 'space-between', padding: '8px 0', borderBottom: '1px solid var(--border)' }}>
+          <div>
+            <div style={{ fontWeight: 600, fontSize: 13.5 }}>{tr(locale, '页面宽度模式', 'Layout Width Mode')}</div>
+            <div style={{ fontSize: 12, color: 'var(--muted)' }}>
+              {tr(
+                locale,
+                '自适应宽屏让编辑器、终端、抓包、拓扑、MTR 等重工作台 100% 铺满屏幕，概览与表单页放宽至 1400px 居中',
+                'Adaptive gives editors, terminal, Shark, topology & MTR 100% full width while keeping dashboard/forms comfortable at 1400px',
+              )}
+            </div>
+          </div>
+          <div className="seg">
+            <button
+              type="button"
+              className={`seg-btn${layoutWidthMode === 'adaptive' ? ' active' : ''}`}
+              onClick={() => setLayoutWidthMode('adaptive')}
+            >
+              {tr(locale, '自适应宽屏', 'Adaptive')}
+            </button>
+            <button
+              type="button"
+              className={`seg-btn${layoutWidthMode === 'full' ? ' active' : ''}`}
+              onClick={() => setLayoutWidthMode('full')}
+            >
+              {tr(locale, '全站铺满', 'Full Width')}
+            </button>
+            <button
+              type="button"
+              className={`seg-btn${layoutWidthMode === 'classic' ? ' active' : ''}`}
+              onClick={() => setLayoutWidthMode('classic')}
+            >
+              {tr(locale, '经典 1080px', 'Classic')}
+            </button>
+          </div>
+        </div>
+        <div className="row-wrap" style={{ justifyContent: 'space-between', padding: '8px 0', borderBottom: '1px solid var(--border)' }}>
+          <div>
+            <div style={{ fontWeight: 600, fontSize: 13.5 }}>{tr(locale, '桌面侧边栏显示', 'Desktop Sidebar')}</div>
+            <div style={{ fontSize: 12, color: 'var(--muted)' }}>
+              {tr(
+                locale,
+                '也可随时按 Ctrl/⌘+B 或点击顶栏左侧按钮在「标准展开 / 图标窄轨 / 隐藏」间循环切换',
+                'Also cycle anytime with Ctrl/⌘+B or the top-left sidebar toggle button',
+              )}
+            </div>
+          </div>
+          <div className="seg">
+            <button
+              type="button"
+              className={`seg-btn${sidebarMode === 'full' ? ' active' : ''}`}
+              onClick={() => setSidebarMode('full')}
+            >
+              {tr(locale, '标准展开', 'Full')}
+            </button>
+            <button
+              type="button"
+              className={`seg-btn${sidebarMode === 'rail' ? ' active' : ''}`}
+              onClick={() => setSidebarMode('rail')}
+            >
+              {tr(locale, '图标窄轨', 'Icon Rail')}
+            </button>
+            <button
+              type="button"
+              className={`seg-btn${sidebarMode === 'hidden' ? ' active' : ''}`}
+              onClick={() => setSidebarMode('hidden')}
+            >
+              {tr(locale, '沉浸隐藏', 'Hidden')}
             </button>
           </div>
         </div>

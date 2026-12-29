@@ -2,6 +2,26 @@
 
 本文件记录 **NetPulse** 每个版本的变更内容；GitHub Actions 在检测到版本升级时会自动生成对应标签的 GitHub Release 与全平台产物及校验文件。
 
+## v3.7.0 — 2026-12-29
+
+### 运维终端命令行全套修复、编辑器实时词级高亮对比与双选文档、LLDP/CDP 邻居智能筛选 PC，以及全屏宽屏自适应与三态折叠侧边栏
+- **运维终端命令行与退格/删除能力彻底修复（`terminal.rs` + `terminalHelpers.ts` + `XtermPane.tsx` + `TerminalPage.tsx` + `AppContext.tsx`）**：
+  - **按协议自动匹配退格与删除码**：Telnet 与串口 Console 会话默认启用 `BS (0x08)` 退格与 `Delete → 0x7F`（完美适配华三 / 华为 / 思科等网络设备），SSH 与本地 Shell 保持 `DEL (0x7F)` 与 `ESC[3~`；会话顶栏新增显眼一键切换按钮 **「退格:BS/DEL」** 与 **「回显」**，无需再去「更多」菜单深翻；
+  - **Rust SSH PTY 完整模式表 & Telnet BINARY 协商**：SSH `request_pty` 显式下发 RFC 4254 终端控制模式（`VERASE=0x7F`、`VINTR`、`VKILL`、`VWERASE`、`VSUSP`、`IUTF8=1` 等）；Telnet 协议状态机补齐 `OPT_BINARY (0)` 协商以消除 GBK/UTF-8 中文传输异常；
+  - **彻底解决终端快捷键冲突**：终端聚焦时自动向远端 CLI 放行 `Ctrl+K`、`Alt+1..9`、`Ctrl+B`、`Ctrl+R/W/P/S/L/F/U/A/E/H/D` 等常用键，屏蔽 WebView 刷新/打印/保存误触发；Windows/Linux 缓冲搜索改为 `Ctrl+Shift+F`（释放 `Ctrl+F` 给远程 Vim/CLI）；修复 `F11` 全屏监听重复触发抵消问题；支持 `Ctrl+Backspace` 删词、`Shift+PageUp/PageDown/Home/End` 滚屏与 macOS `Option` 元键；
+  - **移动端与输入法补齐**：修复 Android 软键盘空缓冲退格无响应问题，触屏虚拟键栏补齐 `⌫`、`Del`、`Space`、`Ctrl+U`、`Ctrl+W`、`Home`、`End`。
+- **文本与配置编辑器实时对比升级 & 对称左右选文档（`TextEditorPage.tsx` + `global.css`）**：
+  - 实时对比视图接入词级差异高亮（`.tok-del` / `.tok-add` 内联高对比色块 + 3px 左侧竖条 + 行号区 `~ / - / +` 差异标识），新增 **「仅看差异」** 过滤与 **「↑ / ↓ 上下处差异跳转」** 定位环；
+  - 实时对比与双栏分屏顶部均升级为清晰醒目的 **「左 · 基准」** / **「右 · 对比」** 双色文档下拉选择器，任意打开标签可自由互选或一键互换；
+  - 编辑器工作区铺满全屏视野，修复长日志文件名撑爆工具栏导致右侧「体检 / 对比 / 终端慢发」按钮被裁切的问题（下拉框限宽 + 右侧按钮区吸顶固定）并消除全屏底部大块空白。
+- **网络邻居智能识别与精准勾选过滤（`topologyEngine.ts` + `TerminalPage.tsx` + `TopologyPage.tsx`）**：
+  - 新增 `classifyNeighborDevice()` 智能区分 **网络设备**（交换机/路由器/防火墙/AP，默认勾选）与 **疑似 PC/接入终端**（无系统名/裸 MAC 端口且无管理 IP/常见 PC 主机名，默认不勾选）；修复华三 `verbose + list` 混合采集时出现重复 `-` 占位行的问题；
+  - 终端「获取网络邻居」弹窗新增逐行复选框、表头全选、**「仅选网络设备」「全选」「全不选」「隐藏疑似 PC/终端」** 快捷筛选与关键词搜索，动态按勾选条数送入拓扑图与复制 Markdown；管理 IP 缺失时跳连列精简显示 `—`；
+  - 「网络拓扑发现」页同步增加 **「自动过滤疑似 PC/终端」** 开关，覆盖离线粘贴、SNMP 与 SSH/Telnet 采集。
+- **全屏宽屏自适应与三态折叠侧边栏（`Layout.tsx` + `SettingsPage.tsx` + `AppContext.tsx` + `global.css`）**：
+  - 取消 1080px 全站死锁，按页面类型分层自适应：编辑器、运维终端、Shark 抓包、网络拓扑、配置对比、大日志、连通诊断/MTR、API 调试等重工作台 **100% 铺满屏幕**；概览、工具箱与表单页放宽至 **1400px**（大屏工具箱自动 4 列展开）；可在「设置与更新」自由切换「自适应宽屏 / 全站铺满 / 经典 1080px」；
+  - 桌面端新增 **三态可折叠侧边栏（标准展开 → 58px 图标窄轨 → 沉浸隐藏）**，支持顶栏按钮点击或 `Ctrl/⌘ + B` 随时切换；Android `versionCode` 升级至 `3000170`。
+
 ## v3.6.2 — 2026-12-29
 
 ### 彻底解决 MTR 与路由追踪实时刷新时的画面跳动问题（桌面端 + 移动端 + Rust 引擎）

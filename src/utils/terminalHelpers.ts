@@ -65,6 +65,45 @@ export function lineEndingToEol(mode: LineEndingMode): string {
   return '\r';
 }
 
+/**
+ * Industry-standard Backspace byte per protocol (aligned with SecureCRT / Xshell / PuTTY):
+ * - Telnet & Serial consoles (H3C Comware, Huawei VRP, Cisco IOS, Ruijie) expect BS (0x08 / ^H).
+ * - Modern SSH & Local PTY shells expect DEL (0x7F) matching SSH `VERASE = 0x7F`.
+ */
+export function defaultBackspaceAsBsForProtocol(
+  protocol: 'ssh' | 'telnet' | 'serial' | 'local' | string,
+): boolean {
+  return protocol === 'telnet' || protocol === 'serial';
+}
+
+/**
+ * Translates outgoing xterm.js keystroke chunks according to session Backspace & EOL settings:
+ * - Backspace (`\x7f`) -> `\x08` when `backspaceAsBs` is enabled
+ * - Forward Delete (`\x1b[3~`) -> `\x7f` (DEL) when `backspaceAsBs` is enabled (H3C/Huawei/Cisco Telnet & Console)
+ * - Enter (`\r`) -> configured EOL (`cr` / `lf` / `crlf`)
+ */
+export function translateTerminalInputChunk(
+  chunk: string,
+  opts: { backspaceAsBs: boolean; lineEnding: LineEndingMode },
+): string {
+  if (opts.backspaceAsBs && chunk === '\x7f') {
+    return '\x08';
+  }
+  if (opts.backspaceAsBs && chunk === '\x1b[3~') {
+    return '\x7f';
+  }
+  if (chunk === '\r' && opts.lineEnding !== 'cr') {
+    return lineEndingToEol(opts.lineEnding);
+  }
+  return chunk;
+}
+
+export function isTerminalFocusedElement(el: Element | null | undefined): boolean {
+  if (!el) return false;
+  if (el.classList?.contains('xterm-helper-textarea')) return true;
+  return Boolean(typeof (el as HTMLElement).closest === 'function' && (el as HTMLElement).closest('.xterm'));
+}
+
 export const DEFAULT_HIGHLIGHT_RULES: HighlightRule[] = [
   {
     id: 'hl-up',
@@ -257,9 +296,9 @@ export function formatForDirectPaste(
  * Only wraps plain uncolored runs outside existing ANSI sequences and alt-screen TUIs.
  */
 const PROMPT_PATTERNS: Array<{ re: RegExp; code: string }> = [
-  // Huawei / H3C System or Interface Config View: [WX-4F-187] or [WX-4F-187-GigabitEthernet1/0/1]
+  // Huawei / H3C System or Interface Config View: [SW-CORE-01] or [SW-CORE-01-GigabitEthernet1/0/1]
   { re: /(^|\r?\n)(\[[^[\]\r\n]{1,64}\])/g, code: '1;38;2;251;191;36' },
-  // Huawei / H3C User View: <WX-4F-187>
+  // Huawei / H3C User View: <SW-CORE-01>
   { re: /(^|\r?\n)(<[^<>\r\n]{1,48}>)/g, code: '1;38;2;56;189;248' },
   // Cisco / Ruijie / Juniper Config Mode: Switch(config-if)#
   { re: /(^|\r?\n)([A-Za-z0-9._-]{1,40}\([^)\r\n]{1,32}\)#)/g, code: '1;38;2;251;191;36' },

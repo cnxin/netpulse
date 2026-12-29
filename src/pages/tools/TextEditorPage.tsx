@@ -39,7 +39,7 @@ import { usePlugins } from '../../context/PluginContext';
 import { isTauriNative, nativeBridge, type RecentLogFileEntry } from '../../services/nativeBridge';
 import { readStorage, writeStorage } from '../../utils/format';
 import { runTextCleanPipeline } from '../../utils/logWorkbench';
-import { computeConfigDiff, type DiffRow } from '../../utils/configDiff';
+import { computeConfigDiff, type DiffRow, type DiffSpan } from '../../utils/configDiff';
 import { writeDiffHandoff, writeLintHandoff, writeTerminalScriptHandoff } from '../../utils/terminalHelpers';
 import { Banner, PageHeader, Pill } from '../../components/ui';
 import { FileDropZone } from '../../components/FileDropZone';
@@ -147,6 +147,9 @@ export const TextEditorPage: React.FC = () => {
   const [fontSize, setFontSize] = useState(13);
   const [splitMode, setSplitMode] = useState<'single' | 'split' | 'diff'>('single');
   const [secondaryId, setSecondaryId] = useState<string>('');
+  const [diffOnlyChanges, setDiffOnlyChanges] = useState(false);
+  const [diffFocusIdx, setDiffFocusIdx] = useState(0);
+  const diffRowRefs = useRef<Map<number, HTMLDivElement>>(new Map());
 
   // Panels
   const [showFind, setShowFind] = useState(false);
@@ -194,6 +197,64 @@ export const TextEditorPage: React.FC = () => {
       trimTrailing: false,
     });
   }, [splitMode, activeTab, secondaryTab]);
+
+  useEffect(() => {
+    setDiffFocusIdx(0);
+  }, [activeTab?.id, secondaryTab?.id, splitMode]);
+
+  const jumpDiffChange = useCallback(
+    (delta: -1 | 1) => {
+      const indices = liveDiff?.changeRowIndices ?? [];
+      if (indices.length === 0) return;
+      const nextPos = (diffFocusIdx + delta + indices.length) % indices.length;
+      setDiffFocusIdx(nextPos);
+      const targetRowIdx = indices[nextPos];
+      requestAnimationFrame(() => {
+        diffRowRefs.current.get(targetRowIdx)?.scrollIntoView({
+          block: 'center',
+          behavior: 'smooth',
+        });
+      });
+    },
+    [liveDiff?.changeRowIndices, diffFocusIdx],
+  );
+
+  const selectLeftDoc = useCallback(
+    (nextLeftId: string) => {
+      if (!activeTab) return;
+      if (nextLeftId === secondaryTab?.id) {
+        setSecondaryId(activeTab.id);
+      }
+      setActiveId(nextLeftId);
+    },
+    [activeTab, secondaryTab?.id],
+  );
+
+  const selectRightDoc = useCallback(
+    (nextRightId: string) => {
+      if (!activeTab) return;
+      if (nextRightId === activeTab.id && secondaryTab) {
+        setActiveId(secondaryTab.id);
+        setSecondaryId(activeTab.id);
+      } else {
+        setSecondaryId(nextRightId);
+      }
+    },
+    [activeTab, secondaryTab],
+  );
+
+  const renderDiffSpans = (spans: DiffSpan[] | undefined, side: 'left' | 'right', fallback?: string) => {
+    if (!spans || spans.length === 0) return fallback ?? '';
+    return spans.map((sp, i) =>
+      sp.changed ? (
+        <mark key={i} className={side === 'left' ? 'tok-del' : 'tok-add'}>
+          {sp.text}
+        </mark>
+      ) : (
+        <React.Fragment key={i}>{sp.text}</React.Fragment>
+      ),
+    );
+  };
 
   // Persist reasonable-size drafts locally so accidental tab/window close never loses unsaved edits
   useEffect(() => {
@@ -1166,43 +1227,30 @@ export const TextEditorPage: React.FC = () => {
 
         {/* 6. Main CodeMirror 6 Editor Surface (Single / Dual Split / Inline Live Diff) */}
         {splitMode === 'diff' && activeTab && secondaryTab && liveDiff ? (
-          <div style={{ display: 'flex', flexDirection: 'column', minHeight: 420, maxHeight: 'calc(100vh - 300px)' }}>
-            <div
-              className="row-wrap"
-              style={{
-                justifyContent: 'space-between',
-                alignItems: 'center',
-                gap: 8,
-                padding: '8px 12px',
-                background: 'var(--surface-2)',
-                borderBottom: '1px solid var(--border)',
-              }}
-            >
-              <div className="row-wrap" style={{ gap: 6, alignItems: 'center' }}>
-                <strong style={{ fontSize: 12.5 }}>左：{activeTab.title}</strong>
-                <span style={{ color: 'var(--muted)' }}>↔</span>
+          <div style={{ display: 'flex', flexDirection: 'column', minHeight: 460, height: 'calc(100vh - 196px)' }}>
+            {/* Symmetric Left/Right Document Picker & Diff Controls */}
+            <div className="diff-picker-bar">
+              <div className="diff-picker-card diff-picker-left">
+                <span className="diff-side-tag left">左 · 基准</span>
                 <select
-                  className="select select-sm mono"
-                  value={secondaryTab.id}
-                  onChange={(e) => setSecondaryId(e.target.value)}
-                  aria-label="选择右侧对比标签"
+                  className="select select-sm mono diff-doc-select"
+                  value={activeTab.id}
+                  onChange={(e) => selectLeftDoc(e.target.value)}
+                  aria-label="选择左侧基准文档"
                 >
-                  {tabs
-                    .filter((t) => t.id !== activeTab.id)
-                    .map((t) => (
-                      <option key={t.id} value={t.id}>
-                        右：{t.title}
-                      </option>
-                    ))}
+                  {tabs.map((t) => (
+                    <option key={t.id} value={t.id}>
+                      {t.title}{t.dirty ? ' *' : ''}
+                    </option>
+                  ))}
                 </select>
-                <Pill tone="ok" mono sq>+{liveDiff.added}</Pill>
-                <Pill tone="err" mono sq>-{liveDiff.removed}</Pill>
-                <Pill tone="warn" mono sq>~{liveDiff.modified}</Pill>
               </div>
-              <div className="row-wrap" style={{ gap: 6 }}>
+
+              <div className="diff-picker-center">
                 <button
                   type="button"
                   className="btn btn-sm"
+                  title="互换左右对比文档"
                   onClick={() => {
                     setActiveId(secondaryTab.id);
                     setSecondaryId(activeTab.id);
@@ -1210,6 +1258,44 @@ export const TextEditorPage: React.FC = () => {
                 >
                   <ArrowLeftRight size={13} /> 交换左右
                 </button>
+                <Pill tone="ok" mono sq>+{liveDiff.added}</Pill>
+                <Pill tone="err" mono sq>-{liveDiff.removed}</Pill>
+                <Pill tone="warn" mono sq>~{liveDiff.modified}</Pill>
+                <button
+                  type="button"
+                  className={`btn btn-sm${diffOnlyChanges ? ' btn-primary' : ''}`}
+                  onClick={() => setDiffOnlyChanges((v) => !v)}
+                  title="仅展示有差异的行，隐藏完全一致的上下文"
+                >
+                  仅看差异
+                </button>
+                {liveDiff.changeRowIndices.length > 0 && (
+                  <div className="row" style={{ gap: 3, alignItems: 'center' }}>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      style={{ padding: '0 6px' }}
+                      onClick={() => jumpDiffChange(-1)}
+                      title="上一处差异"
+                      aria-label="上一处差异"
+                    >
+                      <ChevronUp size={13} />
+                    </button>
+                    <span className="mono" style={{ fontSize: 11.5, color: 'var(--ink-2)', minWidth: 34, textAlign: 'center' }}>
+                      {Math.min(diffFocusIdx + 1, liveDiff.changeRowIndices.length)}/{liveDiff.changeRowIndices.length}
+                    </span>
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      style={{ padding: '0 6px' }}
+                      onClick={() => jumpDiffChange(1)}
+                      title="下一处差异"
+                      aria-label="下一处差异"
+                    >
+                      <ChevronDown size={13} />
+                    </button>
+                  </div>
+                )}
                 <button
                   type="button"
                   className="btn btn-sm"
@@ -1221,6 +1307,22 @@ export const TextEditorPage: React.FC = () => {
                   退出对比
                 </button>
               </div>
+
+              <div className="diff-picker-card diff-picker-right">
+                <span className="diff-side-tag right">右 · 对比</span>
+                <select
+                  className="select select-sm mono diff-doc-select"
+                  value={secondaryTab.id}
+                  onChange={(e) => selectRightDoc(e.target.value)}
+                  aria-label="选择右侧对比文档"
+                >
+                  {tabs.map((t) => (
+                    <option key={t.id} value={t.id}>
+                      {t.title}{t.dirty ? ' *' : ''}
+                    </option>
+                  ))}
+                </select>
+              </div>
             </div>
 
             <div className="mono" style={{ flex: 1, overflow: 'auto', fontSize: 12.2, lineHeight: 1.55 }}>
@@ -1229,37 +1331,46 @@ export const TextEditorPage: React.FC = () => {
               ) : (
                 liveDiff.rows.map((r, idx) => {
                   const changed = r.kind !== 'equal';
-                  const lBg = r.kind === 'removed' || r.kind === 'modified' ? 'var(--err-soft)' : 'transparent';
-                  const rBg = r.kind === 'added' || r.kind === 'modified' ? 'var(--ok-soft)' : 'transparent';
+                  if (diffOnlyChanges && !changed) return null;
+                  const isFocused =
+                    changed && liveDiff.changeRowIndices[diffFocusIdx] === idx;
+                  const leftCls =
+                    r.kind === 'modified'
+                      ? 'diff-row-mod-l'
+                      : r.kind === 'removed'
+                        ? 'diff-row-only-l'
+                        : r.kind === 'added'
+                          ? 'diff-row-empty'
+                          : '';
+                  const rightCls =
+                    r.kind === 'modified'
+                      ? 'diff-row-mod-r'
+                      : r.kind === 'added'
+                        ? 'diff-row-only-r'
+                        : r.kind === 'removed'
+                          ? 'diff-row-empty'
+                          : '';
+                  const leftMark = r.kind === 'modified' ? '~' : r.kind === 'removed' ? '-' : '';
+                  const rightMark = r.kind === 'modified' ? '~' : r.kind === 'added' ? '+' : '';
                   return (
                     <div
                       key={idx}
-                      style={{
-                        display: 'grid',
-                        gridTemplateColumns: '38px minmax(0,1fr) 74px 38px minmax(0,1fr)',
-                        minWidth: 620,
-                        borderBottom: '1px solid var(--border)',
-                        alignItems: 'stretch',
+                      ref={(el) => {
+                        if (changed) {
+                          if (el) diffRowRefs.current.set(idx, el);
+                          else diffRowRefs.current.delete(idx);
+                        }
                       }}
+                      className={`editor-diff-row${isFocused ? ' diff-active-ring' : ''}`}
                     >
-                      <span style={{ textAlign: 'right', padding: '2px 6px', color: 'var(--muted)', background: 'var(--surface-2)', userSelect: 'none' }}>
-                        {r.leftLine ?? ''}
+                      <span className={`editor-diff-ln${changed ? ` kind-${r.kind}` : ''}`}>
+                        <span className="diff-gutter-mark">{leftMark}</span>
+                        <span>{r.leftLine ?? ''}</span>
                       </span>
-                      <span style={{ padding: '2px 8px', background: lBg, whiteSpace: 'pre-wrap', wordBreak: 'break-all' }}>
-                        {r.leftText ?? ''}
+                      <span className={`editor-diff-cell ${leftCls}`}>
+                        {renderDiffSpans(r.leftSpans, 'left', r.leftText)}
                       </span>
-                      <span
-                        style={{
-                          display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'center',
-                          gap: 3,
-                          background: 'var(--surface-2)',
-                          borderLeft: '1px solid var(--border)',
-                          borderRight: '1px solid var(--border)',
-                          padding: '1px 2px',
-                        }}
-                      >
+                      <span className="editor-diff-mid">
                         {changed && (
                           <>
                             <button
@@ -1283,11 +1394,12 @@ export const TextEditorPage: React.FC = () => {
                           </>
                         )}
                       </span>
-                      <span style={{ textAlign: 'right', padding: '2px 6px', color: 'var(--muted)', background: 'var(--surface-2)', userSelect: 'none' }}>
-                        {r.rightLine ?? ''}
+                      <span className={`editor-diff-ln${changed ? ` kind-${r.kind}` : ''}`}>
+                        <span className="diff-gutter-mark">{rightMark}</span>
+                        <span>{r.rightLine ?? ''}</span>
                       </span>
-                      <span style={{ padding: '2px 8px', background: rBg, whiteSpace: 'pre-wrap', wordBreak: 'break-all' }}>
-                        {r.rightText ?? ''}
+                      <span className={`editor-diff-cell ${rightCls}`}>
+                        {renderDiffSpans(r.rightSpans, 'right', r.rightText)}
                       </span>
                     </div>
                   );
@@ -1300,23 +1412,49 @@ export const TextEditorPage: React.FC = () => {
             style={{
               display: 'grid',
               gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 360px), 1fr))',
-              minHeight: 420,
-              height: 'calc(100vh - 340px)',
+              minHeight: 460,
+              height: 'calc(100vh - 196px)',
             }}
           >
             <div style={{ minWidth: 0, height: '100%', borderRight: '1px solid var(--border)', display: 'flex', flexDirection: 'column' }}>
               <div
-                className="row"
+                className="row-wrap"
                 style={{
                   justifyContent: 'space-between',
+                  alignItems: 'center',
+                  gap: 6,
                   padding: '5px 10px',
                   background: 'var(--surface-2)',
                   borderBottom: '1px solid var(--border)',
                   fontSize: 12,
                 }}
               >
-                <strong className="mono">{activeTab.title}{activeTab.dirty ? ' *' : ''}</strong>
-                <span style={{ color: 'var(--muted)' }}>主编辑栏</span>
+                <div className="row" style={{ gap: 6, minWidth: 0, flex: 1 }}>
+                  <span className="diff-side-tag left">左 · 主编辑</span>
+                  <select
+                    className="select select-sm mono diff-doc-select"
+                    value={activeTab.id}
+                    onChange={(e) => selectLeftDoc(e.target.value)}
+                    aria-label="选择左栏编辑文档"
+                  >
+                    {tabs.map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.title}{t.dirty ? ' *' : ''}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  title="互换左右分屏文档"
+                  onClick={() => {
+                    setActiveId(secondaryTab.id);
+                    setSecondaryId(activeTab.id);
+                  }}
+                >
+                  <ArrowLeftRight size={12} /> 交换
+                </button>
               </div>
               <div style={{ flex: 1, minHeight: 0 }}>
                 <CodeMirrorEditor
@@ -1350,28 +1488,29 @@ export const TextEditorPage: React.FC = () => {
                 className="row-wrap"
                 style={{
                   justifyContent: 'space-between',
+                  alignItems: 'center',
                   gap: 6,
-                  padding: '4px 10px',
+                  padding: '5px 10px',
                   background: 'var(--surface-2)',
                   borderBottom: '1px solid var(--border)',
                   fontSize: 12,
                 }}
               >
-                <select
-                  className="select select-sm mono"
-                  style={{ maxWidth: 210 }}
-                  value={secondaryTab.id}
-                  onChange={(e) => setSecondaryId(e.target.value)}
-                  aria-label="选择右栏编辑文档"
-                >
-                  {tabs
-                    .filter((t) => t.id !== activeTab.id)
-                    .map((t) => (
+                <div className="row" style={{ gap: 6, minWidth: 0, flex: 1 }}>
+                  <span className="diff-side-tag right">右 · 对照</span>
+                  <select
+                    className="select select-sm mono diff-doc-select"
+                    value={secondaryTab.id}
+                    onChange={(e) => selectRightDoc(e.target.value)}
+                    aria-label="选择右栏编辑文档"
+                  >
+                    {tabs.map((t) => (
                       <option key={t.id} value={t.id}>
                         {t.title}{t.dirty ? ' *' : ''}
                       </option>
                     ))}
-                </select>
+                  </select>
+                </div>
                 <div className="row" style={{ gap: 4 }}>
                   <button
                     type="button"
@@ -1404,7 +1543,7 @@ export const TextEditorPage: React.FC = () => {
             </div>
           </div>
         ) : (
-          <div style={{ height: 'calc(100vh - 340px)', minHeight: 420 }}>
+          <div style={{ height: 'calc(100vh - 196px)', minHeight: 460 }}>
             {activeTab && (
               <CodeMirrorEditor
                 ref={editorRef}

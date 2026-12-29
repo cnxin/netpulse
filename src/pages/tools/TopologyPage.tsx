@@ -36,6 +36,7 @@ import { copyText, maskSensitive } from '../../utils/format';
 import {
   buildDemoEnterpriseTopology,
   buildTopologyGraph,
+  classifyNeighborDevice,
   consumeTopologyHandoff,
   DEMO_LLDP_SAMPLE_TEXT,
   exportTopologyDrawioXml,
@@ -145,6 +146,7 @@ export const TopologyPage: React.FC = () => {
   const [pasteLocalIp, setPasteLocalIp] = useState('');
   const [pasteVendor, setPasteVendor] = useState<TopoVendor | 'auto'>('auto');
   const [pasteText, setPasteText] = useState('');
+  const [filterEndpoints, setFilterEndpoints] = useState(true);
   const [parseWarnings, setParseWarnings] = useState<string[]>([]);
 
   // SNMP discovery state (credentials kept strictly in memory)
@@ -328,6 +330,14 @@ export const TopologyPage: React.FC = () => {
       toast('未识别到标准 LLDP / CDP 邻居记录，请检查文本格式');
       return;
     }
+    const kept = filterEndpoints
+      ? res.neighbors.filter((r) => classifyNeighborDevice(r).isNetworkDevice)
+      : res.neighbors;
+    const filteredOut = res.neighbors.length - kept.length;
+    if (kept.length === 0) {
+      toast(`识别到 ${res.neighbors.length} 条记录但全部被判定为疑似 PC/终端，可取消勾选「自动过滤疑似 PC/终端」后重试`);
+      return;
+    }
     const seeds: SeedNodeMeta[] = [
       {
         label: pasteLocalDevice.trim() || res.detectedLocalDevice || 'LOCAL-DEVICE',
@@ -338,11 +348,15 @@ export const TopologyPage: React.FC = () => {
       },
     ];
     setGraph((prev) => {
-      const next = buildTopologyGraph(res.neighbors, seeds, replaceExisting ? null : prev);
+      const next = buildTopologyGraph(kept, seeds, replaceExisting ? null : prev);
       return layoutTopologyGraph(next, layoutMode);
     });
     fitView();
-    toast(`已解析 ${res.neighbors.length} 条邻居链路（识别厂商：${VENDOR_LABELS[res.detectedVendor]}）`);
+    toast(
+      filteredOut > 0
+        ? `已解析 ${kept.length} 条网络设备链路（自动过滤 ${filteredOut} 条疑似 PC/终端 · ${VENDOR_LABELS[res.detectedVendor]}）`
+        : `已解析 ${kept.length} 条邻居链路（识别厂商：${VENDOR_LABELS[res.detectedVendor]}）`,
+    );
   };
 
   const handleLoadDemo = () => {
@@ -399,7 +413,10 @@ export const TopologyPage: React.FC = () => {
                 discoveredVia: ev.data.device.depth === 0 ? 'seed' : 'snmp',
                 depth: ev.data.device.depth,
               };
-              const recs = mapNativeNeighbors(ev.data.neighbors);
+              const rawRecs = mapNativeNeighbors(ev.data.neighbors);
+              const recs = filterEndpoints
+                ? rawRecs.filter((r) => classifyNeighborDevice(r).isNetworkDevice)
+                : rawRecs;
               setGraph((prev) => layoutTopologyGraph(buildTopologyGraph(recs, [seedMeta], prev), layoutMode));
             }
           }
@@ -460,7 +477,10 @@ export const TopologyPage: React.FC = () => {
                 localIp: dev.resolvedIp || dev.host,
                 vendorHint: sshVendor === 'auto' ? 'unknown' : sshVendor,
               });
-              parsedCount = parsed.neighbors.length;
+              const keptRecs = filterEndpoints
+                ? parsed.neighbors.filter((r) => classifyNeighborDevice(r).isNetworkDevice)
+                : parsed.neighbors;
+              parsedCount = keptRecs.length;
               totalParsed += parsedCount;
               const localName = parsed.detectedLocalDevice || dev.sysName || dev.host;
               const seedMeta: SeedNodeMeta = {
@@ -471,7 +491,7 @@ export const TopologyPage: React.FC = () => {
                 depth: dev.depth,
               };
               setGraph((prev) =>
-                layoutTopologyGraph(buildTopologyGraph(parsed.neighbors, [seedMeta], prev), layoutMode),
+                layoutTopologyGraph(buildTopologyGraph(keptRecs, [seedMeta], prev), layoutMode),
               );
             }
             setDiscoveredLog((prev) => [...prev, { ...dev, neighborCount: parsedCount }]);
@@ -713,7 +733,19 @@ export const TopologyPage: React.FC = () => {
             </button>
           </div>
 
-          <div className="row-wrap" style={{ gap: 6 }}>
+          <div className="row-wrap" style={{ gap: 8, alignItems: 'center' }}>
+            <label
+              className="row"
+              style={{ gap: 5, fontSize: 12, color: 'var(--ink-2)', cursor: 'pointer', userSelect: 'none' }}
+              title="自动跳过无系统名/裸 MAC 端口/PC 主机名等接入终端，仅保留交换机、路由器、防火墙、AP 等网络设备"
+            >
+              <input
+                type="checkbox"
+                checked={filterEndpoints}
+                onChange={(e) => setFilterEndpoints(e.target.checked)}
+              />
+              <span>自动过滤疑似 PC/终端</span>
+            </label>
             <Pill tone="accent" sq>设备 {graph.nodes.length}</Pill>
             <Pill tone="ok" sq>链路 {graph.links.length}</Pill>
             {native && (

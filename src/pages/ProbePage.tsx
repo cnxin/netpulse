@@ -6,6 +6,7 @@ import {
   ChevronUp,
   Database,
   Download,
+  Pause,
   Play,
   RefreshCw,
   SlidersHorizontal,
@@ -1060,14 +1061,6 @@ export const ProbePage: React.FC = () => {
         : '',
     [mtrHops, mtrMeta, parsed.host, mtrDiagnosis, privacy],
   );
-  const maxHopWorstMs = useMemo(
-    () => Math.max(25, ...mtrHops.map((h) => h.worstMs ?? h.avgMs ?? 0)),
-    [mtrHops],
-  );
-  const selectedHop = useMemo(
-    () => (selectedHopNum != null ? mtrHops.find((h) => h.hop === selectedHopNum) ?? null : null),
-    [mtrHops, selectedHopNum],
-  );
 
   const cliHost = parsed.host || '223.5.5.5';
   const cliCount = count === 0 ? 4 : count;
@@ -1694,9 +1687,18 @@ export const ProbePage: React.FC = () => {
           )}
         </div>
       ) : execMode === 'native' && kind === 'traceroute' ? (
+        (() => {
+          const activeMtrHops = displayedMtrHops.length > 0 ? displayedMtrHops : mtrHops;
+          const activeMtrDiagnosis = mtrPause.paused ? analyzeMtrHealth(activeMtrHops) : mtrDiagnosis;
+          const activeMaxWorstMs = Math.max(25, ...activeMtrHops.map((h) => h.worstMs ?? h.avgMs ?? 0));
+          const activeSelectedHop =
+            selectedHopNum != null ? activeMtrHops.find((h) => h.hop === selectedHopNum) ?? null : null;
+          const lastRespHop = [...activeMtrHops].reverse().find((h) => h.ip != null);
+
+          return (
         <div className="stack">
           {/* Quick Mode Bar */}
-          <div className="row-wrap" style={{ justifyContent: 'space-between', gap: 8 }}>
+          <div className="row-wrap" style={{ justifyContent: 'space-between', gap: 8, minHeight: 32 }}>
             <div className="row-wrap" style={{ gap: 6 }}>
               <button
                 type="button"
@@ -1723,91 +1725,121 @@ export const ProbePage: React.FC = () => {
                 rDNS
               </label>
             </div>
-            {mtrMeta?.engine && <Pill sq>{mtrMeta.engine}</Pill>}
+            <Pill sq>{mtrMeta?.engine || 'ICMP 并发探测'}</Pill>
           </div>
 
           {traceError && <Banner tone="err">{traceError}</Banner>}
-          {mtrDiagnosis && (
-            <Banner tone={mtrDiagnosis.tone}>
-              <strong>{mtrDiagnosis.headline}</strong>
-              <span style={{ marginLeft: 6, opacity: 0.92 }}>{mtrDiagnosis.detail}</span>
-            </Banner>
-          )}
 
-          {(mtrMeta || mtrHops.length > 0) && (
-            <div className="kpi-4">
-              <StatBox
-                label="目标主机 / 解析 IP"
-                value={
-                  <span style={{ fontSize: 13 }}>
-                    {mtrMeta?.targetIp ? maskSensitive(mtrMeta.targetIp, privacy) : mtrMeta?.host || parsed.host}
-                  </span>
-                }
-              />
-              <StatBox
-                label="已探测轮数"
-                value={
-                  mtrMeta?.totalRounds
-                    ? `${mtrMeta.round} / ${mtrMeta.totalRounds} 轮`
-                    : `第 ${mtrMeta?.round ?? 0} 轮`
-                }
-                tone="accent"
-              />
-              <StatBox
-                label="路径跳数 / 有效"
-                value={`${mtrHops.length} 跳 (${mtrHops.filter((h) => h.ip != null).length} 响应)`}
-                tone="ok"
-              />
-              <StatBox
-                label="终点丢包 / 均值"
-                value={(() => {
-                  const lastResp = [...mtrHops].reverse().find((h) => h.ip != null);
-                  if (!lastResp) return running ? '首轮探测中…' : '—';
-                  return `${lastResp.lossPct.toFixed(1)}% · ${lastResp.avgMs != null ? `${lastResp.avgMs.toFixed(1)} ms` : '—'}`;
-                })()}
-                tone={(() => {
-                  const lastResp = [...mtrHops].reverse().find((h) => h.ip != null);
-                  if (!lastResp) return undefined;
-                  return lastResp.lossPct >= 5 ? 'err' : lastResp.lossPct > 0 ? 'warn' : 'ok';
-                })()}
-              />
-            </div>
-          )}
+          {/* Persistent Stable KPI Strip (always rendered to prevent layout jump on start/round updates) */}
+          <div className="kpi-4 mtr-kpi-grid">
+            <StatBox
+              label="目标主机 / 解析 IP"
+              value={
+                <span className="mtr-kpi-val">
+                  {mtrMeta?.targetIp ? maskSensitive(mtrMeta.targetIp, privacy) : mtrMeta?.host || parsed.host || '—'}
+                </span>
+              }
+            />
+            <StatBox
+              label="已探测轮数"
+              value={
+                <span className="mtr-kpi-val">
+                  {mtrMeta
+                    ? mtrMeta.totalRounds
+                      ? `${mtrMeta.round} / ${mtrMeta.totalRounds} 轮`
+                      : `第 ${mtrMeta.round} 轮`
+                    : '待机'}
+                </span>
+              }
+              tone={mtrMeta ? 'accent' : undefined}
+            />
+            <StatBox
+              label="路径跳数 / 有效"
+              value={
+                <span className="mtr-kpi-val">
+                  {activeMtrHops.length > 0
+                    ? `${activeMtrHops.length} 跳 (${activeMtrHops.filter((h) => h.ip != null).length} 响应)`
+                    : '—'}
+                </span>
+              }
+              tone={activeMtrHops.length > 0 ? 'ok' : undefined}
+            />
+            <StatBox
+              label="终点丢包 / 均值"
+              value={
+                <span className="mtr-kpi-val">
+                  {!lastRespHop
+                    ? running
+                      ? '探测中…'
+                      : '—'
+                    : `${lastRespHop.lossPct.toFixed(1)}% · ${lastRespHop.avgMs != null ? `${lastRespHop.avgMs.toFixed(1)} ms` : '—'}`}
+                </span>
+              }
+              tone={
+                !lastRespHop
+                  ? undefined
+                  : lastRespHop.lossPct >= 5
+                    ? 'err'
+                    : lastRespHop.lossPct > 0
+                      ? 'warn'
+                      : 'ok'
+              }
+            />
+          </div>
 
           <div className="card card-tight">
-            <div className="row-wrap" style={{ justifyContent: 'space-between', padding: '12px 16px', borderBottom: '1px solid var(--border)' }}>
-              <div className="row-wrap" style={{ gap: 8 }}>
-                <strong style={{ fontSize: 13.5 }}>实时 MTR 逐跳统计表</strong>
+            {/* Fixed-slot header: status pill mutates in-place without wrapping/oscillating on hover */}
+            <div className="mtr-card-head">
+              <div className="mtr-card-head-left">
+                <strong style={{ fontSize: 13.5, whiteSpace: 'nowrap' }}>实时 MTR 逐跳统计表</strong>
                 {running ? (
-                  <Pill tone="accent">
-                    <span className="pulse-dot" />
-                    {mtrMeta?.round ? `持续刷新中 · 第 ${mtrMeta.round} 轮` : '全跳并发首轮探测中…'}
-                  </Pill>
+                  mtrPause.paused ? (
+                    <Pill tone="warn" sq>
+                      {mtrPause.reason === 'ctrl'
+                        ? 'Ctrl 冻结'
+                        : mtrPause.reason === 'manual'
+                          ? '已手动冻结'
+                          : '悬停冻结'}
+                      {mtrMeta?.round ? ` · #${mtrMeta.round}` : ''}
+                    </Pill>
+                  ) : (
+                    <Pill tone="accent" sq>
+                      <span className="pulse-dot" />
+                      {mtrMeta?.round ? `刷新中 · #${mtrMeta.round}` : '首轮探测中…'}
+                    </Pill>
+                  )
                 ) : mtrMeta?.reached ? (
-                  <Pill tone="ok">✓ 已抵达目标</Pill>
+                  <Pill tone="ok" sq>✓ 已抵达</Pill>
                 ) : mtrMeta?.cancelled ? (
-                  <Pill tone="warn">已暂停 / 停止</Pill>
+                  <Pill tone="warn" sq>已停止</Pill>
                 ) : null}
-                {running && mtrPause.paused && (
-                  <Pill tone="warn" sq>
-                    {mtrPause.reason === 'ctrl' ? '按住 Ctrl 冻结视图' : '悬停冻结视图（后台继续统计）'}
-                  </Pill>
-                )}
-                {mtrHops.length > 0 && (
-                  <span style={{ fontSize: 11.5, color: 'var(--muted)' }}>点击任意跳可下钻查看 ECMP 与单跳波形</span>
+                {activeMtrHops.length > 0 && (
+                  <span className="mtr-head-hint">点击任意跳查看单跳波形与 ECMP</span>
                 )}
               </div>
-              <div className="row-wrap" style={{ gap: 6 }}>
-                {mtrHops.length > 0 && (
+              <div className="row-wrap" style={{ gap: 6, flexShrink: 0 }}>
+                {running && (
+                  <button
+                    type="button"
+                    className={`btn btn-sm btn-sq${mtrPause.manualPaused ? ' btn-primary' : ''}`}
+                    onClick={mtrPause.toggleManualPause}
+                    title="冻结表格便于查看复制（后台继续探测统计）"
+                  >
+                    {mtrPause.manualPaused ? <Play size={12} /> : <Pause size={12} />}
+                    {mtrPause.manualPaused ? '恢复刷新' : '冻结视图'}
+                  </button>
+                )}
+                {activeMtrHops.length > 0 && (
                   <>
-                    <CopyButton text={traceMarkdown} label="复制 Markdown 报告" toastMsg="已复制 MTR Markdown 诊断报告" />
-                    <CopyButton text={traceTsv} label="复制 TSV" toastMsg="已复制 MTR 表格 TSV" />
+                    <CopyButton text={traceMarkdown} label="报告" toastMsg="已复制 MTR Markdown 诊断报告" />
+                    <CopyButton text={traceTsv} label="TSV" toastMsg="已复制 MTR 表格 TSV" />
                     {!running && (
                       <button
                         type="button"
                         className="btn btn-sm btn-sq"
                         onClick={() => {
                           setMtrHops([]);
+                          setDisplayedMtrHops([]);
                           setMtrMeta(null);
                           setSelectedHopNum(null);
                         }}
@@ -1821,11 +1853,11 @@ export const ProbePage: React.FC = () => {
               </div>
             </div>
 
-            {mtrHops.length === 0 && !running ? (
+            {activeMtrHops.length === 0 && !running ? (
               <div className="empty-state">
                 输入目标 IP 或域名，点击「{mtrContinuous ? '启动 MTR' : '快速追踪'}」并发探测完整链路、实时丢包率、P95 抖动与归属地 ASN
               </div>
-            ) : mtrHops.length === 0 && running ? (
+            ) : activeMtrHops.length === 0 && running ? (
               <div className="empty-state">
                 <span className="row" style={{ justifyContent: 'center', gap: 8 }}>
                   <span className="pulse-dot" />
@@ -1835,10 +1867,24 @@ export const ProbePage: React.FC = () => {
             ) : (
               <>
                 <div className="table-wrap desktop-only-table" {...mtrPause.freezeProps}>
-                  <table className="np-table">
+                  <table className="np-table mtr-table">
+                    <colgroup>
+                      <col style={{ width: 42 }} />
+                      <col style={{ width: '24%' }} />
+                      <col style={{ width: '21%' }} />
+                      <col style={{ width: 68 }} />
+                      <col style={{ width: 46 }} />
+                      <col style={{ width: 58 }} />
+                      <col style={{ width: 58 }} />
+                      <col style={{ width: 58 }} />
+                      <col style={{ width: 58 }} />
+                      <col style={{ width: 58 }} />
+                      <col style={{ width: 58 }} />
+                      <col style={{ width: 88 }} />
+                    </colgroup>
                     <thead>
                       <tr>
-                        <th style={{ width: 46 }}>#</th>
+                        <th>#</th>
                         <th>节点 IP / rDNS</th>
                         <th>归属地 / ASN</th>
                         <th className="num">丢包%</th>
@@ -1849,16 +1895,21 @@ export const ProbePage: React.FC = () => {
                         <th className="num">最慢</th>
                         <th className="num">P95</th>
                         <th className="num">抖动</th>
-                        <th style={{ width: 88 }}>趋势</th>
+                        <th>趋势</th>
                       </tr>
                     </thead>
                     <tbody>
-                      {(displayedMtrHops.length > 0 ? displayedMtrHops : mtrHops).map((h) => {
-                        const isCulprit = mtrDiagnosis?.culpritHop === h.hop;
-                        const isRateLimited = mtrDiagnosis?.rateLimitedHops.includes(h.hop) ?? false;
-                        const isJump = mtrDiagnosis?.latencyJumpHop === h.hop;
+                      {activeMtrHops.map((h) => {
+                        const isCulprit = activeMtrDiagnosis?.culpritHop === h.hop;
+                        const isRateLimited = activeMtrDiagnosis?.rateLimitedHops.includes(h.hop) ?? false;
+                        const isJump = activeMtrDiagnosis?.latencyJumpHop === h.hop;
                         const isSelected = selectedHopNum === h.hop;
                         const ipText = h.ip ? maskSensitive(h.ip, privacy) : '*';
+                        const geoDisplay = h.geo
+                          ? privacy && !h.geo.includes('内网') && !h.geo.includes('回环') && !h.geo.includes('代理')
+                            ? '已脱敏'
+                            : h.geo
+                          : '';
                         const lossColor =
                           h.ip == null
                             ? 'var(--muted)'
@@ -1888,41 +1939,47 @@ export const ProbePage: React.FC = () => {
                               {h.hop}
                             </td>
                             <td>
-                              <div className="row" style={{ gap: 6, flexWrap: 'wrap' }}>
-                                <span className="mono" style={{ fontWeight: 700, color: h.ip ? 'var(--ink)' : 'var(--muted)' }}>
+                              <div className="mtr-cell-main" title={h.hostname ? `${ipText} (${h.hostname})` : ipText}>
+                                <span className="mono mtr-ip-text" style={{ color: h.ip ? 'var(--ink)' : 'var(--muted)' }}>
                                   {ipText}
                                 </span>
                                 {h.reached && <Pill tone="ok" sq>终点</Pill>}
                                 {h.alternateIps.length > 0 && (
-                                  <Pill tone="violet" sq>+{h.alternateIps.length} ECMP</Pill>
+                                  <Pill tone="violet" sq>+{h.alternateIps.length}</Pill>
                                 )}
-                                {isCulprit && <Pill tone="err" sq>瓶颈起点</Pill>}
-                                {isJump && !isCulprit && <Pill tone="warn" sq>延迟跃升</Pill>}
+                                {isCulprit && <Pill tone="err" sq>瓶颈</Pill>}
+                                {isJump && !isCulprit && <Pill tone="warn" sq>跃升</Pill>}
                               </div>
                               {h.hostname && (
-                                <div className="mono" style={{ fontSize: 11, color: 'var(--muted)', marginTop: 2 }}>
+                                <div className="mono mtr-cell-sub" title={h.hostname}>
                                   {h.hostname}
                                 </div>
                               )}
                             </td>
-                            <td style={{ fontSize: 12, color: 'var(--ink-2)', maxWidth: 210 }}>
-                              <div className="row" style={{ gap: 5, flexWrap: 'wrap' }}>
+                            <td>
+                              <div className="mtr-cell-main" title={[h.backboneTag, h.asn, geoDisplay].filter(Boolean).join(' · ')}>
                                 {h.backboneTag && <Pill tone="accent" sq>{h.backboneTag}</Pill>}
-                                {h.asn && <span className="mono" style={{ fontSize: 11, color: 'var(--muted)' }}>{h.asn}</span>}
+                                {h.asn && <span className="mono mtr-asn-text">{h.asn}</span>}
+                                {!h.backboneTag && !h.asn && geoDisplay && (
+                                  <span className="mtr-geo-inline">{geoDisplay}</span>
+                                )}
+                                {!h.backboneTag && !h.asn && !geoDisplay && (
+                                  <span style={{ color: 'var(--muted)' }}>—</span>
+                                )}
                               </div>
-                              {h.geo && (
-                                <div style={{ marginTop: 2, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                                  {privacy && !h.geo.includes('内网') && !h.geo.includes('回环') && !h.geo.includes('代理')
-                                    ? '已脱敏'
-                                    : h.geo}
+                              {(h.backboneTag || h.asn) && geoDisplay && (
+                                <div className="mtr-cell-sub" title={geoDisplay}>
+                                  {geoDisplay}
                                 </div>
                               )}
                             </td>
-                            <td className="num mono" style={{ fontWeight: 700, color: lossColor }}>
+                            <td
+                              className="num mono"
+                              style={{ fontWeight: 700, color: lossColor }}
+                              title={isRateLimited ? '中间节点 ICMP 控制面限速（后续节点无丢包）' : undefined}
+                            >
                               {h.lossPct.toFixed(1)}%
-                              {isRateLimited && (
-                                <div style={{ fontSize: 10, fontWeight: 500, color: 'var(--muted)' }}>限速</div>
-                              )}
+                              {isRateLimited && <span className="mtr-rl-tag">限</span>}
                             </td>
                             <td className="num mono" style={{ color: 'var(--muted)' }}>{h.sent}</td>
                             <td className="num mono">{formatMs(h.lastMs)}</td>
@@ -1936,7 +1993,7 @@ export const ProbePage: React.FC = () => {
                               {formatMs(h.stdevMs)}
                             </td>
                             <td>
-                              <HopSparkline values={h.recentRtts} maxMs={maxHopWorstMs} />
+                              <HopSparkline values={h.recentRtts} maxMs={activeMaxWorstMs} />
                             </td>
                           </tr>
                         );
@@ -1945,7 +2002,7 @@ export const ProbePage: React.FC = () => {
                   </table>
                 </div>
 
-                {selectedHop && (
+                {activeSelectedHop && (
                   <div
                     style={{
                       padding: '12px 16px',
@@ -1959,27 +2016,27 @@ export const ProbePage: React.FC = () => {
                     <div className="row-wrap" style={{ justifyContent: 'space-between' }}>
                       <div className="row-wrap" style={{ gap: 8 }}>
                         <strong className="mono" style={{ fontSize: 13 }}>
-                          第 #{selectedHop.hop} 跳详情 · {selectedHop.ip ? maskSensitive(selectedHop.ip, privacy) : '*'}
+                          第 #{activeSelectedHop.hop} 跳详情 · {activeSelectedHop.ip ? maskSensitive(activeSelectedHop.ip, privacy) : '*'}
                         </strong>
-                        {selectedHop.backboneTag && <Pill tone="accent" sq>{selectedHop.backboneTag}</Pill>}
-                        {selectedHop.asn && <Pill sq mono>{selectedHop.asn}</Pill>}
-                        {selectedHop.isp && <span style={{ fontSize: 12, color: 'var(--muted)' }}>{selectedHop.isp}</span>}
+                        {activeSelectedHop.backboneTag && <Pill tone="accent" sq>{activeSelectedHop.backboneTag}</Pill>}
+                        {activeSelectedHop.asn && <Pill sq mono>{activeSelectedHop.asn}</Pill>}
+                        {activeSelectedHop.isp && <span style={{ fontSize: 12, color: 'var(--muted)' }}>{activeSelectedHop.isp}</span>}
                       </div>
                       <button type="button" className="btn btn-sm btn-ghost" onClick={() => setSelectedHopNum(null)}>
                         收起详情
                       </button>
                     </div>
-                    {selectedHop.alternateIps.length > 0 && (
+                    {activeSelectedHop.alternateIps.length > 0 && (
                       <div style={{ fontSize: 12, color: 'var(--ink-2)' }}>
                         <strong>ECMP 负载均衡节点：</strong>
                         <span className="mono">
-                          {selectedHop.alternateIps.map((ip) => maskSensitive(ip, privacy)).join(' , ')}
+                          {activeSelectedHop.alternateIps.map((ip) => maskSensitive(ip, privacy)).join(' , ')}
                         </span>
                       </div>
                     )}
                     <div style={{ display: 'flex', alignItems: 'flex-end', gap: 4, height: 64, padding: '6px 8px', background: 'var(--surface)', borderRadius: 8, border: '1px solid var(--border)' }}>
-                      {selectedHop.recentRtts.map((v, i) => {
-                        const ceil = Math.max(20, selectedHop.worstMs ?? 50);
+                      {activeSelectedHop.recentRtts.map((v, i) => {
+                        const ceil = Math.max(20, activeSelectedHop.worstMs ?? 50);
                         if (v == null) {
                           return (
                             <div
@@ -2008,29 +2065,71 @@ export const ProbePage: React.FC = () => {
                   </div>
                 )}
 
-                <div className="mobile-log-list">
-                  {mtrHops.map((h) => {
-                    const isCulprit = mtrDiagnosis?.culpritHop === h.hop;
-                    const isRateLimited = mtrDiagnosis?.rateLimitedHops.includes(h.hop) ?? false;
+                {/* Fixed-height, zero-wrap mobile MTR list */}
+                <div className="mobile-log-list mtr-mobile-list">
+                  {activeMtrHops.map((h) => {
+                    const isCulprit = activeMtrDiagnosis?.culpritHop === h.hop;
+                    const isRateLimited = activeMtrDiagnosis?.rateLimitedHops.includes(h.hop) ?? false;
+                    const isJump = activeMtrDiagnosis?.latencyJumpHop === h.hop;
+                    const isSelected = selectedHopNum === h.hop;
+                    const geoDisplay = h.geo
+                      ? privacy && !h.geo.includes('内网') && !h.geo.includes('回环') && !h.geo.includes('代理')
+                        ? '已脱敏'
+                        : h.geo
+                      : '';
+                    const geoLine = [
+                      h.backboneTag ? `[${h.backboneTag}]` : null,
+                      h.asn,
+                      geoDisplay,
+                    ]
+                      .filter(Boolean)
+                      .join(' · ');
+                    const lossColor =
+                      h.ip == null
+                        ? 'var(--muted)'
+                        : isCulprit || (h.lossPct >= 5 && !isRateLimited)
+                          ? 'var(--err)'
+                          : isRateLimited
+                            ? 'var(--accent)'
+                            : h.lossPct > 0
+                              ? 'var(--warn)'
+                              : 'var(--ok)';
                     return (
-                      <div key={h.hop} className="mobile-log-row hop-enter">
-                        <div className="mobile-log-top">
-                          <div className="mobile-log-meta">
-                            <span className="mono" style={{ color: 'var(--muted)', fontSize: 12 }}>#{h.hop}</span>
-                            <span className="mono" style={{ fontWeight: 700, fontSize: 13 }}>
-                              {h.ip ? maskSensitive(h.ip, privacy) : '*'}
-                            </span>
-                            {h.reached && <Pill tone="ok" sq>终点</Pill>}
-                            {h.backboneTag && <Pill tone="accent" sq>{h.backboneTag}</Pill>}
-                            {isCulprit && <Pill tone="err" sq>瓶颈</Pill>}
-                          </div>
-                          <span className="mono mobile-log-rtt">
+                      <div
+                        key={h.hop}
+                        className={`mtr-mobile-row${isSelected ? ' selected' : ''}`}
+                        onClick={() => setSelectedHopNum((cur) => (cur === h.hop ? null : h.hop))}
+                      >
+                        <div className="mtr-m-top">
+                          <span className="mono mtr-m-hop" style={{ color: h.reached ? 'var(--ok)' : 'var(--muted)' }}>
+                            #{h.hop}
+                          </span>
+                          <span className="mono mtr-m-ip" style={{ color: h.ip ? 'var(--ink)' : 'var(--muted)' }}>
+                            {h.ip ? maskSensitive(h.ip, privacy) : '*'}
+                          </span>
+                          {h.reached ? (
+                            <Pill tone="ok" sq>终点</Pill>
+                          ) : isCulprit ? (
+                            <Pill tone="err" sq>瓶颈</Pill>
+                          ) : isJump ? (
+                            <Pill tone="warn" sq>跃升</Pill>
+                          ) : h.alternateIps.length > 0 ? (
+                            <Pill tone="violet" sq>+{h.alternateIps.length}</Pill>
+                          ) : null}
+                          <span className="mono mtr-m-rtt">
                             {h.avgMs != null ? `${formatMs(h.avgMs)} ms` : '—'}
                           </span>
                         </div>
-                        <div className="mobile-log-sub mono">
-                          丢包 {h.lossPct.toFixed(0)}%{isRateLimited ? '(限速)' : ''} · 发{h.sent} · 最小{formatMs(h.bestMs)} / P95 {formatMs(h.p95Ms)} / 抖动±{formatMs(h.stdevMs)}
-                          {h.geo && !privacy ? ` · ${h.geo}` : ''}
+                        <div className="mtr-m-metrics mono">
+                          <span style={{ color: lossColor, fontWeight: 700 }}>
+                            丢 {h.lossPct.toFixed(0)}%{isRateLimited ? '限' : ''}
+                          </span>
+                          <span>发 {h.sent}</span>
+                          <span>P95 {formatMs(h.p95Ms)}</span>
+                          <span>抖 ±{formatMs(h.stdevMs)}</span>
+                        </div>
+                        <div className="mtr-m-geo">
+                          {geoLine || (h.ip ? (h.hostname || '—') : '无 ICMP 响应')}
                         </div>
                       </div>
                     );
@@ -2039,7 +2138,17 @@ export const ProbePage: React.FC = () => {
               </>
             )}
           </div>
+
+          {/* Placed BELOW the MTR table so dynamic diagnosis updates NEVER shift the hops above */}
+          {activeMtrDiagnosis && (
+            <Banner tone={activeMtrDiagnosis.tone}>
+              <strong>{activeMtrDiagnosis.headline}</strong>
+              <span style={{ marginLeft: 6, opacity: 0.92 }}>{activeMtrDiagnosis.detail}</span>
+            </Banner>
+          )}
         </div>
+          );
+        })()
       ) : kind === 'multiping' ? (
         <div className="stack">
           <div className="kpi-4">

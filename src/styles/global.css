@@ -2809,3 +2809,188 @@ table.shark-table td:last-child {
     padding: 0 10px;
   }
 }
+
+/* ==================== v3.6.2 Zero-Jitter Stable MTR Layout ==================== */
+.mtr-kpi-grid .stat-value {
+  overflow: hidden;
+}
+.mtr-kpi-val {
+  display: block;
+  font-size: 13.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
+}
+.mtr-card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border);
+  min-height: 48px;
+  flex-wrap: wrap;
+}
+.mtr-card-head-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1 1 220px;
+}
+.mtr-head-hint {
+  font-size: 11.5px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+table.mtr-table {
+  table-layout: fixed;
+  width: 100%;
+  min-width: 820px;
+}
+table.mtr-table th,
+table.mtr-table td {
+  padding: 5px 8px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+table.mtr-table th {
+  padding: 7px 8px;
+}
+table.mtr-table tbody tr {
+  height: 50px;
+}
+.mtr-cell-main {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  flex-wrap: nowrap;
+  overflow: hidden;
+}
+.mtr-ip-text {
+  font-weight: 700;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.mtr-asn-text {
+  font-size: 11px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.mtr-geo-inline {
+  font-size: 12px;
+  color: var(--ink-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.mtr-cell-sub {
+  font-size: 11px;
+  color: var(--muted);
+  line-height: 1.3;
+  margin-top: 2px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mtr-rl-tag {
+  display: inline-block;
+  margin-left: 2px;
+  font-size: 10px;
+  font-weight: 600;
+  opacity: 0.85;
+}
+
+.mtr-mobile-row {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border);
+  cursor: pointer;
+}
+.mtr-mobile-row:last-child {
+  border-bottom: 0;
+}
+.mtr-mobile-row.selected {
+  background: var(--accent-soft);
+}
+.mtr-m-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 22px;
+  min-width: 0;
+  flex-wrap: nowrap;
+}
+.mtr-m-hop {
+  width: 26px;
+  flex-shrink: 0;
+  font-size: 12px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.mtr-m-ip {
+  flex: 1;
+  min-width: 0;
+  font-size: 13px;
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.mtr-m-rtt {
+  min-width: 68px;
+  flex-shrink: 0;
+  text-align: right;
+  font-size: 13px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.mtr-m-metrics {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 4px;
+  height: 18px;
+  align-items: center;
+  font-size: 11px;
+  color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
+}
+.mtr-m-metrics > span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.mtr-m-geo {
+  height: 17px;
+  line-height: 17px;
+  font-size: 11px;
+  color: var(--muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+@media (max-width: 899px) {
+  .mtr-head-hint {
+    display: none;
+  }
+  .mtr-card-head {
+    padding: 9px 12px;
+    min-height: 44px;
+  }
+}

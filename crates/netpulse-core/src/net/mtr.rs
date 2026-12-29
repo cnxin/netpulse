@@ -185,16 +185,22 @@ impl HopAccumulator {
         self.sent = self.sent.saturating_add(1);
         if let Some(ip) = &reply.ip {
             self.recv = self.recv.saturating_add(1);
-            let cnt = self.ip_counts.entry(ip.clone()).or_insert(0);
-            *cnt = cnt.saturating_add(1);
+            let new_cnt = {
+                let cnt = self.ip_counts.entry(ip.clone()).or_insert(0);
+                *cnt = cnt.saturating_add(1);
+                *cnt
+            };
 
-            // Primary IP is the most frequently observed router at this hop (stable under ECMP).
-            let best_ip = self
-                .ip_counts
-                .iter()
-                .max_by_key(|(_, c)| *c)
-                .map(|(k, _)| k.clone());
-            self.primary_ip = best_ip;
+            // Sticky primary IP under ECMP: keep existing primary_ip unless another IP strictly
+            // exceeds its hit count (prevents HashMap tie-breaking from flapping IP/Geo every round).
+            let cur_count = self
+                .primary_ip
+                .as_deref()
+                .and_then(|cur| self.ip_counts.get(cur).copied())
+                .unwrap_or(0);
+            if new_cnt > cur_count || self.primary_ip.is_none() {
+                self.primary_ip = Some(ip.clone());
+            }
 
             if reply.reached {
                 self.reached = true;
@@ -981,25 +987,10 @@ where
             });
         }
 
-        let effective_end = discovered_end.unwrap_or_else(|| {
-            // If destination doesn't answer ICMP, keep up to last responding hop + 1 (once 2 rounds ran)
-            let last_seen = replies
-                .iter()
-                .rev()
-                .find(|r| r.ip.is_some())
-                .map(|r| r.ttl)
-                .unwrap_or(0);
-            if round >= 2 && last_seen > 0 {
-                (last_seen + 1).min(max_hops)
-            } else {
-                max_hops
-            }
-        });
-        active_limit = effective_end;
-
+        // Record all replies up to current probe_limit first so historical responders are preserved.
         let mut newly_seen_ips = Vec::new();
         for r in &replies {
-            if r.ttl <= effective_end {
+            if r.ttl <= probe_limit {
                 if let Some(acc) = accumulators.get_mut((r.ttl - 1) as usize) {
                     acc.record(r);
                     if let Some(ip) = &r.ip {
@@ -1008,6 +999,23 @@ where
                 }
             }
         }
+
+        let effective_end = discovered_end.unwrap_or_else(|| {
+            // Use cumulative responders across rounds (not just this single round) so an intermittent
+            // packet drop at the furthest hop never shrinks/bounces the hop row count.
+            let last_seen = accumulators
+                .iter()
+                .rev()
+                .find(|a| a.primary_ip.is_some())
+                .map(|a| a.hop)
+                .unwrap_or(0);
+            if round >= 2 && last_seen > 0 {
+                (last_seen + 1).min(max_hops)
+            } else {
+                max_hops
+            }
+        });
+        active_limit = effective_end;
 
         spawn_enrichment_for_ips(newly_seen_ips, lookup_geo, lookup_rdns);
 
@@ -1130,6 +1138,13 @@ mod tests {
         assert_eq!(snap.recent_rtts.len(), 4);
         assert_eq!(snap.geo.as_deref(), Some("局域网内网 (RFC1918)"));
         assert_eq!(snap.backbone_tag.as_deref(), Some("LAN"));
+
+        // Tie on ECMP hit counts (2 vs 2) must stay sticky on 10.0.0.1 instead of flapping
+        acc.record(&ProbeReply { ttl: 3, ip: Some("10.0.0.2".into()), rtt_ms: Some(14.1), reached: false });
+        assert_eq!(acc.snapshot().ip.as_deref(), Some("10.0.0.1"));
+        // Only switch primary_ip when challenger strictly exceeds hit count (3 > 2)
+        acc.record(&ProbeReply { ttl: 3, ip: Some("10.0.0.2".into()), rtt_ms: Some(13.9), reached: false });
+        assert_eq!(acc.snapshot().ip.as_deref(), Some("10.0.0.2"));
     }
 
     #[test]

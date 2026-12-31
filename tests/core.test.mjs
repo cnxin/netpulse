@@ -62,6 +62,7 @@ import {
   parseSignedManifestEnvelope,
   WEB_ACCELERATOR_MIRRORS,
 } from '../src/utils/releaseVersion.ts';
+import { filterSubTabItems, shouldShowSubTabPicker } from '../src/utils/subTabRail.ts';
 import {
   extractRawPublicKeyHex,
   PRODUCTION_PUBLIC_KEY_HEX,
@@ -1680,5 +1681,49 @@ SW-DIST-01           GE1/0/47        0011-2233-4455  GE1/0/5
     const sshComp = buildHybridCompletions('ssh cor', [], [], ['core-hz', 'edge-bj'], 5);
     assert.equal(sshComp.topCommand, 'ssh core-hz');
     assert.equal(sshComp.ghostSuffix, 'e-hz');
+  });
+
+  it('v3.9.3: SubTabRail picker threshold, multi-token fuzzy filter, and 7-page unified adoption', () => {
+    // Trigger visibility strategy
+    assert.equal(shouldShowSubTabPicker('always', 1, false), false);
+    assert.equal(shouldShowSubTabPicker('always', 4, false), true);
+    assert.equal(shouldShowSubTabPicker('auto', 4, false), false);
+    assert.equal(shouldShowSubTabPicker('auto', 4, true), true);
+    assert.equal(shouldShowSubTabPicker('auto', 6, false), true);
+    assert.equal(shouldShowSubTabPicker('overflow', 11, false), false);
+    assert.equal(shouldShowSubTabPicker('overflow', 11, true), true);
+
+    // Multi-field AND-token search
+    const sample = [
+      { id: 'base64', label: 'Base64', description: 'UTF-8 编解码', keywords: ['b64', 'url'] },
+      { id: 'jwt', label: 'JWT / Punycode', description: '解析令牌载荷与中文域名', keywords: ['bearer', 'idn'] },
+      { id: 'recipe', label: '配方管道', description: '多步骤串联流水线', keywords: ['cyberchef', 'gzip'] },
+    ];
+    assert.equal(filterSubTabItems(sample, '').length, 3);
+    assert.deepEqual(
+      filterSubTabItems(sample, 'bearer 域名').map((x) => x.id),
+      ['jwt'],
+    );
+    assert.deepEqual(
+      filterSubTabItems(sample, 'cyberchef').map((x) => x.id),
+      ['recipe'],
+    );
+    assert.equal(filterSubTabItems(sample, 'nonexistent_xyz').length, 0);
+
+    // Verify all 7 multi-tab tool pages adopted unified SubTabRail
+    const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+    const expectedPages = [
+      'src/pages/tools/CodecPage.tsx',
+      'src/pages/tools/VendorCliPage.tsx',
+      'src/pages/tools/SubnetPage.tsx',
+      'src/pages/tools/SysInfoPage.tsx',
+      'src/pages/tools/SharkPage.tsx',
+      'src/pages/tools/LogWorkbenchPage.tsx',
+      'src/pages/ProbePage.tsx',
+    ];
+    for (const rel of expectedPages) {
+      const src = fs.readFileSync(path.join(root, rel), 'utf8');
+      assert.ok(src.includes('<SubTabRail'), `${rel} should render unified <SubTabRail />`);
+    }
   });
 });

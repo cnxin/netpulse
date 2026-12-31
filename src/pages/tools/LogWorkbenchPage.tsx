@@ -42,10 +42,18 @@ import { writeDiffHandoff, writeLintHandoff, writeTerminalScriptHandoff } from '
 import { copyText } from '../../utils/format';
 import { Banner, CopyButton, PageHeader, Pill, StatBox } from '../../components/ui';
 import { FileDropZone } from '../../components/FileDropZone';
+import { SubTabRail, type SubTabItem } from '../../components/SubTabRail';
 import { useApp } from '../../context/AppContext';
 import { usePlugins } from '../../context/PluginContext';
 
 type WorkbenchTab = 'log' | 'gen' | 'clean' | 'hex';
+
+const LOG_WORKBENCH_TABS: ReadonlyArray<SubTabItem<WorkbenchTab>> = [
+  { id: 'log', label: '大日志与书签过滤', description: 'GB 级大文件流式翻页、正则/上下文过滤与配置块提取', keywords: ['log', 'grep', 'bookmark', 'regex', '大日志', '书签'] },
+  { id: 'gen', label: '批量配置生成', description: '按端口范围或表格变量批量套用交换机模板', keywords: ['gen', 'batch', 'template', 'vlan', '批量', '模板'] },
+  { id: 'clean', label: '文本清洗流水线', description: '去 ANSI 转义、去 More 分页、去重排序与列提取', keywords: ['clean', 'ansi', 'dedup', 'sort', '清洗', '去重'] },
+  { id: 'hex', label: 'Hex 与编码预览', description: '十六进制字节视图、不可见控制字符与 BOM 审计', keywords: ['hex', 'binary', 'bom', 'encoding', '编码'] },
+];
 
 const SAMPLE_SWITCH_CONFIG = `# 核心汇聚交换机配置示例 (Huawei VRP)
 sysname SW-CORE-A01
@@ -577,20 +585,14 @@ export const LogWorkbenchPage: React.FC = () => {
         badge={<Pill tone="ok">{native ? '本地流式' : '离线模式'}</Pill>}
       />
 
-      <div className="seg" style={{ flexWrap: 'wrap' }}>
-        {(
-          [
-            ['log', '大日志与书签过滤'],
-            ['gen', '批量配置生成'],
-            ['clean', '文本清洗流水线'],
-            ['hex', 'Hex 与编码预览'],
-          ] as const
-        ).map(([id, label]) => (
-          <button key={id} type="button" className={`seg-btn${tab === id ? ' active' : ''}`} onClick={() => setTab(id)}>
-            {label}
-          </button>
-        ))}
-      </div>
+      <SubTabRail
+        items={LOG_WORKBENCH_TABS}
+        activeId={tab}
+        onSelect={setTab}
+        ariaLabel="配置与大日志工作台子功能"
+        variant="seg"
+        pickerMode="auto"
+      />
 
       {/* ==================== TAB 1: LARGE LOG & BOOKMARK / BLOCK VIEWER ==================== */}
       {tab === 'log' && (

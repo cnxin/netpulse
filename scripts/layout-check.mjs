@@ -478,6 +478,8 @@ async function main() {
       '#/tools/text-editor',
       '#/tools/codec/base64',
       '#/tools/codec/recipe',
+      '#/tools/vendor-cli',
+      '#/tools/subnet',
       '#/tools/regex',
       '#/desktop',
       '#/extensions',
@@ -528,6 +530,64 @@ async function main() {
     assert.equal(themeCheck.metaColor, '#121c31', `Expected dark meta theme-color #121c31, got ${themeCheck.metaColor}`);
     assert.equal(themeCheck.stuckTooltips, 0, `Touch tap left ${themeCheck.stuckTooltips} stuck tooltip(s) on screen`);
 
+    // Verify v3.9.3 SubTabRail floating overlay picker on 360px mobile (0px workspace shift + in-bounds + jump)
+    await waitForRouteSettled(cdp.evaluate, '#/tools/codec/base64');
+    const mobileRailCheck = await cdp.evaluate(`(async () => {
+      const rail = document.querySelector('[data-subtab-rail]');
+      const trig = document.querySelector('[data-subtab-trigger]');
+      const card = document.querySelector('.card');
+      if (!rail || !trig || !card) return { ok: false, reason: 'missing rail/trigger/card' };
+      const railH = Math.round(rail.getBoundingClientRect().height);
+      const topBefore = card.getBoundingClientRect().top;
+      trig.click();
+      await new Promise((r) => setTimeout(r, 140));
+      const pop = document.querySelector('[data-subtab-popover]');
+      const topAfter = card.getBoundingClientRect().top;
+      const popRect = pop ? pop.getBoundingClientRect() : null;
+      const popPos = pop ? getComputedStyle(pop).position : null;
+      const jwtOpt = document.querySelector('[data-subtab-option="jwt"]');
+      jwtOpt?.click();
+      await new Promise((r) => setTimeout(r, 160));
+      const closedAfterPick = !document.querySelector('[data-subtab-popover]');
+      const nextHash = window.location.hash;
+      const overflow = document.documentElement.scrollWidth > window.innerWidth + 1;
+      return {
+        ok: true,
+        railH,
+        shiftPx: Math.round(Math.abs(topAfter - topBefore) * 10) / 10,
+        popOpened: Boolean(pop),
+        popPos,
+        popLeft: popRect ? Math.round(popRect.left) : -1,
+        popRight: popRect ? Math.round(popRect.right) : 9999,
+        innerW: window.innerWidth,
+        closedAfterPick,
+        nextHash,
+        overflow,
+      };
+    })()`);
+    assert.equal(mobileRailCheck.ok, true, `Mobile SubTabRail check failed: ${JSON.stringify(mobileRailCheck)}`);
+    assert.ok(mobileRailCheck.railH > 0 && mobileRailCheck.railH <= 44, `Mobile Codec SubTabRail wrapped (${mobileRailCheck.railH}px)`);
+    assert.equal(mobileRailCheck.popOpened, true, 'Mobile SubTabRail popover failed to open');
+    assert.equal(mobileRailCheck.popPos, 'fixed', `Expected fixed overlay popover, got ${mobileRailCheck.popPos}`);
+    assert.ok(mobileRailCheck.shiftPx <= 0.5, `Floating popover shifted workspace vertically by ${mobileRailCheck.shiftPx}px!`);
+    assert.ok(mobileRailCheck.popLeft >= 0 && mobileRailCheck.popRight <= mobileRailCheck.innerW + 1, `Mobile popover clipped horizontally (${mobileRailCheck.popLeft}..${mobileRailCheck.popRight} vs ${mobileRailCheck.innerW})`);
+    assert.equal(mobileRailCheck.closedAfterPick, true, 'Popover did not close after picking JWT');
+    assert.equal(mobileRailCheck.nextHash, '#/tools/codec/jwt', `Expected route #/tools/codec/jwt, got ${mobileRailCheck.nextHash}`);
+    assert.equal(mobileRailCheck.overflow, false, 'Mobile SubTabRail interaction caused horizontal overflow');
+
+    // Verify VendorCli 13 categories stay 1 single row on 360px mobile
+    await waitForRouteSettled(cdp.evaluate, '#/tools/vendor-cli');
+    const mobileCliRail = await cdp.evaluate(`(() => {
+      const rail = document.querySelector('[data-subtab-rail]');
+      const trig = document.querySelector('[data-subtab-trigger]');
+      return {
+        railH: rail ? Math.round(rail.getBoundingClientRect().height) : 0,
+        hasTrig: Boolean(trig),
+      };
+    })()`);
+    assert.ok(mobileCliRail.railH > 0 && mobileCliRail.railH <= 44, `Mobile VendorCli category rail wrapped (${mobileCliRail.railH}px)`);
+    assert.equal(mobileCliRail.hasTrig, true, 'Mobile VendorCli should display dropdown trigger');
+
     // 2. Desktop 1280x820
     await cdp.send('Emulation.setTouchEmulationEnabled', { enabled: false });
     await cdp.send('Emulation.setEmulatedMedia', {
@@ -556,6 +616,8 @@ async function main() {
       '#/tools/codec/unicode',
       '#/tools/codec/html',
       '#/tools/codec/jwt',
+      '#/tools/vendor-cli',
+      '#/tools/subnet',
       '#/tools/regex',
       '#/tools/ops-calc',
       '#/tools/config-diff',
@@ -762,12 +824,23 @@ async function main() {
     assert.equal(fsToolboxCheck.hasWide, true, 'Toolbox should use .content-wide tier');
     assert.ok(fsToolboxCheck.w >= 1280 && fsToolboxCheck.w <= 1410, `Expected wide Toolbox ~1400px, got ${fsToolboxCheck.w}px`);
 
-    // Verify v3.7.1 Codec Base64, Recipe 2-col workbench & Regex viewport-adaptive I/O panes on 1920x1080
+    // Verify v3.7.1 Codec Base64 + v3.9.3 SubTabRail floating dropdown on 1920x1080
     await waitForRouteSettled(cdp.evaluate, '#/tools/codec/base64');
     const fsCodecCheck = await cdp.evaluate(`(async () => {
       const content = document.querySelector('.content-wrap');
       const hasFull = Boolean(content?.classList.contains('content-full'));
-      const railH = Math.round(document.querySelector('.io-tabs-rail')?.getBoundingClientRect().height ?? 0);
+      const railEl = document.querySelector('[data-subtab-rail]');
+      const railH = Math.round(railEl?.getBoundingClientRect().height ?? 0);
+      const card = document.querySelector('.card');
+      const topBefore = card ? card.getBoundingClientRect().top : 0;
+      const trig = document.querySelector('[data-subtab-trigger]');
+      trig?.click();
+      await new Promise((r) => setTimeout(r, 120));
+      const popOpened = Boolean(document.querySelector('[data-subtab-popover]'));
+      const topAfter = card ? card.getBoundingClientRect().top : 0;
+      const popShiftPx = Math.round(Math.abs(topAfter - topBefore) * 10) / 10;
+      trig?.click();
+      await new Promise((r) => setTimeout(r, 80));
       const paneHeights = Array.from(document.querySelectorAll('.io-pane')).map((el) =>
         Math.round(el.getBoundingClientRect().height),
       );
@@ -779,10 +852,12 @@ async function main() {
       const panesAfterExpand = document.querySelectorAll('.io-pane').length;
       const expandedH = Math.round(document.querySelector('.io-pane')?.getBoundingClientRect().height ?? 0);
       const overflow = document.documentElement.scrollWidth > window.innerWidth + 1;
-      return { hasFull, railH, paneHeights, panesAfterExpand, expandedH, overflow };
+      return { hasFull, railH, popOpened, popShiftPx, paneHeights, panesAfterExpand, expandedH, overflow };
     })()`);
     assert.equal(fsCodecCheck.hasFull, true, 'CodecPage should use .content-full on desktop');
-    assert.ok(fsCodecCheck.railH > 0 && fsCodecCheck.railH <= 42, `Codec tab rail wrapped beyond 1 row (${fsCodecCheck.railH}px)`);
+    assert.ok(fsCodecCheck.railH > 0 && fsCodecCheck.railH <= 44, `Codec tab rail wrapped beyond 1 row (${fsCodecCheck.railH}px)`);
+    assert.equal(fsCodecCheck.popOpened, true, 'Desktop Codec SubTabRail popover failed to open');
+    assert.ok(fsCodecCheck.popShiftPx <= 0.5, `Desktop Codec popover shifted workspace by ${fsCodecCheck.popShiftPx}px!`);
     assert.equal(fsCodecCheck.paneHeights.length, 2, `Expected 2 Base64 I/O panes, got ${fsCodecCheck.paneHeights.length}`);
     for (const h of fsCodecCheck.paneHeights) {
       assert.ok(h >= 500, `Base64 I/O pane too short on 1080p fullscreen (${h}px < 500px)`);

@@ -16,8 +16,18 @@ import {
   type OverlapRelation,
 } from '../../utils/subnet';
 import { Banner, CopyButton, Copyable, PageHeader, Pill, StatBox } from '../../components/ui';
+import { SubTabRail, type SubTabItem } from '../../components/SubTabRail';
 
 type SubnetTab = 'v4' | 'vlsm' | 'agg' | 'overlap' | 'batch' | 'v6';
+
+const SUBNET_TAB_ITEMS: ReadonlyArray<SubTabItem<SubnetTab>> = [
+  { id: 'v4', label: 'IPv4 CIDR', description: '子网掩码、反掩码、广播地址与可用主机范围', keywords: ['ipv4', 'cidr', 'mask', 'wildcard', '掩码'] },
+  { id: 'vlsm', label: 'VLSM 拆分', description: '按各部门主机数需求自动划分子网块', keywords: ['vlsm', 'split', '拆分', '子网划分'] },
+  { id: 'agg', label: '路由汇总', description: '将多条网段聚合成最小精确 CIDR 超网', keywords: ['aggregate', 'summary', 'supernet', '汇总', '聚合'] },
+  { id: 'overlap', label: '冲突与差集', description: '检测重叠/重复路由，或从母网段扣减已用子网', keywords: ['overlap', 'conflict', 'subtract', '冲突', '差集', '重叠'] },
+  { id: 'batch', label: 'IP 批处理', description: '去重排序、掩码互转与 ACL/路由脚本批量生成', keywords: ['batch', 'acl', 'sort', 'dedup', '批处理'] },
+  { id: 'v6', label: 'IPv6 / EUI-64', description: 'IPv6 地址压缩展开、前缀计算与 MAC 转 EUI-64', keywords: ['ipv6', 'eui64', 'mac'] },
+];
 
 const OVERLAP_META: Record<OverlapRelation, { label: string; tone: 'err' | 'warn' | 'accent' }> = {
   duplicate: { label: '完全重复', tone: 'err' },
@@ -109,22 +119,15 @@ export const SubnetPage: React.FC = () => {
         badge={<Pill tone="ok">纯离线</Pill>}
       />
 
-      <div className="seg" style={{ flexWrap: 'wrap' }}>
-        {(
-          [
-            ['v4', 'IPv4 CIDR'],
-            ['vlsm', 'VLSM 拆分'],
-            ['agg', '路由汇总'],
-            ['overlap', '冲突与差集'],
-            ['batch', 'IP 批处理'],
-            ['v6', 'IPv6 / EUI-64'],
-          ] as const
-        ).map(([id, label]) => (
-          <button key={id} type="button" className={`seg-btn${tab === id ? ' active' : ''}`} onClick={() => setTab(id)}>
-            {label}
-          </button>
-        ))}
-      </div>
+      <SubTabRail
+        items={SUBNET_TAB_ITEMS}
+        activeId={tab}
+        onSelect={setTab}
+        ariaLabel="子网计算器子功能"
+        variant="seg"
+        pickerMode="auto"
+        searchPlaceholder="搜索子网功能（如 vlsm / 汇总 / 冲突 / ipv6）..."
+      />
 
       {tab === 'v4' && (
         <div className="stack">

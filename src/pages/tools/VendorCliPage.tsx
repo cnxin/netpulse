@@ -13,7 +13,24 @@ import {
 } from '../../data/vendorCli';
 import { Copyable, PageHeader, Pill } from '../../components/ui';
 import { NpDataTable } from '../../components/NpDataTable';
+import { SubTabRail, type SubTabItem } from '../../components/SubTabRail';
 import { useApp } from '../../context/AppContext';
+
+const CLI_CATEGORY_DESC: Record<string, string> = {
+  '全部': '浏览全部多厂商运维与防火墙高频命令',
+  '基础与系统': '版本、序列号、保存、时钟、SSH 与重启',
+  '接口与光模块': '状态、错包 CRC、光功率 DDM 与速率双工',
+  '二层交换与 VLAN': 'VLAN、Trunk/Access、MAC 表与环路隔离',
+  '堆叠 / 聚合 / 生成树': 'Eth-Trunk/LACP、IRF/CSS 堆叠与 STP 状态',
+  '静态路由与 OSPF': '路由表查询、静态路由与 OSPF 邻居排障',
+  'BGP / ISIS / VRF': 'BGP 对等体、路由发布、IS-IS 与多 VRF 隔离',
+  '高可用与监控': 'VRRP、HRP/RBM 双机热备、SNMP 与健康监测',
+  '安全 / ACL / NAT / 防火墙': '安全策略、会话表、NAT 映射与 ACL 命中',
+  'VPN 与隧道': 'IPSec IKE/SA 状态、GRE 与 SSL VPN 排查',
+  'DHCP / DNS / QoS': '地址池分配、中继、限速策略与队列统计',
+  '文件管理 / 升级与救砖': 'Flash 文件、TFTP/FTP 备份、版本升级与回滚',
+  '排障 / 抓包与日志': '端口镜像、流统计、Ping/Tracert 与 Syslog',
+};
 
 const K_VENDORS = 'np_web_cli_vendors_v2';
 const K_FAVS = 'np_web_cli_favs_v2';
@@ -105,6 +122,20 @@ export const VendorCliPage: React.FC = () => {
   const allEntries = useMemo(() => [...customs, ...VENDOR_CLI_ENTRIES], [customs]);
   const favSet = useMemo(() => new Set(favs), [favs]);
   const filledSlotCount = useMemo(() => Object.values(slots).filter((v) => v.trim()).length, [slots]);
+
+  const categoryItems = useMemo<SubTabItem<string>[]>(() => {
+    const counts = new Map<string, number>();
+    for (const e of allEntries) {
+      counts.set(e.category, (counts.get(e.category) ?? 0) + 1);
+    }
+    return CLI_CATEGORIES.map((c) => ({
+      id: c,
+      label: c,
+      description: CLI_CATEGORY_DESC[c],
+      badge: c === '全部' ? allEntries.length : (counts.get(c) ?? 0),
+      keywords: [c, CLI_CATEGORY_DESC[c] ?? ''],
+    }));
+  }, [allEntries]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -347,12 +378,16 @@ export const VendorCliPage: React.FC = () => {
           </div>
         )}
 
-        <div className="row-wrap" style={{ marginTop: 10, gap: 6 }}>
-          {CLI_CATEGORIES.map((c) => (
-            <button key={c} type="button" className={`chip${category === c ? ' active' : ''}`} onClick={() => setCategory(c)}>
-              {c}
-            </button>
-          ))}
+        <div style={{ marginTop: 10 }}>
+          <SubTabRail
+            items={categoryItems}
+            activeId={category}
+            onSelect={setCategory}
+            ariaLabel="厂商命令场景分类"
+            variant="chip"
+            pickerMode="always"
+            searchPlaceholder="筛选场景分类（如 vlan / bgp / nat / 防火墙）..."
+          />
         </div>
 
         <div className="row-wrap" style={{ marginTop: 10, gap: 6, alignItems: 'center' }}>

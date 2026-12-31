@@ -66,6 +66,7 @@ import { Banner, CopyButton, LatencyChart, PageHeader, Pill, StatBox } from '../
 import { STORAGE_ASSETS_KEY } from '../utils/terminalHelpers';
 import { AnimatedNumber } from '../components/AnimatedNumber';
 import { Tooltip } from '../components/Tooltip';
+import { SubTabRail, type SubTabItem } from '../components/SubTabRail';
 import { useLiveTablePause } from '../hooks/useLiveTablePause';
 
 type ExecMode = 'native' | 'browser' | 'agent' | 'cli';
@@ -1183,52 +1184,51 @@ export const ProbePage: React.FC = () => {
 
       {/* Sleek Single-Fold Command Deck */}
       <div className="card">
-        {/* Equal-width non-wrapping 4-tab (or 3-tab) switcher */}
-        <div className="row-wrap" style={{ justifyContent: 'space-between', gap: 8, marginBottom: 12 }}>
-          <div className={`seg-3${execMode === 'native' ? ' seg-4' : ''}`} style={{ marginBottom: 0 }}>
-            <button
-              type="button"
-              className={`seg-btn${kind === 'ping' ? ' active' : ''}`}
-              onClick={() => {
-                if (running) stop();
-                setKind('ping');
-              }}
-            >
-              {execMode === 'browser' ? 'HTTP Ping' : 'ICMP Ping'}
-            </button>
-            <button
-              type="button"
-              className={`seg-btn${kind === 'tcping' ? ' active' : ''}`}
-              onClick={() => {
-                if (running) stop();
-                setKind('tcping');
-              }}
-            >
-              TCPing
-            </button>
-            <button
-              type="button"
-              className={`seg-btn${kind === 'multiping' ? ' active' : ''}`}
-              onClick={() => {
-                if (running) stop();
-                setKind('multiping');
-              }}
-            >
-              多 Ping
-            </button>
-            {execMode === 'native' && (
-              <button
-                type="button"
-                className={`seg-btn${kind === 'traceroute' ? ' active' : ''}`}
-                onClick={() => {
-                  if (running) stop();
-                  setKind('traceroute');
-                }}
-              >
-                路由追踪 / MTR
-              </button>
+        {/* Horizontal swipeable mode switcher + auto floating picker on narrow screens */}
+        <div className="row-wrap" style={{ justifyContent: 'space-between', alignItems: 'center', gap: 8, marginBottom: 12 }}>
+          <SubTabRail
+            items={(
+              [
+                {
+                  id: 'ping',
+                  label: execMode === 'browser' ? 'HTTP Ping' : 'ICMP Ping',
+                  description: execMode === 'browser' ? '浏览器直连 HTTP/HTTPS 延迟探测' : '原生免 root ICMP 持续探测与抖动波形',
+                  keywords: ['ping', 'icmp', 'http', '延迟'],
+                },
+                {
+                  id: 'tcping',
+                  label: 'TCPing',
+                  description: '指定端口 TCP 三次握手连通与耗时监测',
+                  keywords: ['tcping', 'tcp', 'port', '端口'],
+                },
+                {
+                  id: 'multiping',
+                  label: '多 Ping',
+                  description: '多目标并发批量探活与同屏延迟曲线叠加',
+                  keywords: ['multiping', 'batch', '多目标', '批量'],
+                },
+                ...(execMode === 'native'
+                  ? [
+                      {
+                        id: 'traceroute' as const,
+                        label: '路由追踪 / MTR',
+                        description: '逐跳路径追踪、丢包统计与节点归属地/ASN',
+                        keywords: ['traceroute', 'mtr', '路由', '追踪'],
+                      },
+                    ]
+                  : []),
+              ] satisfies SubTabItem<ProbeKind>[]
             )}
-          </div>
+            activeId={kind}
+            onSelect={(nextKind) => {
+              if (running) stop();
+              setKind(nextKind);
+            }}
+            ariaLabel="连通诊断模式"
+            variant="seg"
+            pickerMode="auto"
+            style={{ flex: '1 1 260px', minWidth: 0 }}
+          />
 
           {kind !== 'traceroute' && execMode !== 'cli' && (
             <div className="row" style={{ gap: 6 }}>

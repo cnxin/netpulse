@@ -34,6 +34,7 @@ import {
 import { copyText, relativeTimeZh } from '../../utils/format';
 import { writeEditorHandoff } from '../../utils/terminalHelpers';
 import { Banner, CopyButton, Copyable, PageHeader, Pill } from '../../components/ui';
+import { SubTabRail, type SubTabItem } from '../../components/SubTabRail';
 import { CodecRecipePanel } from './CodecRecipePanel';
 
 const LIVE_SYNC_CHAR_LIMIT = 100_000;
@@ -295,6 +296,17 @@ export const CodecPage: React.FC = () => {
   const expandLabel =
     expandPane === 'both' ? '放大单栏' : expandPane === 'left' ? '仅左侧（切右侧）' : '仅右侧（复原双栏）';
 
+  const codecTabItems = useMemo<SubTabItem[]>(
+    () =>
+      CODEC_TABS.map((t) => ({
+        id: t.id,
+        label: t.label,
+        description: t.subtitle,
+        keywords: t.keywords,
+      })),
+    [],
+  );
+
   return (
     <div className="stack">
       <PageHeader
@@ -304,21 +316,16 @@ export const CodecPage: React.FC = () => {
         badge={<Pill tone="ok">纯离线 · 零上传</Pill>}
       />
 
-      {/* Compact single-row tab rail so the 11th tab never wraps onto an orphan second line */}
-      <div className="io-tabs-rail" role="tablist" aria-label="编码与加密子工具">
-        {CODEC_TABS.map((t) => (
-          <button
-            key={t.id}
-            type="button"
-            role="tab"
-            aria-selected={activeTab === t.id}
-            className={`chip${activeTab === t.id ? ' active' : ''}`}
-            onClick={() => navigate(`/tools/codec/${t.id}`)}
-          >
-            {t.label}
-          </button>
-        ))}
-      </div>
+      {/* Horizontal swipeable rail + pinned right floating card-grid dropdown */}
+      <SubTabRail
+        items={codecTabItems}
+        activeId={activeTab}
+        onSelect={(id) => navigate(`/tools/codec/${id}`)}
+        ariaLabel="编码与加密子工具"
+        variant="chip"
+        pickerMode="always"
+        searchPlaceholder="搜索编解码（如 base64 / aes / jwt / 管道）..."
+      />
 
       {activeTab === 'hash' && (
         <div className="stack">

@@ -17,6 +17,7 @@ import {
 } from '../../utils/ipProfiles';
 import { readStorage, writeStorage } from '../../utils/format';
 import { Banner, CopyButton, Copyable, PageHeader, Pill, StatBox } from '../../components/ui';
+import { SubTabRail, type SubTabItem } from '../../components/SubTabRail';
 import { useApp } from '../../context/AppContext';
 import { useLiveTablePause } from '../../hooks/useLiveTablePause';
 
@@ -289,6 +290,64 @@ export const SysInfoPage: React.FC = () => {
   const isOnLinkGateway = (gw: string) =>
     gw.includes('链路上') || gw.includes('直连') || gw.toLowerCase().includes('on-link') || gw.startsWith('link#');
 
+  const sysTabItems = useMemo<SubTabItem<SysTab>[]>(() => {
+    const list: SubTabItem<SysTab>[] = [
+      {
+        id: 'net',
+        label: '网卡与代理',
+        description: '本机全部 IPv4/IPv6、MAC 地址、DNS 与系统代理',
+        keywords: ['nic', 'interface', 'proxy', 'dns', '网卡', '代理'],
+        icon: <Network size={13} />,
+        badge: info?.interfaces.length ?? 0,
+      },
+    ];
+    if (!mobileNative) {
+      list.push({
+        id: 'profiles',
+        label: 'IP 方案切换',
+        description: '机房现场静态 IP 与 DHCP 预设方案一键切换',
+        keywords: ['profile', 'static', 'dhcp', 'ip', '方案', '切换'],
+        icon: <SlidersHorizontal size={13} />,
+        badge: allProfiles.length,
+      });
+    }
+    list.push(
+      {
+        id: 'routes',
+        label: '路由表',
+        description: '本机完整内核路由条目、出接口与跃点数',
+        keywords: ['route', 'gateway', 'metric', '路由表', '网关'],
+        icon: <Route size={13} />,
+        badge: rp?.routes.length ?? 0,
+      },
+      {
+        id: 'ports',
+        label: '监听端口与进程',
+        description: 'TCP/UDP 监听端口及对应 PID 与进程名',
+        keywords: ['port', 'listen', 'pid', 'process', '端口', '进程'],
+        icon: <Radio size={13} />,
+        badge: rp?.listeningPorts.length ?? 0,
+      },
+      {
+        id: 'conns',
+        label: '活跃连接',
+        description: '实时外部会话状态（ESTABLISHED / TIME_WAIT 等）',
+        keywords: ['connection', 'socket', 'tcp', 'established', '活跃连接'],
+        icon: <Activity size={13} />,
+        badge: activeConnections.length,
+      },
+      {
+        id: 'arp',
+        label: 'ARP 邻接表',
+        description: '同网段已知 IP ↔ MAC 缓存映射与厂商 OUI',
+        keywords: ['arp', 'mac', 'oui', 'neighbor', '邻接表'],
+        icon: <Cpu size={13} />,
+        badge: info?.arpEntries.length ?? 0,
+      },
+    );
+    return list;
+  }, [info, mobileNative, allProfiles.length, rp, activeConnections.length]);
+
   return (
     <div className="stack">
       <PageHeader
@@ -362,29 +421,18 @@ export const SysInfoPage: React.FC = () => {
             />
           </div>
 
-          <div className="row-wrap" style={{ justifyContent: 'space-between' }}>
-            <div className="seg" style={{ flexWrap: 'wrap' }}>
-              <button type="button" className={`seg-btn${tab === 'net' ? ' active' : ''}`} onClick={() => setTab('net')}>
-                <Network size={13} /> 网卡与代理 ({info.interfaces.length})
-              </button>
-              {!mobileNative && (
-                <button type="button" className={`seg-btn${tab === 'profiles' ? ' active' : ''}`} onClick={() => setTab('profiles')}>
-                  <SlidersHorizontal size={13} /> IP 方案切换 ({allProfiles.length})
-                </button>
-              )}
-              <button type="button" className={`seg-btn${tab === 'routes' ? ' active' : ''}`} onClick={() => setTab('routes')}>
-                <Route size={13} /> 路由表 ({rp?.routes.length ?? 0})
-              </button>
-              <button type="button" className={`seg-btn${tab === 'ports' ? ' active' : ''}`} onClick={() => setTab('ports')}>
-                <Radio size={13} /> 监听端口与进程 ({rp?.listeningPorts.length ?? 0})
-              </button>
-              <button type="button" className={`seg-btn${tab === 'conns' ? ' active' : ''}`} onClick={() => setTab('conns')}>
-                <Activity size={13} /> 活跃连接 ({activeConnections.length})
-              </button>
-              <button type="button" className={`seg-btn${tab === 'arp' ? ' active' : ''}`} onClick={() => setTab('arp')}>
-                <Cpu size={13} /> ARP 邻接表 ({info.arpEntries.length})
-              </button>
-            </div>
+          <div className="row-wrap" style={{ justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+            <SubTabRail
+              items={sysTabItems}
+              activeId={tab}
+              onSelect={setTab}
+              ariaLabel="本机网络信息视图"
+              variant="seg"
+              pickerMode="auto"
+              autoThreshold={5}
+              searchPlaceholder="搜索视图（如 路由 / 端口 / 连接 / arp）..."
+              style={{ flex: '1 1 320px', minWidth: 0 }}
+            />
 
             {tab !== 'net' && tab !== 'profiles' && (
               <div style={{ position: 'relative', width: 240, maxWidth: '100%' }}>

@@ -58,6 +58,7 @@ import { Banner, PageHeader, Pill } from '../../components/ui';
 import { FileDropZone } from '../../components/FileDropZone';
 import { NpDataTable } from '../../components/NpDataTable';
 import { Tooltip } from '../../components/Tooltip';
+import { SubTabRail, type SubTabItem } from '../../components/SubTabRail';
 import { useApp } from '../../context/AppContext';
 import { useTabScope } from '../../context/TabScopeContext';
 import { useLiveTablePause } from '../../hooks/useLiveTablePause';
@@ -73,16 +74,24 @@ const BPF_PRESETS = [
   { label: 'DHCP', bpf: 'port 67 or port 68' },
 ];
 
-const QUICK_DISPLAY_FILTERS = [
-  { label: '全部', expr: '' },
-  { label: '⚠ 异常 RST/重传', expr: 'expert' },
-  { label: 'TLS / SNI', expr: 'tls' },
-  { label: 'DNS', expr: 'dns' },
-  { label: 'HTTP', expr: 'http' },
-  { label: 'ARP / LLDP', expr: 'arp || lldp' },
-  { label: 'DHCP', expr: 'dhcp' },
-  { label: 'ICMP', expr: 'icmp || icmpv6' },
+const QUICK_DISPLAY_FILTERS: ReadonlyArray<{ label: string; expr: string; description: string; keywords: string[]; tone?: 'default' | 'warn' | 'err' }> = [
+  { label: '全部', expr: '', description: '清空显示过滤，展示全部已捕获报文', keywords: ['all', '全部', 'reset'] },
+  { label: '⚠ 异常 RST/重传', expr: 'expert', description: '聚焦 TCP 重传、重复 ACK、RST 中断与零窗口', keywords: ['expert', 'rst', 'retransmission', '异常', '重传', '丢包'], tone: 'warn' },
+  { label: 'TLS / SNI', expr: 'tls', description: 'TLS 握手、证书与 ClientHello SNI 域名', keywords: ['tls', 'ssl', 'https', 'sni'] },
+  { label: 'DNS', expr: 'dns', description: '域名解析请求、响应与 NXDOMAIN 异常', keywords: ['dns', 'domain', '域名'] },
+  { label: 'HTTP', expr: 'http', description: '明文 HTTP 请求头、状态码与 URL 路径', keywords: ['http', 'rest', 'web'] },
+  { label: 'ARP / LLDP', expr: 'arp || lldp', description: '二层地址解析、冲突排查与交换机邻居发现', keywords: ['arp', 'lldp', 'mac', '邻居', '二层'] },
+  { label: 'DHCP', expr: 'dhcp', description: 'DORA 交互、租约分配与私接 DHCP 定位', keywords: ['dhcp', 'bootp', 'ip'] },
+  { label: 'ICMP', expr: 'icmp || icmpv6', description: 'Ping 往返、TTL 超时与目的不可达报文', keywords: ['icmp', 'icmpv6', 'ping', 'traceroute'] },
 ];
+
+const SHARK_FILTER_ITEMS: ReadonlyArray<SubTabItem<string>> = QUICK_DISPLAY_FILTERS.map((q) => ({
+  id: q.expr === '' ? '__all__' : q.expr,
+  label: q.label,
+  description: q.description,
+  keywords: [...q.keywords, q.expr],
+  tone: q.tone,
+}));
 
 function protoTone(proto: string, expert: string | null): 'err' | 'warn' | 'ok' | 'violet' | 'accent' | 'neutral' {
   if (expert === 'rst' || expert === 'dns_error' || expert === 'icmp_unreach') return 'err';
@@ -1888,20 +1897,26 @@ export const SharkPage: React.FC = () => {
           )}
         </div>
 
-        <div className="chip-rail" style={{ marginTop: 8 }}>
-          {QUICK_DISPLAY_FILTERS.map((q) => {
-            const active = displayFilter.trim().toLowerCase() === q.expr.toLowerCase();
-            return (
-              <button
-                key={q.label}
-                type="button"
-                className={`chip${active ? ' active' : ''}`}
-                onClick={() => setDisplayFilter(q.expr)}
-              >
-                {q.label}
-              </button>
-            );
-          })}
+        <div style={{ marginTop: 8 }}>
+          <SubTabRail
+            items={SHARK_FILTER_ITEMS}
+            activeId={
+              QUICK_DISPLAY_FILTERS.find(
+                (q) => q.expr.toLowerCase() === displayFilter.trim().toLowerCase(),
+              )
+                ? displayFilter.trim() === ''
+                  ? '__all__'
+                  : QUICK_DISPLAY_FILTERS.find(
+                      (q) => q.expr.toLowerCase() === displayFilter.trim().toLowerCase(),
+                    )!.expr
+                : null
+            }
+            onSelect={(id) => setDisplayFilter(id === '__all__' ? '' : id)}
+            ariaLabel="协议显示快筛"
+            variant="chip"
+            pickerMode="auto"
+            searchPlaceholder="筛选协议（如 tls / dns / arp / dhcp / 异常）..."
+          />
         </div>
 
         {showStats && packets.length > 0 && (

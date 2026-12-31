@@ -1077,6 +1077,7 @@ where
             total_bytes: 0,
             percent: 15.0,
             speed_bytes_per_sec: 0,
+            active_route: "Homebrew".to_string(),
         });
         let brew_path = ["/opt/homebrew/bin/brew", "/usr/local/bin/brew"]
             .into_iter()
@@ -1118,6 +1119,7 @@ where
         total_bytes: 0,
         percent: 0.0,
         speed_bytes_per_sec: 0,
+        active_route: _route.clone(),
     });
 
     let meta_resp = client
@@ -1188,6 +1190,7 @@ where
                 total_bytes,
                 percent: (pct * 10.0).round() / 10.0,
                 speed_bytes_per_sec: (downloaded as f64 / secs) as u64,
+                active_route: _dl_route.clone(),
             });
             last_emit = Instant::now();
         }
@@ -1200,6 +1203,7 @@ where
         total_bytes: total_bytes.max(downloaded),
         percent: 100.0,
         speed_bytes_per_sec: 0,
+        active_route: _dl_route.clone(),
     });
 
     if let Some(expected) = expected_sha256 {

@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
+  Activity,
   Bot,
   Copy,
   Download,
@@ -34,6 +35,7 @@ import {
   type DownloadProgressEvent,
   type RuntimeInfo,
   type UpdateCheckInfo,
+  type UpdateRouteProbeReport,
   type VerifiedDownload,
 } from '../services/nativeBridge';
 import { readStorage, writeStorage } from '../utils/format';
@@ -41,6 +43,7 @@ import { Banner, PageHeader, Pill } from '../components/ui';
 import { FileDropZone } from '../components/FileDropZone';
 
 type UpdateChannel = 'auto' | 'prerelease' | 'stable';
+type UpdateRouteMode = 'auto' | 'official' | 'mirror';
 
 function fmtBytes(n: number): string {
   if (n >= 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(2)} MB`;
@@ -139,12 +142,20 @@ export const SettingsPage: React.FC = () => {
   );
   const [proxyUrl, setProxyUrl] = useState(() => readStorage('np_v3_proxy_url', 'http://127.0.0.1:7890'));
   const [mirrorPrefix, setMirrorPrefix] = useState(() => readStorage('np_v3_mirror_prefix', ''));
+  const [routeMode, setRouteMode] = useState<UpdateRouteMode>(() => {
+    const saved = readStorage<string>('np_v3_update_route_mode', '');
+    if (saved === 'auto' || saved === 'official' || saved === 'mirror') return saved;
+    const legacyMirror = readStorage<string>('np_v3_mirror_prefix', '').trim();
+    return legacyMirror ? 'mirror' : 'auto';
+  });
   const [closeToTray, setCloseToTray] = useState<boolean>(() => readStorage<boolean>('np_v3_close_to_tray', false));
   const [channel, setChannel] = useState<UpdateChannel>(() =>
     readStorage<UpdateChannel>('np_v3_update_channel', 'auto'),
   );
 
   const [checking, setChecking] = useState(false);
+  const [probingRoutes, setProbingRoutes] = useState(false);
+  const [probeReport, setProbeReport] = useState<UpdateRouteProbeReport | null>(null);
   const [downloading, setDownloading] = useState(false);
   const [dlProgress, setDlProgress] = useState<DownloadProgressEvent | null>(null);
   const [applying, setApplying] = useState(false);
@@ -166,15 +177,18 @@ export const SettingsPage: React.FC = () => {
     nextProxy: string,
     nextMirror: string,
     nextChannel: UpdateChannel = channel,
+    nextRouteMode: UpdateRouteMode = routeMode,
   ) => {
     setProxyMode(nextMode);
     setProxyUrl(nextProxy);
     setMirrorPrefix(nextMirror);
     setChannel(nextChannel);
+    setRouteMode(nextRouteMode);
     writeStorage('np_v3_proxy_mode', nextMode);
     writeStorage('np_v3_proxy_url', nextProxy);
     writeStorage('np_v3_mirror_prefix', nextMirror);
     writeStorage('np_v3_update_channel', nextChannel);
+    writeStorage('np_v3_update_route_mode', nextRouteMode);
     toast('已保存更新与网络设置');
   };
 
@@ -187,6 +201,8 @@ export const SettingsPage: React.FC = () => {
         proxyMode,
         proxyMode === 'http' ? proxyUrl : undefined,
         channel,
+        routeMode,
+        routeMode === 'official' ? undefined : mirrorPrefix.trim() || undefined,
       );
       setCheckInfo(info);
       toast(info.hasUpdate ? `发现新版本 v${info.latestVersion}` : `当前已是最新（远端 v${info.latestVersion ?? info.currentVersion}）`);
@@ -194,6 +210,24 @@ export const SettingsPage: React.FC = () => {
       setError(e instanceof Error ? e.message : String(e));
     } finally {
       setChecking(false);
+    }
+  };
+
+  const handleProbeRoutes = async () => {
+    setProbingRoutes(true);
+    setError(null);
+    try {
+      const rep = await nativeBridge.updaterProbeRoutes(
+        proxyMode,
+        proxyMode === 'http' ? proxyUrl : undefined,
+        routeMode === 'official' ? undefined : mirrorPrefix.trim() || undefined,
+      );
+      setProbeReport(rep);
+      toast(rep.recommendedLabel);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setProbingRoutes(false);
     }
   };
 
@@ -216,7 +250,8 @@ export const SettingsPage: React.FC = () => {
           checksumsUrl: checkInfo.checksumsUrl,
           proxyMode,
           proxyUrl: proxyMode === 'http' ? proxyUrl : undefined,
-          mirrorPrefix: mirrorPrefix.trim() || undefined,
+          routeMode,
+          mirrorPrefix: routeMode === 'official' ? undefined : mirrorPrefix.trim() || undefined,
         },
         (ev) => setDlProgress(ev),
       );
@@ -550,17 +585,28 @@ export const SettingsPage: React.FC = () => {
           <div style={{ minWidth: 0, flex: '1 1 240px' }}>
             <div className="row-wrap" style={{ gap: 8 }}>
               <span style={{ fontWeight: 700, fontSize: 15 }}>应用内更新</span>
-              <Pill tone="ok" sq><ShieldCheck size={12} /> SHA-256 强制复验</Pill>
+              <Pill tone="ok" sq><ShieldCheck size={12} /> Ed25519 签名 + SHA-256 双重校验</Pill>
             </div>
             <div style={{ fontSize: 12, color: 'var(--muted)', marginTop: 3 }}>
               {platformUpdateSummary}
             </div>
           </div>
           {native && (
-            <button type="button" className="btn btn-cta" onClick={() => void handleCheck()} disabled={checking || downloading}>
-              <RefreshCw size={14} className={checking ? 'spin' : ''} />
-              {checking ? '检查中…' : '检查更新'}
-            </button>
+            <div className="row-wrap" style={{ gap: 8 }}>
+              <button
+                type="button"
+                className="btn"
+                onClick={() => void handleProbeRoutes()}
+                disabled={probingRoutes || downloading}
+              >
+                <Activity size={14} className={probingRoutes ? 'spin' : ''} />
+                {probingRoutes ? '测速中…' : '测试各线路'}
+              </button>
+              <button type="button" className="btn btn-cta" onClick={() => void handleCheck()} disabled={checking || downloading}>
+                <RefreshCw size={14} className={checking ? 'spin' : ''} />
+                {checking ? '检查中…' : '检查更新'}
+              </button>
+            </div>
           )}
         </div>
 
@@ -632,24 +678,36 @@ export const SettingsPage: React.FC = () => {
         ) : (
           <div className="stack" style={{ gap: 12 }}>
             <div className="row-wrap" style={{ gap: 10, alignItems: 'flex-end' }}>
-              <div style={{ width: 170 }}>
+              <div style={{ width: 210 }}>
+                <label className="label">下载线路策略</label>
+                <select
+                  className="input"
+                  value={routeMode}
+                  onChange={(e) => saveNetPrefs(proxyMode, proxyUrl, mirrorPrefix, channel, e.target.value as UpdateRouteMode)}
+                >
+                  <option value="auto">智能自动选路（推荐 · 多节点）</option>
+                  <option value="official">仅官方直连（绝不经镜像）</option>
+                  <option value="mirror">自定义加速源优先</option>
+                </select>
+              </div>
+              <div style={{ width: 165 }}>
                 <label className="label">更新通道</label>
                 <select
                   className="input"
                   value={channel}
-                  onChange={(e) => saveNetPrefs(proxyMode, proxyUrl, mirrorPrefix, e.target.value as UpdateChannel)}
+                  onChange={(e) => saveNetPrefs(proxyMode, proxyUrl, mirrorPrefix, e.target.value as UpdateChannel, routeMode)}
                 >
                   <option value="auto">自动（跟随当前分支）</option>
                   <option value="prerelease">包含预览版 (Alpha/Beta)</option>
                   <option value="stable">仅正式稳定版</option>
                 </select>
               </div>
-              <div style={{ width: 150 }}>
+              <div style={{ width: 145 }}>
                 <label className="label">代理模式</label>
                 <select
                   className="input"
                   value={proxyMode}
-                  onChange={(e) => saveNetPrefs(e.target.value as 'system' | 'direct' | 'http', proxyUrl, mirrorPrefix, channel)}
+                  onChange={(e) => saveNetPrefs(e.target.value as 'system' | 'direct' | 'http', proxyUrl, mirrorPrefix, channel, routeMode)}
                 >
                   <option value="system">跟随系统代理</option>
                   <option value="direct">直连</option>
@@ -657,7 +715,7 @@ export const SettingsPage: React.FC = () => {
                 </select>
               </div>
               {proxyMode === 'http' && (
-                <div style={{ width: 200 }}>
+                <div style={{ width: 190 }}>
                   <label className="label">代理地址</label>
                   <input
                     className="input mono"
@@ -667,24 +725,55 @@ export const SettingsPage: React.FC = () => {
                   />
                 </div>
               )}
-              <div style={{ flex: '1 1 200px', minWidth: 0, maxWidth: '100%' }}>
-                <label className="label">自定义 HTTPS 加速镜像前缀（可选，校验仍走官方 api.github.com）</label>
-                <input
-                  className="input mono"
-                  style={{ width: '100%' }}
-                  value={mirrorPrefix}
-                  onChange={(e) => setMirrorPrefix(e.target.value)}
-                  placeholder="留空直连官方（例：https://your-mirror.example.com/）"
-                />
-              </div>
+              {routeMode !== 'official' && (
+                <div style={{ flex: '1 1 200px', minWidth: 0, maxWidth: '100%' }}>
+                  <label className="label">自定义 HTTPS 加速镜像前缀（可选，下载后强制校验签名与 SHA-256）</label>
+                  <input
+                    className="input mono"
+                    style={{ width: '100%' }}
+                    value={mirrorPrefix}
+                    onChange={(e) => setMirrorPrefix(e.target.value)}
+                    placeholder="留空自动优选内置加速节点（例：https://your-mirror.example.com/）"
+                  />
+                </div>
+              )}
               <button
                 type="button"
                 className="btn"
-                onClick={() => saveNetPrefs(proxyMode, proxyUrl, mirrorPrefix, channel)}
+                onClick={() => saveNetPrefs(proxyMode, proxyUrl, mirrorPrefix, channel, routeMode)}
               >
                 保存设置
               </button>
             </div>
+
+            {probeReport && (
+              <div
+                style={{
+                  padding: '10px 12px',
+                  borderRadius: 10,
+                  border: '1px solid var(--border)',
+                  background: 'var(--surface-2)',
+                }}
+              >
+                <div className="row-wrap" style={{ justifyContent: 'space-between', marginBottom: 8, gap: 6 }}>
+                  <span style={{ fontWeight: 600, fontSize: 12.5 }}>{probeReport.recommendedLabel}</span>
+                  <span style={{ fontSize: 11.5, color: 'var(--muted)' }}>
+                    所有非官方节点均经过 Ed25519 签名与 SHA-256 强制校验，断流自动无缝续传切换
+                  </span>
+                </div>
+                <div className="row-wrap" style={{ gap: 6 }}>
+                  {probeReport.routes.map((r) => (
+                    <Pill
+                      key={r.id}
+                      tone={r.reachable ? 'ok' : 'neutral'}
+                      sq
+                    >
+                      {r.label}：{r.reachable && r.latencyMs !== null ? `${r.latencyMs} ms` : r.detail}
+                    </Pill>
+                  ))}
+                </div>
+              </div>
+            )}
 
             {error && <Banner tone="err">{error}</Banner>}
 
@@ -700,6 +789,9 @@ export const SettingsPage: React.FC = () => {
                     <Pill tone={checkInfo.channelUsed === 'prerelease' ? 'accent' : 'ok'} sq>
                       {checkInfo.channelUsed === 'prerelease' ? '预览通道' : '稳定通道'}
                     </Pill>
+                    {checkInfo.signatureVerified && (
+                      <Pill tone="ok" sq><ShieldCheck size={11} /> Ed25519 验签通过</Pill>
+                    )}
                     <Pill sq>{checkInfo.routeLabel}</Pill>
                     {checkInfo.asset && <Pill mono sq>{fmtBytes(checkInfo.asset.sizeBytes)}</Pill>}
                   </div>
@@ -730,14 +822,16 @@ export const SettingsPage: React.FC = () => {
                     <div className="row-wrap" style={{ justifyContent: 'space-between', fontSize: 12, marginBottom: 6 }}>
                       <span style={{ fontWeight: 600 }}>
                         {dlProgress.stage === 'checksum'
-                          ? '正在获取官方 SHA-256 摘要…'
-                          : dlProgress.stage === 'connecting'
-                            ? dlProgress.downloadedBytes > 0
-                              ? '正在断点续传连接下载节点…'
-                              : '正在连接下载节点…'
-                            : dlProgress.stage === 'verifying'
-                              ? '下载完成，正在核验 SHA-256 完整性…'
-                              : '正在下载更新包…'}
+                          ? '正在获取可信 SHA-256 摘要…'
+                          : dlProgress.stage === 'probing'
+                            ? '正在并发测速优选最快下载节点…'
+                            : dlProgress.stage === 'connecting'
+                              ? dlProgress.downloadedBytes > 0
+                                ? `正在断点续传连接${dlProgress.activeRoute ? ` (${dlProgress.activeRoute})` : ''}…`
+                                : `正在连接${dlProgress.activeRoute ? ` ${dlProgress.activeRoute}` : '下载节点'}…`
+                              : dlProgress.stage === 'verifying'
+                                ? '下载完成，正在核验 SHA-256 完整性…'
+                                : `正在下载更新包${dlProgress.activeRoute ? ` · ${dlProgress.activeRoute}` : ''}…`}
                       </span>
                       <span className="mono" style={{ color: 'var(--muted)' }}>
                         {dlProgress.totalBytes > 0
@@ -765,7 +859,7 @@ export const SettingsPage: React.FC = () => {
                 {verified ? (
                   <div className="stack" style={{ gap: 10, marginTop: 10 }}>
                     <Banner tone="ok">
-                      已校验通过：{verified.fileName}（SHA-256: <span className="mono">{verified.sha256Hex.slice(0, 20)}…</span>）
+                      已校验通过：{verified.fileName}（SHA-256: <span className="mono">{verified.sha256Hex.slice(0, 20)}…</span> · 线路：{verified.routeLabel}）
                     </Banner>
                     <div className="row-wrap" style={{ gap: 8, alignItems: 'center' }}>
                       {!isMobileOs ? (

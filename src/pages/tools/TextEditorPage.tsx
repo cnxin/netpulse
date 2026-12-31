@@ -1514,21 +1514,25 @@ export const TextEditorPage: React.FC = () => {
           >
             <div style={{ minWidth: 0, height: '100%', borderRight: '1px solid var(--border)', display: 'flex', flexDirection: 'column' }}>
               <div
-                className="row-wrap"
+                className="row"
                 style={{
                   justifyContent: 'space-between',
                   alignItems: 'center',
+                  flexWrap: 'nowrap',
                   gap: 6,
-                  padding: '5px 10px',
+                  height: 38,
+                  minHeight: 38,
+                  padding: '0 10px',
                   background: 'var(--surface-2)',
                   borderBottom: '1px solid var(--border)',
                   fontSize: 12,
                 }}
               >
                 <div className="row" style={{ gap: 6, minWidth: 0, flex: 1 }}>
-                  <span className="diff-side-tag left">左 · 主编辑</span>
+                  <span className="diff-side-tag left" style={{ flexShrink: 0 }}>左 · 主编辑</span>
                   <select
                     className="select select-sm mono diff-doc-select"
+                    style={{ minWidth: 0, flex: '0 1 220px' }}
                     value={activeTab.id}
                     onChange={(e) => selectLeftDoc(e.target.value)}
                     aria-label="选择左栏编辑文档"
@@ -1543,6 +1547,7 @@ export const TextEditorPage: React.FC = () => {
                 <button
                   type="button"
                   className="btn btn-sm"
+                  style={{ flexShrink: 0 }}
                   title="互换左右分屏文档"
                   onClick={() => {
                     setActiveId(secondaryTab.id);
@@ -1581,21 +1586,25 @@ export const TextEditorPage: React.FC = () => {
 
             <div style={{ minWidth: 0, height: '100%', display: 'flex', flexDirection: 'column' }}>
               <div
-                className="row-wrap"
+                className="row"
                 style={{
                   justifyContent: 'space-between',
                   alignItems: 'center',
+                  flexWrap: 'nowrap',
                   gap: 6,
-                  padding: '5px 10px',
+                  height: 38,
+                  minHeight: 38,
+                  padding: '0 10px',
                   background: 'var(--surface-2)',
                   borderBottom: '1px solid var(--border)',
                   fontSize: 12,
                 }}
               >
                 <div className="row" style={{ gap: 6, minWidth: 0, flex: 1 }}>
-                  <span className="diff-side-tag right">右 · 对照</span>
+                  <span className="diff-side-tag right" style={{ flexShrink: 0 }}>右 · 对照</span>
                   <select
                     className="select select-sm mono diff-doc-select"
+                    style={{ minWidth: 0, flex: '0 1 220px' }}
                     value={secondaryTab.id}
                     onChange={(e) => selectRightDoc(e.target.value)}
                     aria-label="选择右栏编辑文档"
@@ -1607,7 +1616,7 @@ export const TextEditorPage: React.FC = () => {
                     ))}
                   </select>
                 </div>
-                <div className="row" style={{ gap: 4 }}>
+                <div className="row" style={{ gap: 4, flexShrink: 0 }}>
                   <button
                     type="button"
                     className="btn btn-sm"

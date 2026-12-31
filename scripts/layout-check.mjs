@@ -272,6 +272,39 @@ async function auditCurrentRoute(evaluate, viewportName, hash) {
     const ideToolbar = document.querySelector('.ide-toolbar');
     const ideToolbarHeight = ideToolbar ? Math.round(ideToolbar.getBoundingClientRect().height) : 0;
 
+    // Strict dual-pane header alignment guard: every side-by-side .io-split must have
+    // single-line <= 42px headers, equal left/right header heights (<= 1px diff), and aligned body tops!
+    const ioSplitViolations = [];
+    for (const split of document.querySelectorAll('.io-split')) {
+      const panes = Array.from(split.children).filter((el) => el.classList.contains('io-pane'));
+      if (panes.length < 2) continue;
+      const r0 = panes[0].getBoundingClientRect();
+      const r1 = panes[1].getBoundingClientRect();
+      // Only enforce horizontal alignment when the two panes are side-by-side (desktop >= 900px)
+      if (Math.abs(r0.top - r1.top) > 4) continue;
+      const h0 = panes[0].querySelector('.io-pane-head')?.getBoundingClientRect();
+      const h1 = panes[1].querySelector('.io-pane-head')?.getBoundingClientRect();
+      if (h0 && h1) {
+        if (Math.abs(h0.height - h1.height) > 1.5 || h0.height > 42 || h1.height > 42) {
+          ioSplitViolations.push({
+            leftHeadH: Math.round(h0.height),
+            rightHeadH: Math.round(h1.height),
+            leftTitle: panes[0].querySelector('.io-pane-title')?.textContent?.trim()?.slice(0, 30),
+            rightTitle: panes[1].querySelector('.io-pane-title')?.textContent?.trim()?.slice(0, 30),
+          });
+        }
+        const b0 = panes[0].querySelector('.io-textarea, .io-pre')?.getBoundingClientRect();
+        const b1 = panes[1].querySelector('.io-textarea, .io-pre')?.getBoundingClientRect();
+        if (b0 && b1 && Math.abs(b0.top - b1.top) > 1.5) {
+          ioSplitViolations.push({
+            reason: 'body-top-mismatch',
+            leftBodyTop: Math.round(b0.top),
+            rightBodyTop: Math.round(b1.top),
+          });
+        }
+      }
+    }
+
     const tapHighlightViolations = [];
     for (const el of document.querySelectorAll('button, a')) {
       const r = el.getBoundingClientRect();
@@ -300,6 +333,7 @@ async function auditCurrentRoute(evaluate, viewportName, hash) {
       mobileDupTitleHeight,
       pageHeaderHeight,
       ideToolbarHeight,
+      ioSplitViolations,
       tapHighlightViolations,
     };
   })()`);
@@ -317,6 +351,11 @@ async function auditCurrentRoute(evaluate, viewportName, hash) {
     report.segViolations.length,
     0,
     `[${viewportName} ${hash}] Segmented buttons overflow parent border: ${JSON.stringify(report.segViolations)}`,
+  );
+  assert.equal(
+    report.ioSplitViolations.length,
+    0,
+    `[${viewportName} ${hash}] Dual-pane .io-pane-head height/alignment mismatch: ${JSON.stringify(report.ioSplitViolations)}`,
   );
 
   if (viewportName === 'mobile-360') {
@@ -440,6 +479,7 @@ async function main() {
       '#/tools/codec/base64',
       '#/tools/codec/recipe',
       '#/tools/regex',
+      '#/desktop',
       '#/extensions',
       '#/settings',
     ];
@@ -510,10 +550,20 @@ async function main() {
       '#/probe',
       '#/tools/text-editor',
       '#/extensions',
+      '#/tools/codec/base64',
+      '#/tools/codec/aes',
+      '#/tools/codec/url',
+      '#/tools/codec/unicode',
+      '#/tools/codec/html',
+      '#/tools/codec/jwt',
+      '#/tools/regex',
+      '#/tools/ops-calc',
+      '#/tools/config-diff',
       '#/tools/log-workbench',
       '#/tools/topology',
       '#/tools/cutover-clock',
       '#/tools/shark',
+      '#/desktop',
       '#/settings',
     ];
     for (const hash of desktopRoutes) {

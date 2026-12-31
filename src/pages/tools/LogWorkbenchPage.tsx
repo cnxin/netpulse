@@ -3,6 +3,7 @@ import {
   Bookmark,
   Clock,
   Code2,
+  Copy,
   Download,
   FileCode2,
   Filter,
@@ -1246,7 +1247,17 @@ export const LogWorkbenchPage: React.FC = () => {
                     <span>实时预览（共 {genResult.itemCount} 段）</span>
                   </div>
                   <div className="io-pane-actions">
-                    <CopyButton text={genResult.output} label="复制脚本" />
+                    <button
+                      type="button"
+                      className="io-pane-btn"
+                      title="复制生成脚本"
+                      disabled={!genResult.output}
+                      onClick={async () => {
+                        if (genResult.output && (await copyText(genResult.output))) toast('已复制生成脚本');
+                      }}
+                    >
+                      <Copy size={11} /> 复制
+                    </button>
                   </div>
                 </div>
                 {genResult.error ? (
@@ -1457,7 +1468,17 @@ export const LogWorkbenchPage: React.FC = () => {
                     <span>清洗与转换结果</span>
                   </div>
                   <div className="io-pane-actions">
-                    <CopyButton text={cleanResult.output} label="复制结果" />
+                    <button
+                      type="button"
+                      className="io-pane-btn"
+                      title="复制清洗结果"
+                      disabled={!cleanResult.output}
+                      onClick={async () => {
+                        if (cleanResult.output && (await copyText(cleanResult.output))) toast('已复制清洗结果');
+                      }}
+                    >
+                      <Copy size={11} /> 复制
+                    </button>
                   </div>
                 </div>
                 <pre className="io-pre mono">{cleanResult.output}</pre>

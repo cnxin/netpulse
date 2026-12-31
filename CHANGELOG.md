@@ -2,6 +2,19 @@
 
 本文件记录 **NetPulse** 每个版本的变更内容；GitHub Actions 在检测到版本升级时会自动生成对应标签的 GitHub Release 与全平台产物及校验文件。
 
+## v3.8.0 — 2026-12-31
+
+### 全站双栏头部对齐彻底修复 + 国内网络智能多线路更新与 Ed25519 签名清单（方案 A）
+- **全站双栏面板头部严格单行等高对齐（`global.css` + `CodecPage` + `CodecRecipePanel` + `RegexPage` + `OpsCalcPage` + `LogWorkbenchPage` + `SubnetPage` + `ConfigDiffPage` + `TextEditorPage`）**：
+  - 修复编码与加密（Base64 / AES / URL / Unicode / HTML / JWT）在中等桌面宽度下左侧头部按钮折行成两行、右侧保持单行导致左右分隔线与文本框错位的问题；
+  - `.io-pane-head` 锁定 `38px` 严格单行等高布局，配合 CSS 容器查询（`@container iopane`）在超窄分栏时优雅收敛元信息，按钮文案统一精简为「复制 / 清空 / 编辑器」并保留完整悬浮提示；
+  - 统一排查并修复 `LogWorkbenchPage` 与 `SubnetPage` 中混用 32px `CopyButton` 导致右栏顶栏偏高的问题，以及 `ConfigDiffPage` 和 `TextEditorPage` 分屏顶栏的长文件名折行风险；
+  - 在 `scripts/layout-check.mjs` 中新增全站双栏等高与文本框顶部对齐自动化回归断言（1280×820 与 1920×1080 像素级校验 ≤ 1px）。
+- **国内网络智能多线路加速更新与 Ed25519 离线签名校验（`updater.rs` + `sign-release-manifest.mjs` + `SettingsPage.tsx` + `DesktopPage.tsx`）**：
+  - **Ed25519 签名静态发布清单（`releases-manifest.json`）**：CI 发布时自动生成并签发原子化 Ed25519 签名清单，同步上传至 GitHub Release 与 GitHub Pages，彻底摆脱对 `api.github.com` 的单点依赖与 60 次/小时匿名限流；所有非官方 API 渠道获取的版本清单必须通过内置 32 字节公钥 `ring::signature::ED25519` 验签，篡改即拦截；
+  - **智能多线路并发选路与自动断点故障切换**：应用内更新新增「**智能自动选路（推荐）** / **仅官方直连** / **自定义加速源优先**」三档策略；下载前并发探测官方与内置 HTTPS 加速节点，自动优选最快可达线路；中途断流或节点异常时自动无缝切换备用节点并基于 HTTP `Range` 续传已下载字节，完成后仍强制对本地安装包执行 SHA-256 校验；
+  - **设置页一键测速选路 & Web 端加速下载中心**：设置页新增「**测试各线路**」实时并发连通与延迟诊断面板；Web 版 `DesktopPage` 与 `useLatestRelease` 支持静态清单兜底及「国内加速下载 + 官方直链 + 一键复制 SHA-256」全平台下载矩阵；Android `versionCode` 升级至 `3000180`。
+
 ## v3.7.2 — 2026-12-31
 
 ### 全站多模块自由拖拽换位与持久化排序（割接时钟、网络概览、掉线监控、运维终端、文本编辑器）

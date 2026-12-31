@@ -1288,6 +1288,7 @@ export interface UpdateCheckInfo {
   missingAssetNote: string | null;
   checksumsUrl: string | null;
   routeLabel: string;
+  signatureVerified?: boolean;
 }
 
 export interface VerifiedDownload {
@@ -1305,11 +1306,28 @@ export interface ApplyResult {
 }
 
 export interface DownloadProgressEvent {
-  stage: 'checksum' | 'connecting' | 'downloading' | 'verifying';
+  stage: 'checksum' | 'probing' | 'connecting' | 'downloading' | 'verifying';
   downloadedBytes: number;
   totalBytes: number;
   percent: number;
   speedBytesPerSec: number;
+  activeRoute?: string;
+}
+
+export interface UpdateRouteProbeItem {
+  id: string;
+  label: string;
+  kind: 'official_api' | 'signed_manifest' | 'official_download' | 'mirror_download' | 'custom_mirror';
+  reachable: boolean;
+  latencyMs: number | null;
+  httpStatus: number | null;
+  detail: string;
+}
+
+export interface UpdateRouteProbeReport {
+  recommendedMode: 'auto' | 'official' | 'mirror';
+  recommendedLabel: string;
+  routes: UpdateRouteProbeItem[];
 }
 
 export interface DiscoveredService {
@@ -1839,8 +1857,16 @@ export const nativeBridge = {
   fileServerExtend: (mins = 30) => invoke<FileServerStatus>('native_fileserver_extend', { mins }),
   fileServerStatus: () => invoke<FileServerStatus>('native_fileserver_status'),
   fileServerClearLogs: () => invoke<FileServerStatus>('native_fileserver_clear_logs'),
-  updaterCheck: (proxyMode = 'system', proxyUrl?: string, channel: 'auto' | 'prerelease' | 'stable' = 'auto') =>
-    invoke<UpdateCheckInfo>('updater_check', { proxyMode, proxyUrl, channel }),
+  updaterCheck: (
+    proxyMode = 'system',
+    proxyUrl?: string,
+    channel: 'auto' | 'prerelease' | 'stable' = 'auto',
+    routeMode: 'auto' | 'official' | 'mirror' = 'auto',
+    mirrorPrefix?: string,
+  ) =>
+    invoke<UpdateCheckInfo>('updater_check', { proxyMode, proxyUrl, channel, routeMode, mirrorPrefix }),
+  updaterProbeRoutes: (proxyMode = 'system', proxyUrl?: string, mirrorPrefix?: string) =>
+    invoke<UpdateRouteProbeReport>('updater_probe_routes', { proxyMode, proxyUrl, mirrorPrefix }),
   updaterDownloadAndVerify: (
     params: {
       version: string;
@@ -1848,6 +1874,7 @@ export const nativeBridge = {
       checksumsUrl?: string | null;
       proxyMode?: string;
       proxyUrl?: string;
+      routeMode?: 'auto' | 'official' | 'mirror';
       mirrorPrefix?: string;
     },
     onProgress?: (ev: DownloadProgressEvent) => void,

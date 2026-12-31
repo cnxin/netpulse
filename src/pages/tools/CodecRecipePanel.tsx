@@ -453,28 +453,30 @@ export const CodecRecipePanel: React.FC = () => {
                 <span className="io-pane-meta">{outputLines} 行 · {result.output.length} 字</span>
               </div>
               <div className="io-pane-actions">
-                <button type="button" className="io-pane-btn" onClick={() => setInput(result.output)}>
-                  回填输入
+                <button type="button" className="io-pane-btn" title="将输出结果回填到输入框" onClick={() => setInput(result.output)}>
+                  回填
                 </button>
                 <button
                   type="button"
                   className="io-pane-btn"
+                  title="复制管道输出"
                   onClick={async () => {
                     if (result.output && (await copyText(result.output))) toast('已复制管道输出');
                   }}
                 >
-                  <Copy size={11} /> 复制输出
+                  <Copy size={11} /> 复制
                 </button>
                 <button
                   type="button"
                   className="io-pane-btn accent"
+                  title="送入文本编辑器打开"
                   onClick={() => {
                     if (!result.output) return;
                     writeEditorHandoff(result.output, 'recipe-output.txt');
                     navigate('/tools/text-editor', { newTab: true });
                   }}
                 >
-                  <FilePenLine size={11} /> 送入编辑器
+                  <FilePenLine size={11} /> 编辑器
                 </button>
               </div>
             </div>

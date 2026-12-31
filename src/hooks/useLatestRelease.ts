@@ -4,11 +4,13 @@ import { isTauriNative } from '../services/nativeBridge';
 import {
   compareVersionTags,
   parseLatestReleasePayload,
+  parseSignedManifestEnvelope,
   type LatestReleaseInfo,
 } from '../utils/releaseVersion';
 
-const CACHE_KEY = 'np_web_latest_release_v1';
+const CACHE_KEY = 'np_web_latest_release_v2';
 const CACHE_TTL_MS = 10 * 60 * 1000;
+const STATIC_MANIFEST_PAGES_URL = 'https://cnxin.github.io/netpulse-web/releases-manifest.json';
 
 interface CachedRelease {
   info: LatestReleaseInfo;
@@ -57,6 +59,40 @@ function writeCachedRelease(info: LatestReleaseInfo) {
   listeners.forEach((fn) => fn(info));
 }
 
+async function fetchJsonWithTimeout(
+  url: string,
+  timeoutMs: number,
+  headers?: Record<string, string>,
+): Promise<unknown | null> {
+  const controller = new AbortController();
+  const timer = window.setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const resp = await fetch(url, { headers, signal: controller.signal });
+    if (!resp.ok) return null;
+    return (await resp.json()) as unknown;
+  } catch {
+    return null;
+  } finally {
+    window.clearTimeout(timer);
+  }
+}
+
+async function fetchStaticManifestFallback(): Promise<LatestReleaseInfo | null> {
+  // Prefer same-origin relative manifest when hosted on GitHub Pages (zero CORS, instant CDN hit).
+  const isPagesHost =
+    typeof window !== 'undefined' &&
+    window.location.hostname.endsWith('.github.io');
+  const candidates = isPagesHost
+    ? ['./releases-manifest.json', STATIC_MANIFEST_PAGES_URL]
+    : [STATIC_MANIFEST_PAGES_URL];
+  for (const url of candidates) {
+    const json = await fetchJsonWithTimeout(url, 3200);
+    const parsed = parseSignedManifestEnvelope(json);
+    if (parsed) return parsed;
+  }
+  return null;
+}
+
 async function fetchLatestRelease(force = false): Promise<LatestReleaseInfo | null> {
   if (!force) {
     const cached = readCachedRelease();
@@ -65,26 +101,28 @@ async function fetchLatestRelease(force = false): Promise<LatestReleaseInfo | nu
   }
 
   const run = (async () => {
-    const controller = new AbortController();
-    const timer = window.setTimeout(() => controller.abort(), 3500);
-    try {
-      const resp = await fetch(LATEST_RELEASE_API_URL, {
-        headers: { Accept: 'application/vnd.github+json' },
-        signal: controller.signal,
-      });
-      if (!resp.ok) return memoryCache?.info ?? null;
-      const json: unknown = await resp.json();
-      const parsed = parseLatestReleasePayload(json);
-      if (parsed) {
-        writeCachedRelease(parsed);
-        return parsed;
-      }
-      return memoryCache?.info ?? null;
-    } catch {
-      return memoryCache?.info ?? null;
-    } finally {
-      window.clearTimeout(timer);
+    // Concurrently race official GitHub API + static Pages manifest so China visitors
+    // without proxy still receive live version, asset sizes, and SHA-256 digests immediately.
+    const [apiJson, manifestInfo] = await Promise.all([
+      fetchJsonWithTimeout(LATEST_RELEASE_API_URL, 3500, {
+        Accept: 'application/vnd.github+json',
+      }),
+      fetchStaticManifestFallback(),
+    ]);
+    const apiInfo = parseLatestReleasePayload(apiJson);
+
+    let chosen: LatestReleaseInfo | null = null;
+    if (apiInfo && manifestInfo) {
+      chosen = compareVersionTags(manifestInfo.tag, apiInfo.tag) > 0 ? manifestInfo : apiInfo;
+    } else {
+      chosen = apiInfo ?? manifestInfo;
     }
+
+    if (chosen) {
+      writeCachedRelease(chosen);
+      return chosen;
+    }
+    return memoryCache?.info ?? null;
   })();
 
   inflight = run;

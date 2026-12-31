@@ -1,5 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { Copy } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
+import { copyText } from '../../utils/format';
 import {
   BATCH_IP_TEMPLATE_PRESETS,
   batchProcessIpv4,
@@ -25,7 +27,7 @@ const OVERLAP_META: Record<OverlapRelation, { label: string; tone: 'err' | 'warn
 };
 
 export const SubnetPage: React.FC = () => {
-  const { route } = useApp();
+  const { route, toast } = useApp();
   const [tab, setTab] = useState<SubnetTab>('v4');
   const [v4In, setV4In] = useState('192.168.1.10/24');
   const [vlsmBase, setVlsmBase] = useState('192.168.10.0/24');
@@ -231,7 +233,18 @@ export const SubnetPage: React.FC = () => {
                 <span>最小精确汇总结果</span>
               </div>
               <div className="io-pane-actions">
-                {agg.cidrs && <CopyButton text={agg.cidrs.join('\n')} label="复制" />}
+                {agg.cidrs && (
+                  <button
+                    type="button"
+                    className="io-pane-btn"
+                    title="复制汇总结果"
+                    onClick={async () => {
+                      if (await copyText(agg.cidrs!.join('\n'))) toast('已复制汇总结果');
+                    }}
+                  >
+                    <Copy size={11} /> 复制
+                  </button>
+                )}
               </div>
             </div>
             {agg.error ? (
@@ -492,7 +505,17 @@ export const SubnetPage: React.FC = () => {
                     <span>批量输出结果</span>
                   </div>
                   <div className="io-pane-actions">
-                    <CopyButton text={batchRes.outputLines.join('\n')} label="复制全部" />
+                    <button
+                      type="button"
+                      className="io-pane-btn"
+                      title="复制全部输出"
+                      disabled={batchRes.outputLines.length === 0}
+                      onClick={async () => {
+                        if (await copyText(batchRes.outputLines.join('\n'))) toast('已复制全部结果');
+                      }}
+                    >
+                      <Copy size={11} /> 复制
+                    </button>
                   </div>
                 </div>
                 <pre className="io-pre mono">{batchRes.outputLines.join('\n')}</pre>

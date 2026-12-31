@@ -444,14 +444,14 @@ export const CodecPage: React.FC = () => {
                       <span className="io-pane-meta">{formatTextStats(aesPlain)}</span>
                     </div>
                     <div className="io-pane-actions">
-                      <button type="button" className="io-pane-btn" onClick={() => void handleCopy(aesPlain, '已复制明文')}>
-                        <Copy size={11} /> 复制明文
+                      <button type="button" className="io-pane-btn" title="复制明文" onClick={() => void handleCopy(aesPlain, '已复制明文')}>
+                        <Copy size={11} /> 复制
                       </button>
-                      <button type="button" className="io-pane-btn" onClick={() => setAesPlain('')}>
+                      <button type="button" className="io-pane-btn" title="清空明文" onClick={() => setAesPlain('')}>
                         <Trash2 size={11} /> 清空
                       </button>
-                      <button type="button" className="io-pane-btn accent" onClick={() => sendToEditor(aesPlain, 'aes-plain.txt')}>
-                        <FilePenLine size={11} /> 送入编辑器
+                      <button type="button" className="io-pane-btn accent" title="送入文本编辑器打开" onClick={() => sendToEditor(aesPlain, 'aes-plain.txt')}>
+                        <FilePenLine size={11} /> 编辑器
                       </button>
                     </div>
                   </div>
@@ -467,10 +467,10 @@ export const CodecPage: React.FC = () => {
                       <span className="io-pane-meta">{formatTextStats(aesCipher)}</span>
                     </div>
                     <div className="io-pane-actions">
-                      <button type="button" className="io-pane-btn" onClick={() => void handleCopy(aesCipher, '已复制密文')}>
-                        <Copy size={11} /> 复制密文
+                      <button type="button" className="io-pane-btn" title="复制密文" onClick={() => void handleCopy(aesCipher, '已复制密文')}>
+                        <Copy size={11} /> 复制
                       </button>
-                      <button type="button" className="io-pane-btn" onClick={() => setAesCipher('')}>
+                      <button type="button" className="io-pane-btn" title="清空密文" onClick={() => setAesCipher('')}>
                         <Trash2 size={11} /> 清空
                       </button>
                     </div>
@@ -659,12 +659,13 @@ export const CodecPage: React.FC = () => {
                     <span className="io-pane-meta">{formatTextStats(b64Plain)}</span>
                   </div>
                   <div className="io-pane-actions">
-                    <button type="button" className="io-pane-btn" onClick={() => void handleCopy(b64Plain, '已复制原始文本')}>
-                      <Copy size={11} /> 复制原文
+                    <button type="button" className="io-pane-btn" title="复制原始文本" onClick={() => void handleCopy(b64Plain, '已复制原始文本')}>
+                      <Copy size={11} /> 复制
                     </button>
                     <button
                       type="button"
                       className="io-pane-btn"
+                      title="清空原始文本"
                       onClick={() => {
                         setB64Plain('');
                         if (liveSync) setB64Encoded('');
@@ -673,8 +674,8 @@ export const CodecPage: React.FC = () => {
                     >
                       <Trash2 size={11} /> 清空
                     </button>
-                    <button type="button" className="io-pane-btn accent" onClick={() => sendToEditor(b64Plain, 'base64-decoded.txt')}>
-                      <FilePenLine size={11} /> 送入编辑器
+                    <button type="button" className="io-pane-btn accent" title="送入文本编辑器打开" onClick={() => sendToEditor(b64Plain, 'base64-decoded.txt')}>
+                      <FilePenLine size={11} /> 编辑器
                     </button>
                   </div>
                 </div>
@@ -696,12 +697,13 @@ export const CodecPage: React.FC = () => {
                     <span className="io-pane-meta">{formatTextStats(b64Encoded)}</span>
                   </div>
                   <div className="io-pane-actions">
-                    <button type="button" className="io-pane-btn" onClick={() => void handleCopy(b64Encoded, '已复制 Base64 编码')}>
-                      <Copy size={11} /> 复制编码
+                    <button type="button" className="io-pane-btn" title="复制 Base64 编码" onClick={() => void handleCopy(b64Encoded, '已复制 Base64 编码')}>
+                      <Copy size={11} /> 复制
                     </button>
                     <button
                       type="button"
                       className="io-pane-btn"
+                      title="清空 Base64 结果"
                       onClick={() => {
                         setB64Encoded('');
                         setB64Err(null);
@@ -791,14 +793,14 @@ export const CodecPage: React.FC = () => {
                       <span className="io-pane-meta">{formatTextStats(urlIn)}</span>
                     </div>
                     <div className="io-pane-actions">
-                      <button type="button" className="io-pane-btn" onClick={() => void handleCopy(urlIn, '已复制原始 URL')}>
+                      <button type="button" className="io-pane-btn" title="复制原始 URL" onClick={() => void handleCopy(urlIn, '已复制原始 URL')}>
                         <Copy size={11} /> 复制
                       </button>
-                      <button type="button" className="io-pane-btn" onClick={() => setUrlIn('')}>
+                      <button type="button" className="io-pane-btn" title="清空输入" onClick={() => setUrlIn('')}>
                         <Trash2 size={11} /> 清空
                       </button>
-                      <button type="button" className="io-pane-btn accent" onClick={() => sendToEditor(urlIn, 'url-decoded.txt')}>
-                        <FilePenLine size={11} /> 送入编辑器
+                      <button type="button" className="io-pane-btn accent" title="送入文本编辑器打开" onClick={() => sendToEditor(urlIn, 'url-decoded.txt')}>
+                        <FilePenLine size={11} /> 编辑器
                       </button>
                     </div>
                   </div>
@@ -814,10 +816,10 @@ export const CodecPage: React.FC = () => {
                       <span className="io-pane-meta">{formatTextStats(urlOut)}</span>
                     </div>
                     <div className="io-pane-actions">
-                      <button type="button" className="io-pane-btn" onClick={() => void handleCopy(urlOut, '已复制 URL 结果')}>
-                        <Copy size={11} /> 复制结果
+                      <button type="button" className="io-pane-btn" title="复制 URL 结果" onClick={() => void handleCopy(urlOut, '已复制 URL 结果')}>
+                        <Copy size={11} /> 复制
                       </button>
-                      <button type="button" className="io-pane-btn" onClick={() => setUrlOut('')}>
+                      <button type="button" className="io-pane-btn" title="清空结果" onClick={() => setUrlOut('')}>
                         <Trash2 size={11} /> 清空
                       </button>
                     </div>
@@ -880,14 +882,14 @@ export const CodecPage: React.FC = () => {
                     <span className="io-pane-meta">{formatTextStats(uniPlain)}</span>
                   </div>
                   <div className="io-pane-actions">
-                    <button type="button" className="io-pane-btn" onClick={() => void handleCopy(uniPlain, '已复制原文')}>
-                      <Copy size={11} /> 复制原文
+                    <button type="button" className="io-pane-btn" title="复制原文" onClick={() => void handleCopy(uniPlain, '已复制原文')}>
+                      <Copy size={11} /> 复制
                     </button>
-                    <button type="button" className="io-pane-btn" onClick={() => { setUniPlain(''); if (liveSync) setUniEsc(''); }}>
+                    <button type="button" className="io-pane-btn" title="清空原文" onClick={() => { setUniPlain(''); if (liveSync) setUniEsc(''); }}>
                       <Trash2 size={11} /> 清空
                     </button>
-                    <button type="button" className="io-pane-btn accent" onClick={() => sendToEditor(uniPlain, 'unicode-decoded.txt')}>
-                      <FilePenLine size={11} /> 送入编辑器
+                    <button type="button" className="io-pane-btn accent" title="送入文本编辑器打开" onClick={() => sendToEditor(uniPlain, 'unicode-decoded.txt')}>
+                      <FilePenLine size={11} /> 编辑器
                     </button>
                   </div>
                 </div>
@@ -903,10 +905,10 @@ export const CodecPage: React.FC = () => {
                     <span className="io-pane-meta">{formatTextStats(uniEsc)}</span>
                   </div>
                   <div className="io-pane-actions">
-                    <button type="button" className="io-pane-btn" onClick={() => void handleCopy(uniEsc, '已复制 Unicode 编码')}>
-                      <Copy size={11} /> 复制编码
+                    <button type="button" className="io-pane-btn" title="复制 Unicode 编码" onClick={() => void handleCopy(uniEsc, '已复制 Unicode 编码')}>
+                      <Copy size={11} /> 复制
                     </button>
-                    <button type="button" className="io-pane-btn" onClick={() => setUniEsc('')}>
+                    <button type="button" className="io-pane-btn" title="清空编码" onClick={() => setUniEsc('')}>
                       <Trash2 size={11} /> 清空
                     </button>
                   </div>
@@ -955,14 +957,14 @@ export const CodecPage: React.FC = () => {
                     <span className="io-pane-meta">{formatTextStats(htmlPlain)}</span>
                   </div>
                   <div className="io-pane-actions">
-                    <button type="button" className="io-pane-btn" onClick={() => void handleCopy(htmlPlain, '已复制 HTML 原文')}>
-                      <Copy size={11} /> 复制原文
+                    <button type="button" className="io-pane-btn" title="复制 HTML 原文" onClick={() => void handleCopy(htmlPlain, '已复制 HTML 原文')}>
+                      <Copy size={11} /> 复制
                     </button>
-                    <button type="button" className="io-pane-btn" onClick={() => { setHtmlPlain(''); if (liveSync) setHtmlEsc(''); }}>
+                    <button type="button" className="io-pane-btn" title="清空原文" onClick={() => { setHtmlPlain(''); if (liveSync) setHtmlEsc(''); }}>
                       <Trash2 size={11} /> 清空
                     </button>
-                    <button type="button" className="io-pane-btn accent" onClick={() => sendToEditor(htmlPlain, 'snippet.html')}>
-                      <FilePenLine size={11} /> 送入编辑器
+                    <button type="button" className="io-pane-btn accent" title="送入文本编辑器打开" onClick={() => sendToEditor(htmlPlain, 'snippet.html')}>
+                      <FilePenLine size={11} /> 编辑器
                     </button>
                   </div>
                 </div>
@@ -978,10 +980,10 @@ export const CodecPage: React.FC = () => {
                     <span className="io-pane-meta">{formatTextStats(htmlEsc)}</span>
                   </div>
                   <div className="io-pane-actions">
-                    <button type="button" className="io-pane-btn" onClick={() => void handleCopy(htmlEsc, '已复制转义结果')}>
-                      <Copy size={11} /> 复制结果
+                    <button type="button" className="io-pane-btn" title="复制转义结果" onClick={() => void handleCopy(htmlEsc, '已复制转义结果')}>
+                      <Copy size={11} /> 复制
                     </button>
-                    <button type="button" className="io-pane-btn" onClick={() => setHtmlEsc('')}>
+                    <button type="button" className="io-pane-btn" title="清空结果" onClick={() => setHtmlEsc('')}>
                       <Trash2 size={11} /> 清空
                     </button>
                   </div>
@@ -1085,9 +1087,10 @@ export const CodecPage: React.FC = () => {
                       <button
                         type="button"
                         className="io-pane-btn accent"
+                        title="送入文本编辑器打开"
                         onClick={() => sendToEditor(JSON.stringify(jwtRes.data.payload, null, 2), 'jwt-payload.json')}
                       >
-                        <FilePenLine size={11} /> 送入编辑器
+                        <FilePenLine size={11} /> 编辑器
                       </button>
                     </div>
                   </div>

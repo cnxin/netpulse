@@ -200,16 +200,18 @@ export const OpsCalcPage: React.FC = () => {
                   <button
                     type="button"
                     className="io-pane-btn"
+                    title="复制转换结果"
                     disabled={!converted.out}
                     onClick={async () => {
                       if (converted.out && (await copyText(converted.out))) toast('已复制转换结果');
                     }}
                   >
-                    <Copy size={11} /> 复制结果
+                    <Copy size={11} /> 复制
                   </button>
                   <button
                     type="button"
                     className="io-pane-btn accent"
+                    title="送入文本编辑器打开"
                     disabled={!converted.out}
                     onClick={() => {
                       if (!converted.out) return;
@@ -217,7 +219,7 @@ export const OpsCalcPage: React.FC = () => {
                       navigate('/tools/text-editor', { newTab: true });
                     }}
                   >
-                    <FilePenLine size={11} /> 送入编辑器
+                    <FilePenLine size={11} /> 编辑器
                   </button>
                 </div>
               </div>

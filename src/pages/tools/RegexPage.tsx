@@ -149,6 +149,7 @@ export const RegexPage: React.FC = () => {
               <button
                 type="button"
                 className="io-pane-btn"
+                title="提取并复制全部匹配项"
                 disabled={result.matches.length === 0}
                 onClick={async () => {
                   if (matchedListText && (await copyText(matchedListText))) {
@@ -156,18 +157,19 @@ export const RegexPage: React.FC = () => {
                   }
                 }}
               >
-                <Copy size={11} /> 提取匹配项
+                <Copy size={11} /> 提取
               </button>
               <button
                 type="button"
                 className="io-pane-btn accent"
+                title="将匹配项送入文本编辑器"
                 disabled={result.matches.length === 0}
                 onClick={() => {
                   writeEditorHandoff(matchedListText, 'regex-matches.txt');
                   navigate('/tools/text-editor', { newTab: true });
                 }}
               >
-                <FilePenLine size={11} /> 送入编辑器
+                <FilePenLine size={11} /> 编辑器
               </button>
             </div>
           </div>

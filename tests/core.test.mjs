@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
@@ -45,7 +46,20 @@ import {
   wifiFreqToBandAndChannel,
 } from '../src/utils/mobileBridge.ts';
 import { localizeModule, localizeTool, MODULE_EN_MAP, TOOL_EN_MAP, tr } from '../src/utils/i18n.ts';
-import { compareVersionTags, normalizeVersionTag, parseLatestReleasePayload } from '../src/utils/releaseVersion.ts';
+import {
+  buildAcceleratedDownloadUrl,
+  compareVersionTags,
+  normalizeVersionTag,
+  parseLatestReleasePayload,
+  parseSignedManifestEnvelope,
+  WEB_ACCELERATOR_MIRRORS,
+} from '../src/utils/releaseVersion.ts';
+import {
+  extractRawPublicKeyHex,
+  PRODUCTION_PUBLIC_KEY_HEX,
+  signManifestPayload,
+  verifyManifestEnvelope,
+} from '../scripts/sign-release-manifest.mjs';
 import {
   analyzePasteText,
   cleanCopiedSelection,
@@ -1529,5 +1543,75 @@ SW-DIST-01           GE1/0/47        0011-2233-4455  GE1/0/5
     assert.equal(parsed?.tag, 'v3.4.0');
     assert.equal(parsed?.htmlUrl, 'https://github.com/cnxin/netpulse/releases/tag/v3.4.0');
     assert.equal(parseLatestReleasePayload({}), null);
+  });
+
+  it('v3.8.0: Ed25519 release manifest signing, verification, tamper rejection, and accelerated mirror URLs stay in sync with Rust', () => {
+    const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+    const updaterRs = fs.readFileSync(path.join(root, 'crates/netpulse-core/src/updater.rs'), 'utf8');
+    const rustPubMatch = updaterRs.match(/RELEASE_SIGNING_PUBLIC_KEY_HEX:\s*&str\s*=\s*"([0-9a-f]{64})"/i);
+    assert.ok(rustPubMatch, 'Rust updater.rs must declare 64-hex RELEASE_SIGNING_PUBLIC_KEY_HEX');
+    assert.equal(
+      rustPubMatch[1].toLowerCase(),
+      PRODUCTION_PUBLIC_KEY_HEX.toLowerCase(),
+      'Node signing script public key and Rust verifier public key must be identical',
+    );
+
+    // Ephemeral Ed25519 keypair sign -> verify -> parseSignedManifestEnvelope round-trip
+    const { privateKey } = crypto.generateKeyPairSync('ed25519');
+    const pubHex = extractRawPublicKeyHex(privateKey);
+    const payload = {
+      schemaVersion: 1,
+      generatedAt: '2026-12-31T03:00:00Z',
+      repo: 'cnxin/netpulse',
+      releases: [
+        {
+          version: '3.8.0',
+          tagName: 'v3.8.0',
+          isPrerelease: false,
+          publishedAt: '2026-12-31T03:00:00Z',
+          htmlUrl: 'https://github.com/cnxin/netpulse/releases/tag/v3.8.0',
+          releaseNotes: 'Smart multi-route updater',
+          checksumsUrl: 'https://github.com/cnxin/netpulse/releases/download/v3.8.0/SHA256SUMS.txt',
+          assets: [
+            {
+              name: 'NetPulse-v3.8.0-windows-x64.exe',
+              downloadUrl: 'https://github.com/cnxin/netpulse/releases/download/v3.8.0/NetPulse-v3.8.0-windows-x64.exe',
+              sizeBytes: 10485760,
+              sha256Digest: 'a'.repeat(64),
+            },
+          ],
+        },
+      ],
+    };
+    const envelope = signManifestPayload(payload, privateKey);
+    const verified = verifyManifestEnvelope(envelope, pubHex);
+    assert.equal(verified.releases[0].tagName, 'v3.8.0');
+
+    // Wrong key MUST fail
+    assert.throws(() => verifyManifestEnvelope(envelope, PRODUCTION_PUBLIC_KEY_HEX));
+
+    // Tampered payload MUST fail
+    const rawBytes = Buffer.from(envelope.payloadBase64, 'base64');
+    rawBytes[0] ^= 0x01;
+    assert.throws(() =>
+      verifyManifestEnvelope({ ...envelope, payloadBase64: rawBytes.toString('base64') }, pubHex),
+    );
+
+    // Web edition parser extracts assets + SHA-256 digests cleanly
+    const webInfo = parseSignedManifestEnvelope(envelope);
+    assert.equal(webInfo?.tag, 'v3.8.0');
+    assert.equal(webInfo?.source, 'signed_manifest');
+    assert.equal(webInfo?.assets?.length, 1);
+    assert.equal(webInfo?.assets?.[0].sha256Digest, 'a'.repeat(64));
+
+    // Accelerated download URL formatting
+    assert.ok(WEB_ACCELERATOR_MIRRORS.length >= 4);
+    const official = 'https://github.com/cnxin/netpulse/releases/download/v3.8.0/NetPulse-v3.8.0-windows-x64.exe';
+    assert.equal(buildAcceleratedDownloadUrl(official, ''), official);
+    assert.equal(
+      buildAcceleratedDownloadUrl(official, 'https://gh-proxy.org/'),
+      `https://gh-proxy.org/${official}`,
+    );
+    assert.equal(buildAcceleratedDownloadUrl(official, 'http://insecure.example.com/'), official);
   });
 });

@@ -927,6 +927,35 @@ jobs:
           ls -lh release-assets/
           cat release-assets/SHA256SUMS.txt
 
+      - name: Build & Ed25519-sign static releases-manifest.json
+        env:
+          NETPULSE_RELEASE_SIGNING_KEY: ${{ secrets.NETPULSE_RELEASE_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "${NETPULSE_RELEASE_SIGNING_KEY:-}" ]; then
+            if [ "${{ github.repository }}" = "cnxin/netpulse" ]; then
+              echo "::error::NETPULSE_RELEASE_SIGNING_KEY secret is missing on cnxin/netpulse"
+              exit 1
+            fi
+            echo "Skipping signed manifest on fork without NETPULSE_RELEASE_SIGNING_KEY."
+            exit 0
+          fi
+          curl -fsSL --max-time 15 "https://github.com/${{ github.repository }}/releases/latest/download/releases-manifest.json" -o prev-manifest.json || true
+          PREV_FLAG=()
+          if [ -s prev-manifest.json ]; then
+            PREV_FLAG=(--previous prev-manifest.json)
+          fi
+          node scripts/sign-release-manifest.mjs \
+            --dir release-assets \
+            --version "${{ steps.prep.outputs.version }}" \
+            --tag "${{ steps.prep.outputs.tag }}" \
+            --prerelease "${{ steps.prep.outputs.is_prerelease }}" \
+            --repo "${{ github.repository }}" \
+            --changelog CHANGELOG.md \
+            "${PREV_FLAG[@]}" \
+            --out release-assets/releases-manifest.json
+          node scripts/sign-release-manifest.mjs --verify release-assets/releases-manifest.json
+
       - name: Attest build provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
@@ -939,16 +968,20 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="${{ steps.prep.outputs.tag }}"
+          MANIFEST_FILES=()
+          if [ -f release-assets/releases-manifest.json ]; then
+            MANIFEST_FILES=(release-assets/releases-manifest.json)
+          fi
           if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
             echo "Release ${TAG} already exists; uploading any updated assets with --clobber."
-            gh release upload "$TAG" --repo "${{ github.repository }}" --clobber release-assets/NetPulse-* release-assets/netpulse-cli-* release-assets/SHA256SUMS.txt
+            gh release upload "$TAG" --repo "${{ github.repository }}" --clobber release-assets/NetPulse-* release-assets/netpulse-cli-* release-assets/SHA256SUMS.txt "${MANIFEST_FILES[@]}"
             exit 0
           fi
           FLAGS=(--repo "${{ github.repository }}" --target "${{ github.sha }}" --title "NetPulse ${TAG} — Cross-Platform NetOps Workbench (5 GUI + CLI/TUI + Extensions)" --generate-notes)
           if [ "${{ steps.prep.outputs.is_prerelease }}" = "true" ]; then
             FLAGS+=(--prerelease)
           fi
-          gh release create "$TAG" "${FLAGS[@]}" release-assets/NetPulse-* release-assets/netpulse-cli-* release-assets/SHA256SUMS.txt
+          gh release create "$TAG" "${FLAGS[@]}" release-assets/NetPulse-* release-assets/netpulse-cli-* release-assets/SHA256SUMS.txt "${MANIFEST_FILES[@]}"
 
   publish_from_run:
     name: Fast Publish from Completed CI Run
@@ -975,6 +1008,7 @@ jobs:
           set -euo pipefail
           VERSION=$(node -p "require('./package.json').version")
           TAG="v${VERSION}"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
           echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
           if [[ "$VERSION" == *-* ]]; then
             echo "is_prerelease=true" >> "$GITHUB_OUTPUT"
@@ -1018,6 +1052,31 @@ jobs:
           ls -lh release-assets/
           cat release-assets/SHA256SUMS.txt
 
+      - name: Build & Ed25519-sign static releases-manifest.json
+        env:
+          NETPULSE_RELEASE_SIGNING_KEY: ${{ secrets.NETPULSE_RELEASE_SIGNING_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "${NETPULSE_RELEASE_SIGNING_KEY:-}" ]; then
+            echo "Skipping signed manifest without NETPULSE_RELEASE_SIGNING_KEY."
+            exit 0
+          fi
+          curl -fsSL --max-time 15 "https://github.com/${{ github.repository }}/releases/latest/download/releases-manifest.json" -o prev-manifest.json || true
+          PREV_FLAG=()
+          if [ -s prev-manifest.json ]; then
+            PREV_FLAG=(--previous prev-manifest.json)
+          fi
+          node scripts/sign-release-manifest.mjs \
+            --dir release-assets \
+            --version "${{ steps.prep.outputs.version }}" \
+            --tag "${{ steps.prep.outputs.tag }}" \
+            --prerelease "${{ steps.prep.outputs.is_prerelease }}" \
+            --repo "${{ github.repository }}" \
+            --changelog CHANGELOG.md \
+            "${PREV_FLAG[@]}" \
+            --out release-assets/releases-manifest.json
+          node scripts/sign-release-manifest.mjs --verify release-assets/releases-manifest.json
+
       - name: Attest build provenance
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
@@ -1030,12 +1089,16 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           TAG="${{ steps.prep.outputs.tag }}"
+          MANIFEST_FILES=()
+          if [ -f release-assets/releases-manifest.json ]; then
+            MANIFEST_FILES=(release-assets/releases-manifest.json)
+          fi
           if gh release view "$TAG" --repo "${{ github.repository }}" >/dev/null 2>&1; then
-            gh release upload "$TAG" --repo "${{ github.repository }}" --clobber release-assets/NetPulse-* release-assets/netpulse-cli-* release-assets/SHA256SUMS.txt
+            gh release upload "$TAG" --repo "${{ github.repository }}" --clobber release-assets/NetPulse-* release-assets/netpulse-cli-* release-assets/SHA256SUMS.txt "${MANIFEST_FILES[@]}"
             exit 0
           fi
           FLAGS=(--repo "${{ github.repository }}" --target "${{ github.sha }}" --title "NetPulse ${TAG} — Cross-Platform NetOps Workbench (5 GUI + CLI/TUI + Extensions)" --generate-notes)
           if [ "${{ steps.prep.outputs.is_prerelease }}" = "true" ]; then
             FLAGS+=(--prerelease)
           fi
-          gh release create "$TAG" "${FLAGS[@]}" release-assets/NetPulse-* release-assets/netpulse-cli-* release-assets/SHA256SUMS.txt
+          gh release create "$TAG" "${FLAGS[@]}" release-assets/NetPulse-* release-assets/netpulse-cli-* release-assets/SHA256SUMS.txt "${MANIFEST_FILES[@]}"

@@ -214,9 +214,11 @@ export const ConfigDiffPage: React.FC = () => {
             onFiles={(files) => { if (files[0]) void loadFile(files[0], true); }}
             hint="松手载入到变更前 A（自动识别 UTF-8 / GBK 编码）"
           >
-            <div className="row" style={{ justifyContent: 'space-between', marginBottom: 6 }}>
-              <label className="label" style={{ margin: 0 }}>变更前 A · <span className="mono" style={{ color: 'var(--muted)' }}>{beforeName}</span></label>
-              <div className="row" style={{ gap: 6 }}>
+            <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', gap: 6, marginBottom: 6, height: 32, flexWrap: 'nowrap' }}>
+              <label className="label" style={{ margin: 0, flex: '1 1 0', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={`变更前 A · ${beforeName}`}>
+                变更前 A · <span className="mono" style={{ color: 'var(--muted)' }}>{beforeName}</span>
+              </label>
+              <div className="row" style={{ gap: 6, flexShrink: 0 }}>
                 <button type="button" className="btn btn-sm btn-sq" onClick={() => fileARef.current?.click()}>打开文件</button>
                 <button type="button" className="btn btn-sm btn-sq" onClick={() => { setBefore(''); setBeforeName('before.cfg'); }}>清空</button>
               </div>
@@ -229,9 +231,11 @@ export const ConfigDiffPage: React.FC = () => {
             onFiles={(files) => { if (files[0]) void loadFile(files[0], false); }}
             hint="松手载入到变更后 B（自动识别 UTF-8 / GBK 编码）"
           >
-            <div className="row" style={{ justifyContent: 'space-between', marginBottom: 6 }}>
-              <label className="label" style={{ margin: 0 }}>变更后 B · <span className="mono" style={{ color: 'var(--muted)' }}>{afterName}</span></label>
-              <div className="row" style={{ gap: 6 }}>
+            <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center', gap: 6, marginBottom: 6, height: 32, flexWrap: 'nowrap' }}>
+              <label className="label" style={{ margin: 0, flex: '1 1 0', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={`变更后 B · ${afterName}`}>
+                变更后 B · <span className="mono" style={{ color: 'var(--muted)' }}>{afterName}</span>
+              </label>
+              <div className="row" style={{ gap: 6, flexShrink: 0 }}>
                 <button type="button" className="btn btn-sm btn-sq" onClick={() => fileBRef.current?.click()}>打开文件</button>
                 <button type="button" className="btn btn-sm btn-sq" onClick={() => { setBefore(after); setAfter(before); setBeforeName(afterName); setAfterName(beforeName); }}>互换</button>
                 <button type="button" className="btn btn-sm btn-sq" onClick={() => { setAfter(''); setAfterName('after.cfg'); }}>清空</button>

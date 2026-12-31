@@ -988,26 +988,40 @@ async fn updater_check(
     proxy_mode: Option<String>,
     proxy_url: Option<String>,
     channel: Option<String>,
+    route_mode: Option<String>,
+    mirror_prefix: Option<String>,
 ) -> Result<UpdateCheckInfo, String> {
-    updater::updater_check(proxy_mode, proxy_url, channel).await
+    updater::updater_check_with_route(proxy_mode, proxy_url, channel, route_mode, mirror_prefix).await
 }
 
 #[tauri::command]
+async fn updater_probe_routes(
+    proxy_mode: Option<String>,
+    proxy_url: Option<String>,
+    mirror_prefix: Option<String>,
+) -> Result<updater::UpdateRouteProbeReport, String> {
+    updater::updater_probe_routes(proxy_mode, proxy_url, mirror_prefix).await
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
 async fn updater_download_and_verify(
     version: String,
     asset: UpdateAsset,
     checksums_url: Option<String>,
     proxy_mode: Option<String>,
     proxy_url: Option<String>,
+    route_mode: Option<String>,
     mirror_prefix: Option<String>,
     on_event: Channel<DownloadProgressEvent>,
 ) -> Result<VerifiedDownload, String> {
-    updater::updater_download_and_verify_with_progress(
+    updater::updater_download_and_verify_with_options(
         version,
         asset,
         checksums_url,
         proxy_mode,
         proxy_url,
+        route_mode,
         mirror_prefix,
         move |ev| {
             let _ = on_event.send(ev);
@@ -1697,6 +1711,7 @@ pub fn run() {
             native_shark_replay_pcap,
             native_shark_replay_cancel,
             updater_check,
+            updater_probe_routes,
             updater_download_and_verify,
             updater_cancel_download,
             updater_apply_and_restart,

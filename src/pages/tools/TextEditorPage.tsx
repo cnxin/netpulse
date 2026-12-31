@@ -63,6 +63,7 @@ import {
   writeDiffHandoff,
   writeLintHandoff,
   writeTerminalScriptHandoff,
+  type RemoteSftpTarget,
 } from '../../utils/terminalHelpers';
 import { Banner, PageHeader, Pill } from '../../components/ui';
 import { FileDropZone } from '../../components/FileDropZone';
@@ -96,6 +97,7 @@ interface EditorDocTab {
   id: string;
   title: string;
   path: string | null;
+  remoteSftp?: RemoteSftpTarget;
   content: string;
   savedContent: string;
   charset: string;
@@ -363,7 +365,7 @@ export const TextEditorPage: React.FC = () => {
   // Persist reasonable-size drafts locally so accidental tab/window close never loses unsaved edits
   useEffect(() => {
     const compact = tabs
-      .filter((t) => t.content.length <= 200_000)
+      .filter((t) => !t.remoteSftp && t.content.length <= 200_000)
       .slice(0, 8);
     if (compact.length > 0) {
       writeStorage(STORAGE_EDITOR_DRAFTS, compact);
@@ -383,16 +385,21 @@ export const TextEditorPage: React.FC = () => {
         id: makeTabId(),
         title: h.title || 'handoff.txt',
         path: null,
+        remoteSftp: h.remoteSftp,
         content: h.text,
         savedContent: h.text,
         charset: 'utf-8',
         lineEnding: 'lf',
         language: detectLanguageFromNameOrContent(h.title || 'handoff.txt', h.text),
-        dirty: true,
+        dirty: !h.remoteSftp,
       };
       setTabs((prev) => [...prev, newTab]);
       setActiveId(newTab.id);
-      toast(`已在编辑器新标签中打开「${newTab.title}」`);
+      toast(
+        h.remoteSftp
+          ? `已打开远端 SFTP 文件「${h.remoteSftp.hostLabel}:${h.remoteSftp.remotePath}」，按 Ctrl/⌘+S 可直接写回`
+          : `已在编辑器新标签中打开「${newTab.title}」`,
+      );
     };
     ingest();
     window.addEventListener('netpulse-editor-handoff', ingest);
@@ -649,6 +656,32 @@ export const TextEditorPage: React.FC = () => {
     setError(null);
     if (!native) {
       downloadTabWeb(activeTab);
+      return;
+    }
+    if (activeTab.remoteSftp) {
+      try {
+        const out =
+          activeTab.lineEnding === 'crlf'
+            ? activeTab.content.replace(/\n/g, '\r\n')
+            : activeTab.content;
+        await nativeBridge.termSftpWriteText(
+          activeTab.remoteSftp.sessionId,
+          activeTab.remoteSftp.remotePath,
+          out,
+          true,
+        );
+        updateActiveTab({
+          savedContent: activeTab.content,
+          dirty: false,
+        });
+        toast(
+          `已写回远端 ${activeTab.remoteSftp.hostLabel}:${activeTab.remoteSftp.remotePath}（自动保留 .bak 备份）`,
+        );
+      } catch (e) {
+        setError(
+          `写回远端 SFTP 失败（请确认 SSH 会话仍在线）：${e instanceof Error ? e.message : String(e)}`,
+        );
+      }
       return;
     }
     if (!activeTab.path) {
@@ -1277,6 +1310,35 @@ export const TextEditorPage: React.FC = () => {
             <button type="button" className="btn btn-sm" onClick={() => setShowGoto(false)}>
               取消
             </button>
+          </div>
+        )}
+
+        {/* Remote SFTP file editing banner */}
+        {activeTab?.remoteSftp && (
+          <div
+            className="row-wrap"
+            style={{
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              gap: 8,
+              padding: '6px 12px',
+              background: 'var(--accent-soft)',
+              borderBottom: '1px solid var(--accent-border)',
+              fontSize: 12,
+            }}
+          >
+            <div className="row" style={{ gap: 6, minWidth: 0 }}>
+              <Pill tone="accent" sq>SFTP 远端编辑</Pill>
+              <span className="mono" style={{ fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                {activeTab.remoteSftp.hostLabel}:{activeTab.remoteSftp.remotePath}
+              </span>
+            </div>
+            <div className="row" style={{ gap: 6 }}>
+              <span style={{ color: 'var(--muted)', fontSize: 11.5 }}>按 Ctrl/⌘+S 直接写回服务器（自动保留 .bak）</span>
+              <button type="button" className="btn btn-sm btn-primary" onClick={() => void handleSave()}>
+                <Save size={12} /> 写回远端
+              </button>
+            </div>
           </div>
         )}
 

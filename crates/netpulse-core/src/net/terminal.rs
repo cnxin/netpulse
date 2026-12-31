@@ -36,6 +36,18 @@ pub struct SerialPortRow {
     pub description: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SshConfigHost {
+    pub alias: String,
+    pub host_name: String,
+    pub port: u16,
+    pub user: Option<String>,
+    pub identity_file: Option<String>,
+    pub proxy_jump: Option<String>,
+    pub source_file: String,
+}
+
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TermOpenRequest {
@@ -1046,6 +1058,298 @@ fn record_session_text(recorder: &Arc<Mutex<Option<TermLogRecorder>>>, text: &st
 // =============================================================================
 // Serial Port Enumeration (Desktop Pure Rust, Zero libudev)
 // =============================================================================
+
+fn resolve_user_ssh_dir() -> Option<PathBuf> {
+    #[cfg(target_os = "windows")]
+    if let Ok(profile) = std::env::var("USERPROFILE") {
+        if !profile.trim().is_empty() {
+            return Some(PathBuf::from(profile.trim()).join(".ssh"));
+        }
+    }
+    if let Ok(home) = std::env::var("HOME") {
+        if !home.trim().is_empty() {
+            return Some(PathBuf::from(home.trim()).join(".ssh"));
+        }
+    }
+    None
+}
+
+fn strip_ssh_config_comment(line: &str) -> &str {
+    let mut in_quotes = false;
+    for (idx, ch) in line.char_indices() {
+        match ch {
+            '"' => in_quotes = !in_quotes,
+            '#' if !in_quotes => return &line[..idx],
+            _ => {}
+        }
+    }
+    line
+}
+
+fn parse_ssh_directive(line: &str) -> Option<(String, String)> {
+    let clean = strip_ssh_config_comment(line).trim();
+    if clean.is_empty() {
+        return None;
+    }
+    let split_pos = clean.find(|c: char| c.is_whitespace() || c == '=')?;
+    let key = clean[..split_pos].trim().to_ascii_lowercase();
+    let rest = clean[split_pos..]
+        .trim_start_matches(|c: char| c.is_whitespace() || c == '=')
+        .trim();
+    if key.is_empty() || rest.is_empty() {
+        return None;
+    }
+    let val = rest
+        .strip_prefix('"')
+        .and_then(|s| s.strip_suffix('"'))
+        .unwrap_or(rest)
+        .to_string();
+    Some((key, val))
+}
+
+#[derive(Default, Clone)]
+struct SshBlockOpts {
+    host_name: Option<String>,
+    port: Option<u16>,
+    user: Option<String>,
+    identity_file: Option<String>,
+    proxy_jump: Option<String>,
+}
+
+/// Parses an OpenSSH `~/.ssh/config` string into concrete host entries, applying global `Host *`
+/// defaults and skipping wildcard/negated pattern-only blocks.
+pub fn parse_ssh_config_str(raw: &str, source_file: &str) -> Vec<SshConfigHost> {
+    let mut blocks: Vec<(Vec<String>, SshBlockOpts)> = Vec::new();
+    let mut cur_patterns: Vec<String> = Vec::new();
+    let mut cur_opts = SshBlockOpts::default();
+    let mut global_defaults = SshBlockOpts::default();
+
+    let flush = |patterns: &mut Vec<String>,
+                 opts: &mut SshBlockOpts,
+                 blocks: &mut Vec<(Vec<String>, SshBlockOpts)>,
+                 defaults: &mut SshBlockOpts| {
+        if patterns.is_empty() {
+            return;
+        }
+        if patterns.iter().any(|p| p == "*") {
+            if defaults.user.is_none() {
+                defaults.user = opts.user.clone();
+            }
+            if defaults.port.is_none() {
+                defaults.port = opts.port;
+            }
+            if defaults.identity_file.is_none() {
+                defaults.identity_file = opts.identity_file.clone();
+            }
+            if defaults.proxy_jump.is_none() {
+                defaults.proxy_jump = opts.proxy_jump.clone();
+            }
+        }
+        blocks.push((std::mem::take(patterns), std::mem::take(opts)));
+    };
+
+    for line in raw.lines() {
+        let Some((key, val)) = parse_ssh_directive(line) else {
+            continue;
+        };
+        match key.as_str() {
+            "host" => {
+                flush(&mut cur_patterns, &mut cur_opts, &mut blocks, &mut global_defaults);
+                cur_patterns = val
+                    .split_whitespace()
+                    .map(|s| s.trim_matches('"').to_string())
+                    .filter(|s| !s.is_empty())
+                    .collect();
+            }
+            "match" => {
+                flush(&mut cur_patterns, &mut cur_opts, &mut blocks, &mut global_defaults);
+            }
+            "hostname" if cur_opts.host_name.is_none() => {
+                cur_opts.host_name = Some(val);
+            }
+            "port" if cur_opts.port.is_none() => {
+                if let Ok(p) = val.parse::<u16>() {
+                    if p > 0 {
+                        cur_opts.port = Some(p);
+                    }
+                }
+            }
+            "user" if cur_opts.user.is_none() => {
+                cur_opts.user = Some(val);
+            }
+            "identityfile" if cur_opts.identity_file.is_none() => {
+                cur_opts.identity_file = Some(val);
+            }
+            "proxyjump" if cur_opts.proxy_jump.is_none() && !val.eq_ignore_ascii_case("none") => {
+                cur_opts.proxy_jump = Some(val);
+            }
+            _ => {}
+        }
+    }
+    flush(&mut cur_patterns, &mut cur_opts, &mut blocks, &mut global_defaults);
+
+    let mut out: Vec<SshConfigHost> = Vec::new();
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for (patterns, opts) in blocks {
+        for alias in patterns {
+            if alias.contains('*') || alias.contains('?') || alias.starts_with('!') {
+                continue;
+            }
+            let key_lower = alias.to_ascii_lowercase();
+            if !seen.insert(key_lower) {
+                continue;
+            }
+            let host_name = opts
+                .host_name
+                .clone()
+                .unwrap_or_else(|| alias.clone())
+                .replace("%h", &alias);
+            out.push(SshConfigHost {
+                alias,
+                host_name,
+                port: opts.port.or(global_defaults.port).unwrap_or(22),
+                user: opts.user.clone().or_else(|| global_defaults.user.clone()),
+                identity_file: opts
+                    .identity_file
+                    .clone()
+                    .or_else(|| global_defaults.identity_file.clone()),
+                proxy_jump: opts
+                    .proxy_jump
+                    .clone()
+                    .or_else(|| global_defaults.proxy_jump.clone()),
+                source_file: source_file.to_string(),
+            });
+        }
+    }
+    out
+}
+
+fn collect_ssh_config_files(
+    file: &PathBuf,
+    ssh_root: &PathBuf,
+    depth: u8,
+    visited: &mut std::collections::HashSet<PathBuf>,
+    out: &mut Vec<SshConfigHost>,
+) {
+    if depth > 3 {
+        return;
+    }
+    let Ok(canon) = fs::canonicalize(file) else {
+        return;
+    };
+    if !canon.starts_with(ssh_root) || !visited.insert(canon.clone()) {
+        return;
+    }
+    let Ok(raw) = fs::read_to_string(&canon) else {
+        return;
+    };
+    let label = canon
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("config")
+        .to_string();
+
+    // Parse Include directives confined strictly inside ~/.ssh/
+    for line in raw.lines() {
+        let Some((key, val)) = parse_ssh_directive(line) else {
+            continue;
+        };
+        if key != "include" {
+            continue;
+        }
+        for pattern in val.split_whitespace() {
+            let trimmed = pattern.trim_matches('"');
+            let rel = if let Some(after_tilde) = trimmed.strip_prefix("~/.ssh/") {
+                ssh_root.join(after_tilde)
+            } else if !trimmed.starts_with('/') && !trimmed.starts_with('~') {
+                ssh_root.join(trimmed)
+            } else {
+                PathBuf::from(trimmed)
+            };
+            if let Some(dir_pat) = trimmed.strip_suffix("/*") {
+                let dir = if let Some(a) = dir_pat.strip_prefix("~/.ssh/") {
+                    ssh_root.join(a)
+                } else {
+                    ssh_root.join(dir_pat)
+                };
+                if let Ok(rd) = fs::read_dir(&dir) {
+                    let mut paths: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
+                    paths.sort();
+                    for p in paths {
+                        if p.is_file() {
+                            collect_ssh_config_files(&p, ssh_root, depth + 1, visited, out);
+                        }
+                    }
+                }
+            } else if rel.is_file() {
+                collect_ssh_config_files(&rel, ssh_root, depth + 1, visited, out);
+            }
+        }
+    }
+
+    for entry in parse_ssh_config_str(&raw, &label) {
+        if !out
+            .iter()
+            .any(|e| e.alias.eq_ignore_ascii_case(&entry.alias))
+        {
+            out.push(entry);
+        }
+    }
+}
+
+/// Reads concrete host metadata from `~/.ssh/config` (and confined `Include` files inside `~/.ssh/`).
+/// Never reads private key file contents.
+pub fn native_term_list_ssh_config() -> Result<Vec<SshConfigHost>, String> {
+    let Some(ssh_dir) = resolve_user_ssh_dir() else {
+        return Ok(Vec::new());
+    };
+    let Ok(ssh_root) = fs::canonicalize(&ssh_dir) else {
+        return Ok(Vec::new());
+    };
+    let config_file = ssh_root.join("config");
+    if !config_file.is_file() {
+        return Ok(Vec::new());
+    }
+    let mut visited = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    collect_ssh_config_files(&config_file, &ssh_root, 0, &mut visited, &mut out);
+    Ok(out)
+}
+
+/// Reads an explicit SSH identity key file strictly confined within `~/.ssh/` (max 256 KB)
+/// when requested interactively by the user.
+pub fn native_term_read_identity_file(raw_path: String) -> Result<String, String> {
+    let trimmed = raw_path.trim();
+    if trimmed.is_empty() {
+        return Err("私钥路径为空".to_string());
+    }
+    let ssh_dir = resolve_user_ssh_dir().ok_or_else(|| "无法定位用户 ~/.ssh 目录".to_string())?;
+    let ssh_root =
+        fs::canonicalize(&ssh_dir).map_err(|_| "本机未找到 ~/.ssh 目录".to_string())?;
+
+    let candidate = if let Some(rest) = trimmed
+        .strip_prefix("~/")
+        .or_else(|| trimmed.strip_prefix("~\\"))
+    {
+        ssh_dir
+            .parent()
+            .map(|h| h.join(rest))
+            .unwrap_or_else(|| PathBuf::from(trimmed))
+    } else {
+        PathBuf::from(trimmed)
+    };
+
+    let canon = fs::canonicalize(&candidate)
+        .map_err(|e| format!("无法访问私钥文件 {}：{e}", candidate.display()))?;
+    if !canon.starts_with(&ssh_root) {
+        return Err("出于安全策略，仅允许直接读取 ~/.ssh/ 目录下的私钥文件".to_string());
+    }
+    let meta = fs::metadata(&canon).map_err(|e| format!("读取私钥元信息失败：{e}"))?;
+    if !meta.is_file() || meta.len() > 256 * 1024 {
+        return Err("私钥文件无效或超过 256 KB 上限".to_string());
+    }
+    fs::read_to_string(&canon).map_err(|e| format!("读取私钥内容失败：{e}"))
+}
 
 pub fn native_term_list_serial_ports() -> Result<Vec<SerialPortRow>, String> {
     #[cfg(any(target_os = "windows", target_os = "macos", target_os = "linux"))]
@@ -3667,5 +3971,44 @@ Inter-|   Receive | Transmit
         assert!(popped.lock().unwrap().contains("show lldp"));
 
         native_term_close(info.session_id).unwrap();
+    }
+
+    #[test]
+    fn parses_openssh_config_with_defaults_jump_hosts_and_wildcards() {
+        let sample = r#"
+# Global defaults
+Host *
+  User opsadmin
+  Port 2222
+  IdentityFile ~/.ssh/id_ed25519
+
+Host core-sw-01 core-sw-02
+  HostName 10.10.0.1
+  Port 22
+  User netops
+  ProxyJump bastion-hz
+
+Host app-prod
+  HostName=10.20.30.40
+  IdentityFile "~/.ssh/prod_rsa"
+
+Host *.internal !excluded
+  User ignored
+"#;
+        let hosts = parse_ssh_config_str(sample, "config");
+        assert_eq!(hosts.len(), 3);
+        assert_eq!(hosts[0].alias, "core-sw-01");
+        assert_eq!(hosts[0].host_name, "10.10.0.1");
+        assert_eq!(hosts[0].port, 22);
+        assert_eq!(hosts[0].user.as_deref(), Some("netops"));
+        assert_eq!(hosts[0].proxy_jump.as_deref(), Some("bastion-hz"));
+        assert_eq!(hosts[0].identity_file.as_deref(), Some("~/.ssh/id_ed25519"));
+
+        assert_eq!(hosts[1].alias, "core-sw-02");
+        assert_eq!(hosts[2].alias, "app-prod");
+        assert_eq!(hosts[2].host_name, "10.20.30.40");
+        assert_eq!(hosts[2].port, 2222); // inherited from Host *
+        assert_eq!(hosts[2].user.as_deref(), Some("opsadmin")); // inherited from Host *
+        assert_eq!(hosts[2].identity_file.as_deref(), Some("~/.ssh/prod_rsa"));
     }
 }

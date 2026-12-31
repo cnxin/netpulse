@@ -47,6 +47,14 @@ import {
 } from '../src/utils/mobileBridge.ts';
 import { localizeModule, localizeTool, MODULE_EN_MAP, TOOL_EN_MAP, tr } from '../src/utils/i18n.ts';
 import {
+  buildHybridCompletions,
+  clampSplitRatio,
+  extractTerminalSignals,
+  reconcilePaneSlots,
+  sanitizeWorkspaceSlot,
+  swapPaneInDirection,
+} from '../src/utils/terminalWorkspace.ts';
+import {
   buildAcceleratedDownloadUrl,
   compareVersionTags,
   normalizeVersionTag,
@@ -1613,5 +1621,64 @@ SW-DIST-01           GE1/0/47        0011-2233-4455  GE1/0/5
       `https://gh-proxy.org/${official}`,
     );
     assert.equal(buildAcceleratedDownloadUrl(official, 'http://insecure.example.com/'), official);
+  });
+
+  it('v3.9.0: Pebrel-inspired multi-pane split slots, spatial swap, OSC 7/9/BEL signals, zero-secret slot sanitization, and hybrid ghost completion', () => {
+    // Multi-pane slot reconciliation & directional swap
+    const tabs = ['s1', 's2', 's3', 's4'];
+    assert.deepEqual(reconcilePaneSlots('single', [], tabs, 's2'), ['s2']);
+    assert.deepEqual(reconcilePaneSlots('cols-2', [], tabs, 's2'), ['s2', 's1']);
+    assert.deepEqual(reconcilePaneSlots('grid-3', ['s1', 's2', 's3'], tabs, 's1'), ['s1', 's2', 's3']);
+    assert.deepEqual(reconcilePaneSlots('grid-4', ['s1', 's2'], tabs, 's1'), ['s1', 's2', 's3', 's4']);
+
+    // grid-3: slot 0 (left) <-> slot 1 (right-top), slot 1 <-> slot 2 (right-bottom)
+    assert.deepEqual(swapPaneInDirection('grid-3', ['s1', 's2', 's3'], 's1', 'right'), ['s2', 's1', 's3']);
+    assert.deepEqual(swapPaneInDirection('grid-3', ['s1', 's2', 's3'], 's2', 'down'), ['s1', 's3', 's2']);
+    assert.deepEqual(swapPaneInDirection('grid-4', ['s1', 's2', 's3', 's4'], 's1', 'down'), ['s3', 's2', 's1', 's4']);
+    assert.equal(clampSplitRatio(10), 25);
+    assert.equal(clampSplitRatio(90), 75);
+
+    // OSC 7 CWD + OSC 9 / 777 / BEL signal extraction (must not falsely flag OSC BEL terminator!)
+    const cwdSig = extractTerminalSignals('\x1b]7;file://core-sw/etc/nginx%20conf\x07prompt# ');
+    assert.equal(cwdSig.cwd, '/etc/nginx conf');
+    assert.equal(cwdSig.hasBell, false);
+    assert.equal(cwdSig.attentionMessage, null);
+
+    const osc9Sig = extractTerminalSignals('\x1b]9;Backup completed\x07');
+    assert.equal(osc9Sig.attentionMessage, 'Backup completed');
+    assert.equal(osc9Sig.hasBell, false);
+
+    const osc777Sig = extractTerminalSignals('\x1b]777;notify;NetPulse;Diagnostic ready\x1b\\');
+    assert.equal(osc777Sig.attentionMessage, 'NetPulse · Diagnostic ready');
+
+    const belSig = extractTerminalSignals('done\x07');
+    assert.equal(belSig.hasBell, true);
+    assert.ok(belSig.attentionMessage);
+
+    // Zero-secret workspace slot sanitization strictly strips passwords & private keys
+    const cleanSlot = sanitizeWorkspaceSlot({
+      protocol: 'ssh',
+      title: 'SW-CORE-01',
+      host: '10.10.0.1',
+      port: 22,
+      username: 'netops',
+      colorTag: 'prod',
+      password: 'SHOULD_NEVER_PERSIST',
+      privateKeyPem: '-----BEGIN OPENSSH PRIVATE KEY-----',
+    });
+    assert.equal(cleanSlot?.host, '10.10.0.1');
+    assert.equal(cleanSlot?.colorTag, 'prod');
+    assert.equal('password' in (cleanSlot ?? {}), false);
+    assert.equal('privateKeyPem' in (cleanSlot ?? {}), false);
+
+    // Hybrid Inline Ghost-Text + Frequency History + SSH Alias completion
+    const hist = ['display interface brief', 'display interface brief', 'display ip routing-table'];
+    const comp = buildHybridCompletions('display int', hist, [], ['core-hz', 'edge-bj'], 5);
+    assert.equal(comp.topCommand, 'display interface brief');
+    assert.equal(comp.ghostSuffix, 'erface brief');
+
+    const sshComp = buildHybridCompletions('ssh cor', [], [], ['core-hz', 'edge-bj'], 5);
+    assert.equal(sshComp.topCommand, 'ssh core-hz');
+    assert.equal(sshComp.ghostSuffix, 'e-hz');
   });
 });

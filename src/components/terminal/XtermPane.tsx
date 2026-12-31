@@ -11,6 +11,7 @@ import {
   type HighlightRule,
   type LineEndingMode,
 } from '../../utils/terminalHelpers';
+import { extractTerminalSignals, type TerminalChunkSignals } from '../../utils/terminalWorkspace';
 import { getTerminalTheme, type TerminalThemeId } from '../../utils/terminalThemes';
 
 export interface SearchMatch {
@@ -58,6 +59,8 @@ export interface XtermPaneProps {
   onZoom: (delta: number | 'reset') => void;
   onToggleZen: () => void;
   onToggleSearch: () => void;
+  onSignals?: (sessionId: string, signals: TerminalChunkSignals) => void;
+  onSwapPane?: (dir: 'left' | 'right' | 'up' | 'down') => void;
 }
 
 export const XtermPane: React.FC<XtermPaneProps> = ({
@@ -84,6 +87,8 @@ export const XtermPane: React.FC<XtermPaneProps> = ({
   onZoom,
   onToggleZen,
   onToggleSearch,
+  onSignals,
+  onSwapPane,
 }) => {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
@@ -122,6 +127,10 @@ export const XtermPane: React.FC<XtermPaneProps> = ({
   onToggleZenRef.current = onToggleZen;
   const onToggleSearchRef = useRef(onToggleSearch);
   onToggleSearchRef.current = onToggleSearch;
+  const onSignalsRef = useRef(onSignals);
+  onSignalsRef.current = onSignals;
+  const onSwapPaneRef = useRef(onSwapPane);
+  onSwapPaneRef.current = onSwapPane;
 
   useEffect(() => {
     highlighterRef.current.setRules(highlightRules);
@@ -275,6 +284,34 @@ export const XtermPane: React.FC<XtermPaneProps> = ({
         }
       }
 
+      // Pebrel-style spatial pane swapping: Ctrl+Alt+Shift+Arrow keys
+      if (ev.ctrlKey && ev.altKey && ev.shiftKey && !ev.metaKey) {
+        if (ev.key === 'ArrowLeft') {
+          ev.preventDefault();
+          ev.stopPropagation();
+          onSwapPaneRef.current?.('left');
+          return false;
+        }
+        if (ev.key === 'ArrowRight') {
+          ev.preventDefault();
+          ev.stopPropagation();
+          onSwapPaneRef.current?.('right');
+          return false;
+        }
+        if (ev.key === 'ArrowUp') {
+          ev.preventDefault();
+          ev.stopPropagation();
+          onSwapPaneRef.current?.('up');
+          return false;
+        }
+        if (ev.key === 'ArrowDown') {
+          ev.preventDefault();
+          ev.stopPropagation();
+          onSwapPaneRef.current?.('down');
+          return false;
+        }
+      }
+
       // F11 toggles Zen fullscreen (stopPropagation prevents double-toggle from window listener!)
       if (ev.key === 'F11' && !ev.ctrlKey && !ev.altKey && !ev.metaKey) {
         ev.preventDefault();
@@ -413,6 +450,10 @@ export const XtermPane: React.FC<XtermPaneProps> = ({
 
     onBind(sessionId, {
       write: (text: string) => {
+        const sig = extractTerminalSignals(text);
+        if (sig.cwd || sig.attentionMessage || sig.hasBell) {
+          onSignalsRef.current?.(sessionId, sig);
+        }
         transcriptRef.current = (transcriptRef.current + text).slice(-500_000);
         const stamped = timestamperRef.current.apply(
           text,

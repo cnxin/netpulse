@@ -38,8 +38,8 @@ use netpulse_core::net::{
     sysinfo::{self, ApplyIpProfileRequest, ApplyIpProfileResult, SystemNetInfo},
     syslog::{self, SyslogPollResult, SyslogStatus},
     terminal::{
-        self, LinuxStatsSnapshot, SerialPortRow, SftpDownloadResult, SftpFileEntry, SshTunnelInfo,
-        SshTunnelStartRequest, TermAttachResult, TermOpenRequest, TermSessionInfo,
+        self, LinuxStatsSnapshot, SerialPortRow, SftpDownloadResult, SftpFileEntry, SshConfigHost,
+        SshTunnelInfo, SshTunnelStartRequest, TermAttachResult, TermOpenRequest, TermSessionInfo,
         TermSessionSummary, TermStreamEvent,
     },
     tls_cert::{self, TlsInspectResult},
@@ -311,6 +311,16 @@ async fn native_wifi_scan() -> Result<WifiAnalysisResult, String> {
 #[tauri::command]
 fn native_term_list_serial_ports() -> Result<Vec<SerialPortRow>, String> {
     terminal::native_term_list_serial_ports()
+}
+
+#[tauri::command]
+fn native_term_list_ssh_config() -> Result<Vec<SshConfigHost>, String> {
+    terminal::native_term_list_ssh_config()
+}
+
+#[tauri::command]
+fn native_term_read_identity_file(path: String) -> Result<String, String> {
+    terminal::native_term_read_identity_file(path)
 }
 
 #[tauri::command]
@@ -1622,6 +1632,8 @@ pub fn run() {
             native_active_connections,
             native_wifi_scan,
             native_term_list_serial_ports,
+            native_term_list_ssh_config,
+            native_term_read_identity_file,
             native_term_open,
             native_term_write,
             native_term_resize,

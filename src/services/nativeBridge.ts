@@ -442,6 +442,16 @@ export interface SerialPortRow {
   description: string;
 }
 
+export interface SshConfigHost {
+  alias: string;
+  hostName: string;
+  port: number;
+  user: string | null;
+  identityFile: string | null;
+  proxyJump: string | null;
+  sourceFile: string;
+}
+
 export type TermCharset = 'auto' | 'utf8' | 'gbk' | 'latin1';
 
 export interface TermOpenRequest {
@@ -1959,6 +1969,9 @@ export const nativeBridge = {
     return mergeAndroidWifiAnalysis(res, getAndroidNetworkInfo());
   },
   termListSerialPorts: () => invoke<SerialPortRow[]>('native_term_list_serial_ports'),
+  termListSshConfig: () => invoke<SshConfigHost[]>('native_term_list_ssh_config'),
+  termReadIdentityFile: (path: string) =>
+    invoke<string>('native_term_read_identity_file', { path }),
   termOpen: (req: TermOpenRequest, onEvent: (ev: TermStreamEvent) => void) => {
     const channel = new Channel<TermStreamEvent>();
     channel.onmessage = onEvent;

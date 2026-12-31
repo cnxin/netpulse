@@ -46,10 +46,17 @@ export interface TermScriptHandoffPayload {
   ts: number;
 }
 
+export interface RemoteSftpTarget {
+  sessionId: string;
+  remotePath: string;
+  hostLabel: string;
+}
+
 export interface EditorHandoffPayload {
   text: string;
   title: string;
   ts: number;
+  remoteSftp?: RemoteSftpTarget;
 }
 
 export const DIFF_HANDOFF_KEY = 'np_v3_diff_handoff_v1';
@@ -579,9 +586,18 @@ export function consumeTerminalScriptHandoff(): TermScriptHandoffPayload | null 
   }
 }
 
-export function writeEditorHandoff(text: string, title: string): void {
+export function writeEditorHandoff(
+  text: string,
+  title: string,
+  remoteSftp?: RemoteSftpTarget,
+): void {
   try {
-    const payload: EditorHandoffPayload = { text, title, ts: Date.now() };
+    const payload: EditorHandoffPayload = {
+      text,
+      title,
+      ts: Date.now(),
+      ...(remoteSftp ? { remoteSftp } : {}),
+    };
     sessionStorage.setItem(EDITOR_HANDOFF_KEY, JSON.stringify(payload));
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('netpulse-editor-handoff'));

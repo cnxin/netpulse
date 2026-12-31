@@ -20,18 +20,21 @@ import { restrictToHorizontalAxis } from '@dnd-kit/modifiers';
 import { CSS } from '@dnd-kit/utilities';
 import {
   Activity,
+  Bell,
   Bookmark,
   Check,
   ChevronDown,
   ChevronLeft,
   ChevronUp,
   Columns2,
+  Compass,
   Copy,
   Cpu,
   Download,
   Edit3,
   ExternalLink,
   FileCode2,
+  FilePenLine,
   Folder,
   FolderOpen,
   FolderPlus,
@@ -39,6 +42,7 @@ import {
   HardDrive,
   Home,
   KeyRound,
+  LayoutGrid,
   Lock,
   Maximize2,
   Minimize2,
@@ -46,6 +50,7 @@ import {
   MoreHorizontal,
   Network,
   Palette,
+  PanelLeft,
   Plus,
   Radio,
   RefreshCw,
@@ -68,6 +73,7 @@ import {
   type LinuxStatsSnapshot,
   type SerialPortRow,
   type SftpFileEntry,
+  type SshConfigHost,
   type SshTunnelInfo,
   type TermCharset,
   type TermOpenRequest,
@@ -106,6 +112,7 @@ import {
   saveTerminalSnapshotToAssets,
   stripAnsi,
   writeDiffHandoff,
+  writeEditorHandoff,
   type HighlightRule,
   type LineEndingMode,
   type PastePlan,
@@ -115,10 +122,27 @@ import {
   CRT_NETWORK_HIGHLIGHT_RULES,
   getPresetRules,
   HIGHLIGHT_PRESET_META,
-  suggestTerminalCommands,
   type HighlightPresetId,
   type TerminalThemeId,
 } from '../../utils/terminalThemes';
+import {
+  buildHybridCompletions,
+  clampSplitRatio,
+  getTabColorMeta,
+  loadLastWorkspaceSnapshot,
+  loadWorkspaceTemplates,
+  reconcilePaneSlots,
+  saveLastWorkspaceSnapshot,
+  saveWorkspaceTemplates,
+  swapPaneInDirection,
+  TAB_COLOR_TAGS,
+  type LastWorkspaceSnapshot,
+  type SavedWorkspaceSlot,
+  type SplitLayoutMode,
+  type TabColorTag,
+  type TerminalChunkSignals,
+  type WorkspaceLayoutTemplate,
+} from '../../utils/terminalWorkspace';
 import { consumeVaultTerminalConnect } from '../../utils/vaultMemoryHandoff';
 import {
   classifyNeighborDevice,
@@ -149,6 +173,7 @@ interface SavedProfile {
   flowControl?: 'none' | 'software' | 'hardware';
   charset?: TermCharset;
   antiIdleSec?: number;
+  colorTag?: TabColorTag;
 }
 
 const SortableProfileChip: React.FC<{
@@ -334,6 +359,10 @@ interface LiveTab {
   recordingPath: string | null;
   dims: { cols: number; rows: number };
   commandHistory: string[];
+  colorTag: TabColorTag;
+  cwd?: string | null;
+  unread?: boolean;
+  attentionMsg?: string | null;
   /** Kept strictly in memory for one-click reconnect; never persisted. */
   connectReq: TermOpenRequest;
 }
@@ -384,6 +413,14 @@ function sanitizeProfile(raw: Partial<SavedProfile>): SavedProfile | null {
         ? raw.charset
         : 'auto',
     antiIdleSec: typeof raw.antiIdleSec === 'number' ? raw.antiIdleSec : undefined,
+    colorTag:
+      raw.colorTag === 'prod' ||
+      raw.colorTag === 'cutover' ||
+      raw.colorTag === 'staging' ||
+      raw.colorTag === 'test' ||
+      raw.colorTag === 'bastion'
+        ? raw.colorTag
+        : 'none',
   };
 }
 
@@ -464,6 +501,9 @@ interface UiPrefs {
   highlightPreset: HighlightPresetId;
   promptAccentEnabled: boolean;
   autosuggestEnabled: boolean;
+  tabLayoutMode: 'top' | 'sidebar';
+  splitRatioX: number;
+  splitRatioY: number;
 }
 
 const VALID_THEMES: TerminalThemeId[] = [
@@ -489,6 +529,9 @@ function loadUiPrefs(): UiPrefs {
     highlightPreset: 'crt-network',
     promptAccentEnabled: true,
     autosuggestEnabled: true,
+    tabLayoutMode: 'top',
+    splitRatioX: 50,
+    splitRatioY: 50,
   };
   try {
     const raw = localStorage.getItem(UI_PREFS_KEY);
@@ -509,6 +552,9 @@ function loadUiPrefs(): UiPrefs {
           : 'crt-network',
       promptAccentEnabled: p.promptAccentEnabled !== false,
       autosuggestEnabled: p.autosuggestEnabled !== false,
+      tabLayoutMode: p.tabLayoutMode === 'sidebar' ? 'sidebar' : 'top',
+      splitRatioX: clampSplitRatio(typeof p.splitRatioX === 'number' ? p.splitRatioX : 50),
+      splitRatioY: clampSplitRatio(typeof p.splitRatioY === 'number' ? p.splitRatioY : 50),
     };
   } catch {
     return defaults;
@@ -605,6 +651,9 @@ export const TerminalPage: React.FC<TerminalPageProps> = ({
   );
   const [promptAccentEnabled, setPromptAccentEnabled] = useState(initialPrefs.promptAccentEnabled);
   const [autosuggestEnabled, setAutosuggestEnabled] = useState(initialPrefs.autosuggestEnabled);
+  const [tabLayoutMode, setTabLayoutMode] = useState<'top' | 'sidebar'>(initialPrefs.tabLayoutMode);
+  const [splitRatioX, setSplitRatioX] = useState<number>(initialPrefs.splitRatioX);
+  const [splitRatioY, setSplitRatioY] = useState<number>(initialPrefs.splitRatioY);
 
   useEffect(() => {
     try {
@@ -622,6 +671,9 @@ export const TerminalPage: React.FC<TerminalPageProps> = ({
           highlightPreset,
           promptAccentEnabled,
           autosuggestEnabled,
+          tabLayoutMode,
+          splitRatioX,
+          splitRatioY,
         }),
       );
     } catch {
@@ -639,6 +691,9 @@ export const TerminalPage: React.FC<TerminalPageProps> = ({
     highlightPreset,
     promptAccentEnabled,
     autosuggestEnabled,
+    tabLayoutMode,
+    splitRatioX,
+    splitRatioY,
   ]);
 
   // Connection form state (credentials stay in React state only, never persisted)
@@ -670,8 +725,19 @@ export const TerminalPage: React.FC<TerminalPageProps> = ({
   const [profileName, setProfileName] = useState('');
   const [profileGroup, setProfileGroup] = useState('默认分组');
   const [profileGroupFilter, setProfileGroupFilter] = useState('全部');
+  const [connectColorTag, setConnectColorTag] = useState<TabColorTag>('none');
+  const [hostSearch, setHostSearch] = useState('');
+  const [sshConfigHosts, setSshConfigHosts] = useState<SshConfigHost[]>([]);
+  const [sshConfigIdentityHint, setSshConfigIdentityHint] = useState<string | null>(null);
   const [profiles, setProfiles] = useState<SavedProfile[]>(() => loadProfiles());
   const [knownHosts, setKnownHosts] = useState<Record<string, KnownHostEntry>>(() => loadKnownHosts());
+  const [workspaceTemplates, setWorkspaceTemplates] = useState<WorkspaceLayoutTemplate[]>(() =>
+    loadWorkspaceTemplates(),
+  );
+  const [lastWorkspaceSnap, setLastWorkspaceSnap] = useState<LastWorkspaceSnapshot | null>(() =>
+    standalone ? null : loadLastWorkspaceSnapshot(),
+  );
+  const [pendingRestoreSlots, setPendingRestoreSlots] = useState<SavedWorkspaceSlot[]>([]);
 
   const [connecting, setConnecting] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -711,12 +777,16 @@ export const TerminalPage: React.FC<TerminalPageProps> = ({
     }
   }, [isPageVisible, route.path, route.query, toast]);
 
-  // Live sessions & layout modes
+  // Live sessions & multi-pane split layout modes (Pebrel-inspired)
   const [tabs, setTabs] = useState<LiveTab[]>([]);
   const [activeId, setActiveId] = useState<string | null>(null);
-  const [splitMode, setSplitMode] = useState<'single' | 'split'>('single');
-  const [secondaryId, setSecondaryId] = useState<string | null>(null);
+  const activeIdRef = useRef<string | null>(null);
+  activeIdRef.current = activeId;
+  const [splitLayout, setSplitLayout] = useState<SplitLayoutMode>('single');
+  const [paneSlots, setPaneSlots] = useState<string[]>([]);
+  const [paneZoomed, setPaneZoomed] = useState(false);
   const [zenMode, setZenMode] = useState(false);
+  const splitViewportRef = useRef<HTMLDivElement | null>(null);
 
   // Bottom command editor & quick buttons
   const [cmdText, setCmdText] = useState('');
@@ -872,18 +942,170 @@ export const TerminalPage: React.FC<TerminalPageProps> = ({
   }>({ sessionId: null, buf: '', lastChunkAt: 0, pagesSent: 0 });
 
   const activeTab = tabs.find((t) => t.sessionId === activeId) ?? null;
-  const secondaryTab = useMemo(() => {
-    if (splitMode !== 'split' || tabs.length < 2) return null;
-    if (secondaryId && secondaryId !== activeId) {
-      const found = tabs.find((t) => t.sessionId === secondaryId);
-      if (found) return found;
-    }
-    return tabs.find((t) => t.sessionId !== activeId) ?? null;
-  }, [splitMode, tabs, secondaryId, activeId]);
+  const effectiveSlots = useMemo(
+    () =>
+      reconcilePaneSlots(
+        splitLayout,
+        paneSlots,
+        tabs.map((t) => t.sessionId),
+        activeId,
+      ),
+    [splitLayout, paneSlots, tabs, activeId],
+  );
+  const sideDrawerActive = Boolean((sftpOpen || linuxMonOpen) && activeTab?.sftpSupported);
+  const effectiveSplitLayout: SplitLayoutMode =
+    sideDrawerActive || paneZoomed || tabs.length < 2 ? 'single' : splitLayout;
 
   const updateTab = useCallback((sessionId: string, updater: (t: LiveTab) => LiveTab) => {
     setTabs((prev) => prev.map((t) => (t.sessionId === sessionId ? updater(t) : t)));
   }, []);
+
+  const selectTab = useCallback(
+    (sessionId: string) => {
+      setActiveId(sessionId);
+      setTabs((prev) =>
+        prev.map((t) =>
+          t.sessionId === sessionId && (t.unread || t.attentionMsg)
+            ? { ...t, unread: false, attentionMsg: null }
+            : t,
+        ),
+      );
+      const target = tabs.find((t) => t.sessionId === sessionId);
+      if (target && !target.sftpSupported) {
+        setSftpOpen(false);
+        setLinuxMonOpen(false);
+        setEditingFile(null);
+      }
+      if (splitLayout !== 'single' && !effectiveSlots.includes(sessionId)) {
+        setPaneSlots((prev) => {
+          const base = reconcilePaneSlots(
+            splitLayout,
+            prev,
+            tabs.map((t) => t.sessionId),
+            activeId,
+          );
+          if (base.length === 0) return [sessionId];
+          const copy = [...base];
+          copy[0] = sessionId;
+          return copy;
+        });
+      }
+    },
+    [tabs, splitLayout, effectiveSlots, activeId],
+  );
+
+  const handleTerminalSignals = useCallback(
+    (sessionId: string, sig: TerminalChunkSignals) => {
+      setTabs((prev) =>
+        prev.map((t) => {
+          if (t.sessionId !== sessionId) return t;
+          const isBackground = sessionId !== activeIdRef.current || !isPageVisibleRef.current;
+          const nextCwd = sig.cwd ?? t.cwd ?? null;
+          const nextAttention =
+            isBackground && (sig.attentionMessage || sig.hasBell)
+              ? sig.attentionMessage || '后台任务提醒'
+              : t.attentionMsg ?? null;
+          const nextUnread = isBackground && (sig.attentionMessage || sig.hasBell) ? true : t.unread;
+          if (nextCwd === t.cwd && nextAttention === t.attentionMsg && nextUnread === t.unread) {
+            return t;
+          }
+          return { ...t, cwd: nextCwd, attentionMsg: nextAttention, unread: nextUnread };
+        }),
+      );
+      if (
+        (sig.attentionMessage || sig.hasBell) &&
+        sessionId !== activeIdRef.current &&
+        isPageVisibleRef.current
+      ) {
+        const tabTitle = tabs.find((t) => t.sessionId === sessionId)?.title ?? '后台会话';
+        toast(`🔔 ${tabTitle}：${sig.attentionMessage || '收到终端提醒'}`);
+      }
+    },
+    [tabs, toast],
+  );
+
+  const handleSwapPane = useCallback(
+    (dir: 'left' | 'right' | 'up' | 'down') => {
+      if (effectiveSplitLayout === 'single' || !activeId) return;
+      const swapped = swapPaneInDirection(effectiveSplitLayout, effectiveSlots, activeId, dir);
+      if (swapped !== effectiveSlots) {
+        setPaneSlots(swapped);
+        toast('已交换分屏窗格位置');
+        requestAnimationFrame(() => {
+          for (const sid of swapped) termApisRef.current.get(sid)?.fit();
+        });
+      }
+    },
+    [effectiveSplitLayout, effectiveSlots, activeId, toast],
+  );
+
+  const startSplitDrag = useCallback(
+    (axis: 'x' | 'y', ev: React.PointerEvent<HTMLDivElement>) => {
+      ev.preventDefault();
+      const container = splitViewportRef.current;
+      if (!container) return;
+      const rect = container.getBoundingClientRect();
+      const onMove = (me: PointerEvent) => {
+        if (axis === 'x' && rect.width > 120) {
+          const pct = ((me.clientX - rect.left) / rect.width) * 100;
+          setSplitRatioX(clampSplitRatio(pct));
+        } else if (axis === 'y' && rect.height > 120) {
+          const pct = ((me.clientY - rect.top) / rect.height) * 100;
+          setSplitRatioY(clampSplitRatio(pct));
+        }
+      };
+      const onUp = () => {
+        window.removeEventListener('pointermove', onMove);
+        window.removeEventListener('pointerup', onUp);
+        requestAnimationFrame(() => {
+          for (const sid of effectiveSlots) termApisRef.current.get(sid)?.fit();
+        });
+      };
+      window.addEventListener('pointermove', onMove);
+      window.addEventListener('pointerup', onUp);
+    },
+    [effectiveSlots],
+  );
+
+  const refreshSshConfig = useCallback(async () => {
+    if (!native || mobileNative) return;
+    try {
+      const list = await nativeBridge.termListSshConfig();
+      setSshConfigHosts(list);
+    } catch {
+      // ignore when ~/.ssh/config is absent
+    }
+  }, [native, mobileNative]);
+
+  useEffect(() => {
+    if (!native || mobileNative) return;
+    void refreshSshConfig();
+  }, [native, mobileNative, refreshSshConfig]);
+
+  // Persist non-secret workspace layout snapshot for crash-safe restore on next launch
+  useEffect(() => {
+    if (standalone || tabs.length === 0) return;
+    saveLastWorkspaceSnapshot({
+      layoutMode: splitLayout,
+      splitRatioX,
+      splitRatioY,
+      tabLayoutMode,
+      slots: tabs.map((t) => ({
+        protocol: t.protocol,
+        title: t.title,
+        host: t.connectReq.host,
+        port: t.connectReq.port,
+        username: t.connectReq.username,
+        serialPort: t.connectReq.serialPort,
+        baudRate: t.connectReq.baudRate,
+        shell: t.connectReq.shell,
+        charset: t.charset,
+        colorTag: t.colorTag,
+      })),
+      savedAt: Date.now(),
+      restoreAttempts: 0,
+    });
+  }, [standalone, tabs, splitLayout, splitRatioX, splitRatioY, tabLayoutMode]);
 
   // Dismiss dropdowns on click outside / Escape (only when Terminal tab is visible)
   useEffect(() => {
@@ -924,12 +1146,14 @@ export const TerminalPage: React.FC<TerminalPageProps> = ({
         api?.fit();
         api?.focus();
       }
-      if (splitMode && secondaryId) {
-        termApisRef.current.get(secondaryId)?.fit();
+      if (effectiveSplitLayout !== 'single') {
+        for (const sid of effectiveSlots) {
+          if (sid !== activeId) termApisRef.current.get(sid)?.fit();
+        }
       }
     });
     return () => window.cancelAnimationFrame(raf);
-  }, [isPageVisible, activeId, splitMode, secondaryId]);
+  }, [isPageVisible, activeId, effectiveSplitLayout, effectiveSlots, tabLayoutMode, splitRatioX, splitRatioY, paneZoomed]);
 
   // Publish live session count & unread badge to Topbar pill + Workspace tab
   useEffect(() => {
@@ -982,6 +1206,11 @@ export const TerminalPage: React.FC<TerminalPageProps> = ({
     if (ev.event === 'data') {
       if (!isPageVisibleRef.current && ev.data.text.trim().length > 0) {
         setHasUnreadOutput(true);
+      }
+      if (ev.data.sessionId !== activeIdRef.current && ev.data.text.trim().length > 0) {
+        setTabs((prev) =>
+          prev.map((t) => (t.sessionId === ev.data.sessionId && !t.unread ? { ...t, unread: true } : t)),
+        );
       }
       // Feed active neighbor capture buffer & auto-advance pager if needed
       const cap = neighborCaptureRef.current;
@@ -1049,6 +1278,7 @@ export const TerminalPage: React.FC<TerminalPageProps> = ({
           recordingPath: null,
           dims: { cols: res.session.cols || 110, rows: res.session.rows || 30 },
           commandHistory: [],
+          colorTag: 'none',
           connectReq: {
             protocol: (res.session.protocol as Proto) || 'ssh',
             host: res.session.hostLabel,
@@ -1114,7 +1344,7 @@ export const TerminalPage: React.FC<TerminalPageProps> = ({
 
   const openSessionWithReq = async (
     req: TermOpenRequest,
-    opts?: { replaceSessionId?: string; trustHostOverride?: boolean },
+    opts?: { replaceSessionId?: string; trustHostOverride?: boolean; colorTag?: TabColorTag },
   ) => {
     if (!native) return;
     setConnecting(true);
@@ -1181,6 +1411,7 @@ export const TerminalPage: React.FC<TerminalPageProps> = ({
         recordingPath: null,
         dims: { cols: finalReq.cols || 110, rows: finalReq.rows || 30 },
         commandHistory: [],
+        colorTag: opts?.colorTag ?? connectColorTag,
         connectReq: { ...finalReq, trustNewHost: undefined },
       };
 
@@ -1189,9 +1420,11 @@ export const TerminalPage: React.FC<TerminalPageProps> = ({
         openSessionsRef.current.delete(oldId);
         pendingBufRef.current.delete(oldId);
         void nativeBridge.termClose(oldId).catch(() => {});
-        setTabs((prev) => prev.map((t) => (t.sessionId === oldId ? tab : t)));
+        setTabs((prev) =>
+          prev.map((t) => (t.sessionId === oldId ? { ...tab, colorTag: t.colorTag } : t)),
+        );
         if (activeId === oldId) setActiveId(info.sessionId);
-        if (secondaryId === oldId) setSecondaryId(info.sessionId);
+        setPaneSlots((prev) => prev.map((id) => (id === oldId ? info.sessionId : id)));
       } else {
         setTabs((prev) => [...prev, tab]);
         setActiveId(info.sessionId);
@@ -1303,8 +1536,11 @@ export const TerminalPage: React.FC<TerminalPageProps> = ({
           setZenMode(false);
         }
       }
-      if (secondaryId === sessionId) setSecondaryId(null);
-      if (next.length < 2) setSplitMode('single');
+      setPaneSlots((prev) => prev.filter((id) => id !== sessionId));
+      if (next.length < 2) {
+        setSplitLayout('single');
+        setPaneZoomed(false);
+      }
       return next;
     });
   };
@@ -1634,6 +1870,7 @@ export const TerminalPage: React.FC<TerminalPageProps> = ({
       flowControl: protocol === 'serial' ? flowControl : undefined,
       charset: connectCharset,
       antiIdleSec,
+      colorTag: connectColorTag,
     };
     const next = [item, ...profiles.filter((p) => p.name !== label)].slice(0, 48);
     setProfiles(next);
@@ -1663,8 +1900,138 @@ export const TerminalPage: React.FC<TerminalPageProps> = ({
     if (p.charset) setConnectCharset(p.charset);
     if (typeof p.antiIdleSec === 'number') setAntiIdleSec(p.antiIdleSec);
     setProfileGroup(p.group || '默认分组');
+    setConnectColorTag(p.colorTag ?? 'none');
+    setSshConfigIdentityHint(null);
     setShowConnectForm(true);
     toast(`已载入模板：${p.name}（请填写本次会话凭据）`);
+  };
+
+  const applySshConfigHost = (entry: SshConfigHost) => {
+    setProtocol('ssh');
+    setHost(entry.hostName);
+    setPort(String(entry.port || 22));
+    if (entry.user) setUsername(entry.user);
+    setProfileName(entry.alias);
+    if (entry.proxyJump) {
+      const jp = entry.proxyJump.trim();
+      const [uPart, hpPart] = jp.includes('@') ? jp.split('@', 2) : ['', jp];
+      const [jh, jpPort] = hpPart.split(':', 2);
+      setShowJumpBox(true);
+      setJumpHost(jh || jp);
+      setJumpPort(jpPort || '22');
+      if (uPart) setJumpUsername(uPart);
+    } else {
+      setShowJumpBox(false);
+      setJumpHost('');
+    }
+    setSshConfigIdentityHint(entry.identityFile || null);
+    if (entry.identityFile) {
+      setAuthMode('key');
+    }
+    setShowConnectForm(true);
+    toast(
+      entry.identityFile
+        ? `已从 ~/.ssh/config 载入 ${entry.alias}（可一键读取 ${entry.identityFile} 或改用口令）`
+        : `已从 ~/.ssh/config 载入 ${entry.alias}（${entry.hostName}:${entry.port}）`,
+    );
+  };
+
+  const handleLoadSshIdentityFromPath = async (rawPath: string) => {
+    if (!native) return;
+    try {
+      const pem = await nativeBridge.termReadIdentityFile(rawPath);
+      setAuthMode('key');
+      setPrivateKeyPem(pem);
+      toast(`已安全读取私钥到内存：${rawPath}（如加密请填写口令）`);
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    }
+  };
+
+  const saveCurrentLayoutTemplate = () => {
+    if (tabs.length === 0) return;
+    const defaultName =
+      tabs.length >= 2
+        ? `${tabs[0].hostLabel} + ${tabs[1].hostLabel} (${tabs.length}屏)`
+        : `${tabs[0].title} 布局`;
+    const name = window.prompt('输入要保存的工作区布局名称（仅保存无凭据布局与主机）：', defaultName)?.trim();
+    if (!name) return;
+    const item: WorkspaceLayoutTemplate = {
+      id: `ws-${Date.now()}`,
+      name,
+      layoutMode: splitLayout,
+      splitRatioX,
+      splitRatioY,
+      slots: tabs.map((t) => ({
+        protocol: t.protocol,
+        title: t.title,
+        host: t.connectReq.host,
+        port: t.connectReq.port,
+        username: t.connectReq.username,
+        serialPort: t.connectReq.serialPort,
+        baudRate: t.connectReq.baudRate,
+        shell: t.connectReq.shell,
+        charset: t.charset,
+        colorTag: t.colorTag,
+      })),
+      savedAt: Date.now(),
+    };
+    const next = [item, ...workspaceTemplates.filter((w) => w.name !== name)].slice(0, 16);
+    setWorkspaceTemplates(next);
+    saveWorkspaceTemplates(next);
+    toast(`已保存工作区布局模板「${name}」（无凭据）`);
+  };
+
+  const deleteLayoutTemplate = (id: string) => {
+    const next = workspaceTemplates.filter((w) => w.id !== id);
+    setWorkspaceTemplates(next);
+    saveWorkspaceTemplates(next);
+  };
+
+  const launchWorkspaceSlots = async (
+    slots: SavedWorkspaceSlot[],
+    mode: SplitLayoutMode,
+    rx: number,
+    ry: number,
+    nextTabLayout?: 'top' | 'sidebar',
+  ) => {
+    setSplitLayout(mode);
+    setSplitRatioX(clampSplitRatio(rx));
+    setSplitRatioY(clampSplitRatio(ry));
+    if (nextTabLayout) setTabLayoutMode(nextTabLayout);
+
+    const queued: SavedWorkspaceSlot[] = [];
+    for (const slot of slots) {
+      if (slot.protocol === 'local' && native && !mobileNative) {
+        await openSessionWithReq(
+          {
+            protocol: 'local',
+            shell: slot.shell,
+            charset: (slot.charset as TermCharset) || 'auto',
+            cols: 110,
+            rows: 30,
+          },
+          { colorTag: slot.colorTag ?? 'none' },
+        );
+      } else {
+        queued.push(slot);
+      }
+    }
+    if (queued.length > 0) {
+      setPendingRestoreSlots(queued);
+      const first = queued[0];
+      setProtocol(first.protocol);
+      if (first.host) setHost(first.host);
+      if (first.port) setPort(String(first.port));
+      if (first.username) setUsername(first.username);
+      if (first.serialPort) setSerialPort(first.serialPort);
+      if (first.baudRate) setBaudRate(first.baudRate);
+      if (first.charset) setConnectCharset(first.charset as TermCharset);
+      setConnectColorTag(first.colorTag ?? 'none');
+      setShowConnectForm(true);
+      toast(`已就绪 ${queued.length} 个远程会话卡片，依次填入凭据或从 Vault 一键连接即可恢复布局`);
+    }
+    setLastWorkspaceSnap(null);
   };
 
   const deleteProfile = (id: string) => {
@@ -1729,6 +2096,25 @@ export const TerminalPage: React.FC<TerminalPageProps> = ({
     } else {
       setSftpOpen(false);
       setEditingFile(null);
+    }
+  };
+
+  const openSftpInFullEditor = async (entry: SftpFileEntry) => {
+    if (!activeTab || entry.isDir) return;
+    setSftpLoading(true);
+    setSftpErr(null);
+    try {
+      const content = await nativeBridge.termSftpReadText(activeTab.sessionId, entry.path);
+      writeEditorHandoff(content, entry.name, {
+        sessionId: activeTab.sessionId,
+        remotePath: entry.path,
+        hostLabel: activeTab.hostLabel || activeTab.title,
+      });
+      navigate('/tools/text-editor', { newTab: true });
+    } catch (e) {
+      setSftpErr(e instanceof Error ? e.message : String(e));
+    } finally {
+      setSftpLoading(false);
     }
   };
 
@@ -1888,13 +2274,34 @@ export const TerminalPage: React.FC<TerminalPageProps> = ({
     return Array.from(set);
   }, [profiles]);
 
-  const visibleProfiles = useMemo(
-    () =>
-      profileGroupFilter === '全部'
-        ? profiles
-        : profiles.filter((p) => (p.group || '默认分组') === profileGroupFilter),
-    [profiles, profileGroupFilter],
-  );
+  const visibleProfiles = useMemo(() => {
+    const kw = hostSearch.trim().toLowerCase();
+    return profiles.filter((p) => {
+      if (profileGroupFilter !== '全部' && (p.group || '默认分组') !== profileGroupFilter) return false;
+      if (!kw) return true;
+      return (
+        p.name.toLowerCase().includes(kw) ||
+        (p.host || '').toLowerCase().includes(kw) ||
+        (p.username || '').toLowerCase().includes(kw) ||
+        (p.group || '').toLowerCase().includes(kw) ||
+        p.protocol.toLowerCase().includes(kw)
+      );
+    });
+  }, [profiles, profileGroupFilter, hostSearch]);
+
+  const visibleSshConfigHosts = useMemo(() => {
+    const kw = hostSearch.trim().toLowerCase();
+    if (!kw) return sshConfigHosts;
+    return sshConfigHosts.filter(
+      (h) =>
+        h.alias.toLowerCase().includes(kw) ||
+        h.hostName.toLowerCase().includes(kw) ||
+        (h.user || '').toLowerCase().includes(kw) ||
+        (h.proxyJump || '').toLowerCase().includes(kw),
+    );
+  }, [sshConfigHosts, hostSearch]);
+
+  const sshConfigAliases = useMemo(() => sshConfigHosts.map((h) => h.alias), [sshConfigHosts]);
 
   const quickGroups = useMemo(() => {
     const ordered = ['H3C', 'Huawei', 'Cisco', 'Linux', '通用'];
@@ -1916,10 +2323,19 @@ export const TerminalPage: React.FC<TerminalPageProps> = ({
 
   const connectedTabs = useMemo(() => tabs.filter((t) => t.status === 'open'), [tabs]);
 
-  const cmdSuggestions = useMemo(() => {
-    if (pureVanillaMode || !autosuggestEnabled || cmdMultiline) return [];
-    return suggestTerminalCommands(cmdText, activeTab?.commandHistory ?? [], quickButtons, 5);
-  }, [pureVanillaMode, autosuggestEnabled, cmdMultiline, cmdText, activeTab, quickButtons]);
+  const hybridCompletion = useMemo(() => {
+    if (pureVanillaMode || !autosuggestEnabled || cmdMultiline) {
+      return { ghostSuffix: '', topCommand: null, suggestions: [] };
+    }
+    return buildHybridCompletions(
+      cmdText,
+      activeTab?.commandHistory ?? [],
+      quickButtons,
+      sshConfigAliases,
+      6,
+    );
+  }, [pureVanillaMode, autosuggestEnabled, cmdMultiline, cmdText, activeTab, quickButtons, sshConfigAliases]);
+  const cmdSuggestions = hybridCompletion.suggestions;
 
   const cmdLooksDangerous = useMemo(
     () => !pureVanillaMode && autosuggestEnabled && Boolean(cmdText.trim()) && isDangerousCommand(cmdText),
@@ -2504,6 +2920,122 @@ export const TerminalPage: React.FC<TerminalPageProps> = ({
       {/* Connection builder */}
       {native && showConnectForm && !zenMode && (
         <div className="card">
+          {/* Crash-safe Last Session Restore Banner (Zero-Secret) */}
+          {tabs.length === 0 && lastWorkspaceSnap && (
+            <div
+              className="row-wrap"
+              style={{
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                gap: 8,
+                padding: '8px 12px',
+                marginBottom: 12,
+                borderRadius: 9,
+                border: '1px solid var(--accent-border)',
+                background: 'var(--accent-soft)',
+                fontSize: 12.2,
+              }}
+            >
+              <div className="row-wrap" style={{ gap: 6, alignItems: 'center' }}>
+                <RotateCcw size={13} style={{ color: 'var(--accent)' }} />
+                <span>
+                  检测到上次保存的工作区布局（<strong>{lastWorkspaceSnap.slots.length}</strong> 个会话 ·{' '}
+                  {lastWorkspaceSnap.layoutMode === 'single' ? '单屏' : lastWorkspaceSnap.layoutMode}，无凭据）
+                </span>
+              </div>
+              <div className="row" style={{ gap: 6 }}>
+                <button
+                  type="button"
+                  className="btn btn-sm btn-primary"
+                  onClick={() =>
+                    void launchWorkspaceSlots(
+                      lastWorkspaceSnap.slots,
+                      lastWorkspaceSnap.layoutMode,
+                      lastWorkspaceSnap.splitRatioX,
+                      lastWorkspaceSnap.splitRatioY,
+                      lastWorkspaceSnap.tabLayoutMode,
+                    )
+                  }
+                >
+                  恢复上次工作区
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => {
+                    setLastWorkspaceSnap(null);
+                    saveLastWorkspaceSnapshot(null);
+                  }}
+                >
+                  忽略
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Pending Restore / Layout Template Queue */}
+          {pendingRestoreSlots.length > 0 && (
+            <div
+              style={{
+                padding: '8px 10px',
+                marginBottom: 12,
+                borderRadius: 9,
+                border: '1px solid var(--border)',
+                background: 'var(--surface-2)',
+              }}
+            >
+              <div className="row-wrap" style={{ justifyContent: 'space-between', marginBottom: 6, gap: 6 }}>
+                <span style={{ fontSize: 12, fontWeight: 600 }}>
+                  待连接布局队列（点击任意设备填充参数，输入密码/私钥后点「打开终端会话」）：
+                </span>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={() => setPendingRestoreSlots([])}
+                >
+                  清空队列
+                </button>
+              </div>
+              <div className="row-wrap" style={{ gap: 6 }}>
+                {pendingRestoreSlots.map((slot, idx) => {
+                  const cm = getTabColorMeta(slot.colorTag);
+                  return (
+                    <button
+                      key={`${slot.title}-${idx}`}
+                      type="button"
+                      className="chip"
+                      style={{
+                        borderColor: slot.colorTag && slot.colorTag !== 'none' ? cm.borderColor : undefined,
+                      }}
+                      onClick={() => {
+                        setProtocol(slot.protocol);
+                        if (slot.host) setHost(slot.host);
+                        if (slot.port) setPort(String(slot.port));
+                        if (slot.username) setUsername(slot.username);
+                        if (slot.serialPort) setSerialPort(slot.serialPort);
+                        if (slot.baudRate) setBaudRate(slot.baudRate);
+                        if (slot.charset) setConnectCharset(slot.charset as TermCharset);
+                        setConnectColorTag(slot.colorTag ?? 'none');
+                        setPendingRestoreSlots((prev) => prev.filter((_, i) => i !== idx));
+                        toast(`已填充 ${slot.title}，补充凭据后连接即可`);
+                      }}
+                    >
+                      <span
+                        style={{
+                          width: 7,
+                          height: 7,
+                          borderRadius: '50%',
+                          background: cm.dotColor,
+                        }}
+                      />
+                      <span className="mono">{slot.protocol.toUpperCase()}</span> {slot.title}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
           <div className="row-wrap" style={{ justifyContent: 'space-between', marginBottom: 12, gap: 8 }}>
             <div className="seg">
               <button
@@ -2944,24 +3476,47 @@ export const TerminalPage: React.FC<TerminalPageProps> = ({
             className="row-wrap"
             style={{ justifyContent: 'space-between', alignItems: 'center', marginTop: 14, gap: 8 }}
           >
-            <div className="row-wrap" style={{ gap: 8, flex: 1, minWidth: 260 }}>
+            <div className="row-wrap" style={{ gap: 8, flex: 1, minWidth: 260, alignItems: 'center' }}>
               <input
                 className="input"
-                style={{ maxWidth: 165 }}
+                style={{ maxWidth: 150 }}
                 value={profileName}
                 onChange={(e) => setProfileName(e.target.value)}
                 placeholder="模板名（可选）"
               />
               <input
                 className="input"
-                style={{ maxWidth: 130 }}
+                style={{ maxWidth: 115 }}
                 value={profileGroup}
                 onChange={(e) => setProfileGroup(e.target.value)}
                 placeholder="分组名"
               />
+              <select
+                className="select"
+                style={{ width: 130 }}
+                value={connectColorTag}
+                title="环境色标（生产环境自动红色边框防误操作）"
+                onChange={(e) => setConnectColorTag(e.target.value as TabColorTag)}
+              >
+                {TAB_COLOR_TAGS.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.label}
+                  </option>
+                ))}
+              </select>
               <button type="button" className="btn" onClick={handleSaveProfile}>
                 <Bookmark size={14} /> 保存模板
               </button>
+              {sshConfigIdentityHint && protocol === 'ssh' && (
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => void handleLoadSshIdentityFromPath(sshConfigIdentityHint)}
+                  title={`仅读取 ~/.ssh/ 下私钥到当前内存：${sshConfigIdentityHint}`}
+                >
+                  <KeyRound size={14} /> 读取 {sshConfigIdentityHint.split(/[\\/]/).pop()}
+                </button>
+              )}
             </div>
             <button
               type="button"
@@ -2974,14 +3529,33 @@ export const TerminalPage: React.FC<TerminalPageProps> = ({
             </button>
           </div>
 
-          {/* Saved session templates with groups & JSON export/import */}
+          {/* Saved session templates + ~/.ssh/config discovery + saved workspace layout presets */}
           <div style={{ marginTop: 12, paddingTop: 10, borderTop: '1px solid var(--border)' }}>
             <div
               className="row-wrap"
               style={{ justifyContent: 'space-between', alignItems: 'center', marginBottom: 8, gap: 6 }}
             >
-              <div className="row-wrap" style={{ gap: 6, alignItems: 'center' }}>
-                <span style={{ fontSize: 12, color: 'var(--muted)' }}>会话模板（无凭据）：</span>
+              <div className="row-wrap" style={{ gap: 6, alignItems: 'center', flex: '1 1 260px' }}>
+                <div style={{ position: 'relative', minWidth: 190, flex: '0 1 250px' }}>
+                  <Search
+                    size={12}
+                    style={{
+                      position: 'absolute',
+                      left: 9,
+                      top: '50%',
+                      transform: 'translateY(-50%)',
+                      color: 'var(--muted)',
+                      pointerEvents: 'none',
+                    }}
+                  />
+                  <input
+                    className="input input-sm"
+                    style={{ paddingLeft: 26, width: '100%' }}
+                    value={hostSearch}
+                    onChange={(e) => setHostSearch(e.target.value)}
+                    placeholder="快搜模板 / ~/.ssh/config（别名、IP、用户）"
+                  />
+                </div>
                 {profileGroups.map((g) => (
                   <button
                     key={g}
@@ -2995,6 +3569,20 @@ export const TerminalPage: React.FC<TerminalPageProps> = ({
                 ))}
               </div>
               <div className="row" style={{ gap: 6 }}>
+                {!mobileNative && (
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    onClick={() => {
+                      void refreshSshConfig().then(() =>
+                        toast(`已刷新 ~/.ssh/config（识别到 ${sshConfigHosts.length} 台主机）`),
+                      );
+                    }}
+                    title="重新解析本机 ~/.ssh/config 主机清单"
+                  >
+                    <RefreshCw size={12} /> ~/.ssh/config
+                  </button>
+                )}
                 <button
                   type="button"
                   className="btn btn-sm"
@@ -3014,7 +3602,9 @@ export const TerminalPage: React.FC<TerminalPageProps> = ({
             </div>
             {visibleProfiles.length === 0 ? (
               <div style={{ fontSize: 12, color: 'var(--muted)' }}>
-                暂无模板，填好主机参数后点击「保存模板」即可归档（不存密码/私钥）。
+                {hostSearch.trim()
+                  ? '没有匹配的已保存模板。'
+                  : '暂无模板，填好主机参数后点击「保存模板」即可归档（不存密码/私钥）。'}
               </div>
             ) : (
               <DndContext
@@ -3035,6 +3625,97 @@ export const TerminalPage: React.FC<TerminalPageProps> = ({
                   </div>
                 </SortableContext>
               </DndContext>
+            )}
+
+            {/* Auto-discovered ~/.ssh/config hosts */}
+            {visibleSshConfigHosts.length > 0 && (
+              <div style={{ marginTop: 10, paddingTop: 8, borderTop: '1px dashed var(--border)' }}>
+                <div style={{ fontSize: 11.5, color: 'var(--muted)', marginBottom: 6 }}>
+                  本机 <span className="mono">~/.ssh/config</span> 自动发现（{visibleSshConfigHosts.length} 台 · 点击一键填充连接参数）：
+                </div>
+                <div className="row-wrap" style={{ gap: 6 }}>
+                  {visibleSshConfigHosts.slice(0, 24).map((h) => (
+                    <button
+                      key={`${h.sourceFile}:${h.alias}`}
+                      type="button"
+                      className="chip"
+                      title={`${h.user ? `${h.user}@` : ''}${h.hostName}:${h.port}${h.proxyJump ? ` · Jump: ${h.proxyJump}` : ''}${h.identityFile ? ` · Key: ${h.identityFile}` : ''}`}
+                      onClick={() => applySshConfigHost(h)}
+                    >
+                      <KeyRound size={11} style={{ color: 'var(--accent)' }} />
+                      <span className="mono" style={{ fontWeight: 600 }}>{h.alias}</span>
+                      <span className="mono" style={{ fontSize: 10.5, color: 'var(--muted)' }}>
+                        {h.hostName !== h.alias ? h.hostName : `:${h.port}`}
+                      </span>
+                      {h.proxyJump && (
+                        <span style={{ fontSize: 10, color: 'var(--violet)' }}>Jump</span>
+                      )}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* Saved multi-pane workspace layout templates */}
+            {workspaceTemplates.length > 0 && (
+              <div style={{ marginTop: 10, paddingTop: 8, borderTop: '1px dashed var(--border)' }}>
+                <div style={{ fontSize: 11.5, color: 'var(--muted)', marginBottom: 6 }}>
+                  已保存分屏工作区布局（一键恢复多机布局与色标）：
+                </div>
+                <div className="row-wrap" style={{ gap: 6 }}>
+                  {workspaceTemplates.map((tpl) => (
+                    <span
+                      key={tpl.id}
+                      className="chip"
+                      style={{ display: 'inline-flex', alignItems: 'center', gap: 5, paddingRight: 6 }}
+                    >
+                      <button
+                        type="button"
+                        style={{
+                          background: 'none',
+                          border: 0,
+                          color: 'inherit',
+                          cursor: 'pointer',
+                          font: 'inherit',
+                          padding: 0,
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: 5,
+                        }}
+                        onClick={() =>
+                          void launchWorkspaceSlots(
+                            tpl.slots,
+                            tpl.layoutMode,
+                            tpl.splitRatioX,
+                            tpl.splitRatioY,
+                          )
+                        }
+                      >
+                        <LayoutGrid size={11} style={{ color: 'var(--accent)' }} />
+                        <span>{tpl.name}</span>
+                        <span className="mono" style={{ fontSize: 10.5, color: 'var(--muted)' }}>
+                          {tpl.slots.length}屏
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        aria-label="删除布局模板"
+                        style={{
+                          background: 'none',
+                          border: 0,
+                          color: 'var(--muted)',
+                          cursor: 'pointer',
+                          padding: 0,
+                          display: 'flex',
+                        }}
+                        onClick={() => deleteLayoutTemplate(tpl.id)}
+                      >
+                        <X size={11} />
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              </div>
             )}
           </div>
         </div>
@@ -3061,43 +3742,101 @@ export const TerminalPage: React.FC<TerminalPageProps> = ({
               : { padding: 12, display: 'flex', flexDirection: 'column', gap: 8 }
           }
         >
-          {/* Row 1: Tabs + Split / Zen / Reconnect */}
+          {/* Row 1: Top Tabs (or Compact Header when Left Session Sidebar active) + Multi-Pane Split / Zen / Reconnect */}
           <div className="row-wrap" style={{ justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
             <div className="row-wrap" style={{ gap: 6, alignItems: 'center' }}>
-              {tabs.map((t) => {
-                const isActive = t.sessionId === activeId;
-                return (
-                  <div
-                    key={t.sessionId}
-                    className={`chip${isActive ? ' active' : ''}`}
-                    style={{ display: 'inline-flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}
-                    onClick={() => {
-                      setActiveId(t.sessionId);
-                      if (!t.sftpSupported) {
-                        setSftpOpen(false);
-                        setEditingFile(null);
+              {tabLayoutMode === 'top' ? (
+                tabs.map((t) => {
+                  const isActive = t.sessionId === activeId;
+                  const cm = getTabColorMeta(t.colorTag);
+                  const hasColor = t.colorTag !== 'none';
+                  return (
+                    <div
+                      key={t.sessionId}
+                      className={`chip${isActive ? ' active' : ''}`}
+                      title={
+                        t.attentionMsg
+                          ? `${t.title} · 🔔 ${t.attentionMsg}`
+                          : hasColor
+                            ? `${t.title} · ${cm.label}`
+                            : t.title
                       }
-                    }}
-                  >
-                    <span
                       style={{
-                        width: 7,
-                        height: 7,
-                        borderRadius: '50%',
-                        background: t.status === 'open' ? 'var(--ok)' : 'var(--muted)',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 6,
+                        cursor: 'pointer',
+                        borderColor: hasColor ? cm.borderColor : undefined,
+                        background: hasColor && !isActive ? cm.bgTint : undefined,
                       }}
-                    />
-                    <span className="mono" style={{ fontSize: 12 }}>
-                      {t.title}
-                    </span>
-                    {t.recordingPath && (
-                      <span style={{ color: 'var(--err)', fontSize: 10, fontWeight: 700 }}>●REC</span>
-                    )}
-                    {!standalone && !mobileNative && native && t.status === 'open' && (
+                      onClick={() => selectTab(t.sessionId)}
+                    >
+                      <span
+                        style={{
+                          width: 7,
+                          height: 7,
+                          borderRadius: '50%',
+                          background:
+                            t.status !== 'open'
+                              ? 'var(--muted)'
+                              : hasColor
+                                ? cm.dotColor
+                                : 'var(--ok)',
+                        }}
+                      />
+                      {hasColor && (
+                        <span style={{ fontSize: 10, fontWeight: 700, color: cm.dotColor }}>
+                          {cm.shortLabel}
+                        </span>
+                      )}
+                      <span className="mono" style={{ fontSize: 12 }}>
+                        {t.title}
+                      </span>
+                      {t.attentionMsg ? (
+                        <span
+                          title={t.attentionMsg}
+                          style={{
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: 2,
+                            color: 'var(--warn)',
+                            fontSize: 10,
+                            fontWeight: 700,
+                          }}
+                        >
+                          <Bell size={10} />
+                        </span>
+                      ) : t.unread && !isActive ? (
+                        <span className="term-attention-dot" title="后台有新输出" />
+                      ) : null}
+                      {t.recordingPath && (
+                        <span style={{ color: 'var(--err)', fontSize: 10, fontWeight: 700 }}>●REC</span>
+                      )}
+                      {!standalone && !mobileNative && native && t.status === 'open' && (
+                        <button
+                          type="button"
+                          aria-label="弹出到独立窗口"
+                          title="无感弹出到独立终端窗口（不断线）"
+                          style={{
+                            background: 'none',
+                            border: 0,
+                            color: 'inherit',
+                            cursor: 'pointer',
+                            display: 'flex',
+                            padding: 0,
+                            opacity: 0.78,
+                          }}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void popOutTerminalWindow(t.sessionId, t.title);
+                          }}
+                        >
+                          <ExternalLink size={11} />
+                        </button>
+                      )}
                       <button
                         type="button"
-                        aria-label="弹出到独立窗口"
-                        title="无感弹出到独立终端窗口（不断线）"
+                        aria-label="关闭标签"
                         style={{
                           background: 'none',
                           border: 0,
@@ -3105,37 +3844,27 @@ export const TerminalPage: React.FC<TerminalPageProps> = ({
                           cursor: 'pointer',
                           display: 'flex',
                           padding: 0,
-                          opacity: 0.78,
                         }}
                         onClick={(e) => {
                           e.stopPropagation();
-                          void popOutTerminalWindow(t.sessionId, t.title);
+                          void closeTab(t.sessionId);
                         }}
                       >
-                        <ExternalLink size={11} />
+                        <X size={12} />
                       </button>
-                    )}
-                    <button
-                      type="button"
-                      aria-label="关闭标签"
-                      style={{
-                        background: 'none',
-                        border: 0,
-                        color: 'inherit',
-                        cursor: 'pointer',
-                        display: 'flex',
-                        padding: 0,
-                      }}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        void closeTab(t.sessionId);
-                      }}
-                    >
-                      <X size={12} />
-                    </button>
-                  </div>
-                );
-              })}
+                    </div>
+                  );
+                })
+              ) : (
+                <div className="row" style={{ gap: 6, alignItems: 'center' }}>
+                  <Pill tone="accent" sq>侧栏会话树 · {tabs.length} 台</Pill>
+                  {activeTab && (
+                    <span className="mono" style={{ fontSize: 12.5, fontWeight: 700 }}>
+                      {activeTab.title}
+                    </span>
+                  )}
+                </div>
+              )}
               {zenMode && (
                 <button
                   type="button"
@@ -3161,14 +3890,89 @@ export const TerminalPage: React.FC<TerminalPageProps> = ({
                   <RotateCcw size={12} /> 断线重连
                 </button>
               )}
-              {tabs.length >= 2 && (
+              {activeTab && (
+                <select
+                  className="select select-sm"
+                  style={{
+                    width: 96,
+                    borderColor:
+                      activeTab.colorTag !== 'none'
+                        ? getTabColorMeta(activeTab.colorTag).borderColor
+                        : undefined,
+                  }}
+                  title="标记当前会话环境色标（生产环境红框防误操）"
+                  value={activeTab.colorTag}
+                  onChange={(e) => {
+                    const nextTag = e.target.value as TabColorTag;
+                    updateTab(activeTab.sessionId, (t) => ({ ...t, colorTag: nextTag }));
+                    toast(`已标记当前会话：${getTabColorMeta(nextTag).label}`);
+                  }}
+                >
+                  {TAB_COLOR_TAGS.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      色标:{c.shortLabel}
+                    </option>
+                  ))}
+                </select>
+              )}
+              {!mobileNative && (
                 <button
                   type="button"
-                  className={`btn btn-sm${splitMode === 'split' ? ' btn-primary' : ''}`}
-                  onClick={() => setSplitMode((m) => (m === 'single' ? 'split' : 'single'))}
-                  title="左右双分屏查看两个终端标签"
+                  className={`btn btn-sm${tabLayoutMode === 'sidebar' ? ' btn-primary' : ''}`}
+                  onClick={() => setTabLayoutMode((m) => (m === 'top' ? 'sidebar' : 'top'))}
+                  title="切换顶部标签栏 / 左侧会话列表（多设备管理更清爽）"
                 >
-                  <Columns2 size={13} /> {splitMode === 'split' ? '单屏' : '双分屏'}
+                  <PanelLeft size={13} /> {tabLayoutMode === 'sidebar' ? '顶部标签' : '侧栏会话'}
+                </button>
+              )}
+              {tabs.length >= 2 && (
+                <>
+                  <select
+                    className="select select-sm"
+                    style={{ width: 112 }}
+                    aria-label="选择分屏布局"
+                    title="多窗格自由分屏（支持拖拽分割线调比例与 Ctrl+Alt+Shift+方向键 换位）"
+                    value={splitLayout}
+                    onChange={(e) => {
+                      const next = e.target.value as SplitLayoutMode;
+                      setSplitLayout(next);
+                      setPaneZoomed(false);
+                      if (next !== 'single') {
+                        setSftpOpen(false);
+                        setLinuxMonOpen(false);
+                      }
+                    }}
+                  >
+                    <option value="single">单屏视图</option>
+                    <option value="cols-2">左右双分屏</option>
+                    <option value="rows-2">上下双分屏</option>
+                    <option value="grid-3" disabled={tabs.length < 3}>
+                      左主右二 (3屏)
+                    </option>
+                    <option value="grid-4" disabled={tabs.length < 4}>
+                      四宫格 (2×2)
+                    </option>
+                  </select>
+                  {splitLayout !== 'single' && (
+                    <button
+                      type="button"
+                      className={`btn btn-sm${paneZoomed ? ' btn-primary' : ''}`}
+                      onClick={() => setPaneZoomed((z) => !z)}
+                      title="临时放大当前聚焦窗格（再次点击恢复分屏）"
+                    >
+                      <Columns2 size={12} /> {paneZoomed ? '恢复分屏' : '聚焦单窗'}
+                    </button>
+                  )}
+                </>
+              )}
+              {tabs.length >= 1 && !standalone && (
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={saveCurrentLayoutTemplate}
+                  title="将当前多机分屏组合保存为无凭据工作区模板"
+                >
+                  <LayoutGrid size={12} /> 存布局
                 </button>
               )}
               <button
@@ -3762,125 +4566,365 @@ export const TerminalPage: React.FC<TerminalPageProps> = ({
             </div>
           )}
 
-          {/* Main Terminal Viewport + Optional Split / SFTP Side Pane */}
+          {/* Main Terminal Viewport + Optional Left Session Sidebar + Multi-Pane Draggable Splits / SFTP Side Pane */}
           <div
+            className="term-workspace-body"
             style={{
-              display: 'grid',
-              gridTemplateColumns:
-                (sftpOpen || linuxMonOpen) && activeTab?.sftpSupported
-                  ? 'minmax(0, 1.35fr) minmax(290px, 0.85fr)'
-                  : splitMode === 'split' && secondaryTab
-                    ? 'minmax(0, 1fr) minmax(0, 1fr)'
-                    : 'minmax(0, 1fr)',
-              gap: 10,
-              alignItems: 'stretch',
               flex: zenMode ? 1 : undefined,
               minHeight: zenMode ? 0 : undefined,
             }}
           >
-            {/* Primary pane (keeps all non-secondary tabs mounted so scrollback persists) */}
-            <div style={{ minWidth: 0, height: zenMode ? '100%' : undefined }}>
-              {tabs.map((t) => {
-                const showInPrimary = t.sessionId === activeId;
-                const isSecondaryShown = splitMode === 'split' && secondaryTab?.sessionId === t.sessionId;
-                if (isSecondaryShown) return null;
-                return (
-                  <XtermPane
-                    key={t.sessionId}
-                    sessionId={t.sessionId}
-                    protocol={t.protocol}
-                    localEcho={t.localEcho}
-                    lineEnding={t.lineEnding}
-                    backspaceAsBs={t.backspaceAsBs}
-                    highlightEnabled={
-                      !pureVanillaMode && t.highlightEnabled && highlightPreset !== 'off'
-                    }
-                    highlightRules={highlightRules}
-                    promptAccentEnabled={effectivePromptAccent}
-                    themeId={effectiveThemeId}
-                    timestampsEnabled={t.timestampsEnabled}
-                    fontSize={fontSize}
-                    rightClickDirectPaste={rightClickDirectPaste}
-                    active={showInPrimary}
-                    heightStyle={paneHeight}
-                    onBind={handleBind}
-                    onUnbind={handleUnbind}
-                    onDimsChange={handleDimsChange}
-                    onPasteText={handleSmartPaste}
-                    onCopyNotice={() => toast('已复制选中文本')}
-                    onContextMenu={(sid, x, y) => setCtxMenu({ sessionId: sid, x, y })}
-                    onZoom={handleZoom}
-                    onToggleZen={() => setZenMode((v) => !v)}
-                    onToggleSearch={() => {
-                      setShowSearch((v) => !v);
-                      requestAnimationFrame(() => searchInputRef.current?.focus());
-                    }}
-                  />
-                );
-              })}
-            </div>
-
-            {/* Secondary split pane (when split mode enabled and side panes closed) */}
-            {!((sftpOpen || linuxMonOpen) && activeTab?.sftpSupported) && splitMode === 'split' && secondaryTab && (
-              <div style={{ minWidth: 0, display: 'flex', flexDirection: 'column', gap: 6 }}>
-                <div className="row" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
-                  <select
-                    className="select select-sm mono"
-                    style={{ maxWidth: 260 }}
-                    value={secondaryTab.sessionId}
-                    onChange={(e) => setSecondaryId(e.target.value)}
-                  >
-                    {tabs
-                      .filter((t) => t.sessionId !== activeId)
-                      .map((t) => (
-                        <option key={t.sessionId} value={t.sessionId}>
-                          右分屏：{t.title}
-                        </option>
-                      ))}
-                  </select>
+            {tabLayoutMode === 'sidebar' && (
+              <aside className="term-session-sidebar" style={{ height: paneHeight }}>
+                <div className="row" style={{ justifyContent: 'space-between', padding: '0 2px 4px', borderBottom: '1px solid var(--border)' }}>
+                  <span style={{ fontSize: 11.5, fontWeight: 700, color: 'var(--muted)' }}>
+                    在线会话 ({tabs.length})
+                  </span>
                   <button
                     type="button"
-                    className="btn btn-sm btn-ghost"
-                    onClick={() => setSplitMode('single')}
+                    className="io-pane-btn"
+                    onClick={() => {
+                      setZenMode(false);
+                      setShowConnectForm(true);
+                    }}
+                    title="新建连接"
                   >
-                    关闭分屏
+                    <Plus size={11} /> 新建
                   </button>
                 </div>
-                <div style={{ flex: 1, minHeight: 0 }}>
-                  <XtermPane
-                    key={secondaryTab.sessionId}
-                    sessionId={secondaryTab.sessionId}
-                    protocol={secondaryTab.protocol}
-                    localEcho={secondaryTab.localEcho}
-                    lineEnding={secondaryTab.lineEnding}
-                    backspaceAsBs={secondaryTab.backspaceAsBs}
-                    highlightEnabled={
-                      !pureVanillaMode && secondaryTab.highlightEnabled && highlightPreset !== 'off'
-                    }
-                    highlightRules={highlightRules}
-                    promptAccentEnabled={effectivePromptAccent}
-                    themeId={effectiveThemeId}
-                    timestampsEnabled={secondaryTab.timestampsEnabled}
-                    fontSize={fontSize}
-                    rightClickDirectPaste={rightClickDirectPaste}
-                    active
-                    heightStyle={zenMode ? '100%' : 402}
-                    onBind={handleBind}
-                    onUnbind={handleUnbind}
-                    onDimsChange={handleDimsChange}
-                    onPasteText={handleSmartPaste}
-                    onCopyNotice={() => toast('已复制选中文本')}
-                    onContextMenu={(sid, x, y) => setCtxMenu({ sessionId: sid, x, y })}
-                    onZoom={handleZoom}
-                    onToggleZen={() => setZenMode((v) => !v)}
-                    onToggleSearch={() => {
-                      setShowSearch((v) => !v);
-                      requestAnimationFrame(() => searchInputRef.current?.focus());
-                    }}
-                  />
-                </div>
-              </div>
+                {tabs.map((t) => {
+                  const isActive = t.sessionId === activeId;
+                  const cm = getTabColorMeta(t.colorTag);
+                  const hasColor = t.colorTag !== 'none';
+                  return (
+                    <div
+                      key={t.sessionId}
+                      className={`term-sidebar-item${isActive ? ' active' : ''}`}
+                      style={{
+                        borderColor: hasColor ? cm.borderColor : undefined,
+                        background: hasColor && !isActive ? cm.bgTint : undefined,
+                      }}
+                      onClick={() => selectTab(t.sessionId)}
+                    >
+                      <span
+                        style={{
+                          width: 8,
+                          height: 8,
+                          borderRadius: '50%',
+                          flexShrink: 0,
+                          background:
+                            t.status !== 'open'
+                              ? 'var(--muted)'
+                              : hasColor
+                                ? cm.dotColor
+                                : 'var(--ok)',
+                        }}
+                      />
+                      <div style={{ flex: 1, minWidth: 0 }}>
+                        <div
+                          className="mono"
+                          style={{
+                            fontSize: 12,
+                            fontWeight: 600,
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            whiteSpace: 'nowrap',
+                          }}
+                        >
+                          {t.title}
+                        </div>
+                        <div
+                          style={{
+                            fontSize: 10.5,
+                            color: 'var(--muted)',
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: 4,
+                          }}
+                        >
+                          <span style={{ textTransform: 'uppercase' }}>{t.protocol}</span>
+                          {hasColor && <span style={{ color: cm.dotColor, fontWeight: 700 }}>{cm.shortLabel}</span>}
+                          {t.attentionMsg && <span style={{ color: 'var(--warn)' }}>🔔</span>}
+                          {!t.attentionMsg && t.unread && !isActive && <span className="term-attention-dot" />}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        aria-label="关闭会话"
+                        style={{
+                          background: 'none',
+                          border: 0,
+                          color: 'var(--muted)',
+                          cursor: 'pointer',
+                          padding: 2,
+                          display: 'flex',
+                        }}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          void closeTab(t.sessionId);
+                        }}
+                      >
+                        <X size={12} />
+                      </button>
+                    </div>
+                  );
+                })}
+              </aside>
             )}
+
+            <div
+              style={{
+                flex: 1,
+                minWidth: 0,
+                display: 'grid',
+                gridTemplateColumns: sideDrawerActive
+                  ? 'minmax(0, 1.35fr) minmax(290px, 0.85fr)'
+                  : 'minmax(0, 1fr)',
+                gap: 10,
+                alignItems: 'stretch',
+                minHeight: zenMode ? 0 : undefined,
+              }}
+            >
+              {/* Unified Single-Tree CSS Grid for Zero-Unmount Multi-Pane Splits */}
+              <div
+                ref={splitViewportRef}
+                style={{
+                  minWidth: 0,
+                  height: paneHeight,
+                  display: 'grid',
+                  gridTemplateColumns:
+                    effectiveSplitLayout === 'cols-2' ||
+                    effectiveSplitLayout === 'grid-3' ||
+                    effectiveSplitLayout === 'grid-4'
+                      ? `${splitRatioX}% 8px minmax(0, 1fr)`
+                      : 'minmax(0, 1fr)',
+                  gridTemplateRows:
+                    effectiveSplitLayout === 'rows-2' ||
+                    effectiveSplitLayout === 'grid-3' ||
+                    effectiveSplitLayout === 'grid-4'
+                      ? `${splitRatioY}% 8px minmax(0, 1fr)`
+                      : 'minmax(0, 1fr)',
+                }}
+              >
+                {tabs.map((t) => {
+                  const slotIdx = effectiveSlots.indexOf(t.sessionId);
+                  const isVisibleSlot = slotIdx >= 0;
+                  const isFocused = t.sessionId === activeId;
+                  const cm = getTabColorMeta(t.colorTag);
+                  const hasColor = t.colorTag !== 'none';
+
+                  let gridColumn = '1 / 2';
+                  let gridRow = '1 / 2';
+                  if (effectiveSplitLayout === 'cols-2') {
+                    gridColumn = slotIdx === 0 ? '1 / 2' : '3 / 4';
+                  } else if (effectiveSplitLayout === 'rows-2') {
+                    gridRow = slotIdx === 0 ? '1 / 2' : '3 / 4';
+                  } else if (effectiveSplitLayout === 'grid-3') {
+                    if (slotIdx === 0) {
+                      gridColumn = '1 / 2';
+                      gridRow = '1 / 4';
+                    } else if (slotIdx === 1) {
+                      gridColumn = '3 / 4';
+                      gridRow = '1 / 2';
+                    } else {
+                      gridColumn = '3 / 4';
+                      gridRow = '3 / 4';
+                    }
+                  } else if (effectiveSplitLayout === 'grid-4') {
+                    gridColumn = slotIdx % 2 === 0 ? '1 / 2' : '3 / 4';
+                    gridRow = slotIdx < 2 ? '1 / 2' : '3 / 4';
+                  }
+
+                  const showMiniHeader = effectiveSplitLayout !== 'single' || t.colorTag === 'prod';
+
+                  return (
+                    <div
+                      key={t.sessionId}
+                      className={`term-pane-card${isFocused && effectiveSplitLayout !== 'single' ? ' focused' : ''}`}
+                      onMouseDown={() => {
+                        if (activeId !== t.sessionId) selectTab(t.sessionId);
+                      }}
+                      style={{
+                        display: isVisibleSlot ? 'flex' : 'none',
+                        gridColumn,
+                        gridRow,
+                        borderColor:
+                          t.colorTag === 'prod'
+                            ? cm.borderColor
+                            : isFocused && effectiveSplitLayout !== 'single'
+                              ? 'var(--accent)'
+                              : hasColor
+                                ? cm.borderColor
+                                : 'transparent',
+                      }}
+                    >
+                      {showMiniHeader && (
+                        <div
+                          className="term-pane-mini-head"
+                          style={{
+                            background: t.colorTag === 'prod' ? cm.bgTint : undefined,
+                          }}
+                        >
+                          <div className="row" style={{ gap: 6, minWidth: 0, flex: 1 }}>
+                            <span
+                              style={{
+                                width: 7,
+                                height: 7,
+                                borderRadius: '50%',
+                                flexShrink: 0,
+                                background: hasColor ? cm.dotColor : 'var(--ok)',
+                              }}
+                            />
+                            {effectiveSplitLayout !== 'single' ? (
+                              <select
+                                className="select select-sm mono"
+                                style={{ height: 22, fontSize: 11, maxWidth: 210, padding: '0 6px' }}
+                                value={t.sessionId}
+                                onChange={(e) => {
+                                  const chosen = e.target.value;
+                                  setPaneSlots((prev) => {
+                                    const base = reconcilePaneSlots(
+                                      splitLayout,
+                                      prev,
+                                      tabs.map((x) => x.sessionId),
+                                      activeId,
+                                    );
+                                    const existingPos = base.indexOf(chosen);
+                                    const copy = [...base];
+                                    if (existingPos >= 0 && existingPos !== slotIdx) {
+                                      copy[existingPos] = t.sessionId;
+                                    }
+                                    copy[slotIdx] = chosen;
+                                    return copy;
+                                  });
+                                  selectTab(chosen);
+                                }}
+                              >
+                                {tabs.map((opt) => (
+                                  <option key={opt.sessionId} value={opt.sessionId}>
+                                    {opt.title}
+                                  </option>
+                                ))}
+                              </select>
+                            ) : (
+                              <span className="mono" style={{ fontWeight: 700, color: cm.dotColor }}>
+                                ⚠ 生产核心会话 · {t.title}（请谨慎执行写操作）
+                              </span>
+                            )}
+                            {t.cwd && (
+                              <span
+                                className="mono"
+                                style={{
+                                  fontSize: 10.5,
+                                  color: 'var(--muted)',
+                                  overflow: 'hidden',
+                                  textOverflow: 'ellipsis',
+                                  whiteSpace: 'nowrap',
+                                }}
+                                title={t.cwd}
+                              >
+                                {t.cwd}
+                              </span>
+                            )}
+                          </div>
+                          {effectiveSplitLayout !== 'single' && (
+                            <div className="row" style={{ gap: 4, flexShrink: 0 }}>
+                              <button
+                                type="button"
+                                className="io-pane-btn"
+                                style={{ height: 20, padding: '0 6px', fontSize: 10.5 }}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  selectTab(t.sessionId);
+                                  setPaneZoomed(true);
+                                }}
+                                title="放大聚焦此窗格"
+                              >
+                                <Maximize2 size={10} />
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      )}
+                      <div style={{ flex: 1, minHeight: 0, width: '100%' }}>
+                        <XtermPane
+                          sessionId={t.sessionId}
+                          protocol={t.protocol}
+                          localEcho={t.localEcho}
+                          lineEnding={t.lineEnding}
+                          backspaceAsBs={t.backspaceAsBs}
+                          highlightEnabled={
+                            !pureVanillaMode && t.highlightEnabled && highlightPreset !== 'off'
+                          }
+                          highlightRules={highlightRules}
+                          promptAccentEnabled={effectivePromptAccent}
+                          themeId={effectiveThemeId}
+                          timestampsEnabled={t.timestampsEnabled}
+                          fontSize={fontSize}
+                          rightClickDirectPaste={rightClickDirectPaste}
+                          active={isVisibleSlot}
+                          heightStyle="100%"
+                          onBind={handleBind}
+                          onUnbind={handleUnbind}
+                          onDimsChange={handleDimsChange}
+                          onPasteText={handleSmartPaste}
+                          onCopyNotice={() => toast('已复制选中文本')}
+                          onContextMenu={(sid, x, y) => setCtxMenu({ sessionId: sid, x, y })}
+                          onZoom={handleZoom}
+                          onToggleZen={() => setZenMode((v) => !v)}
+                          onToggleSearch={() => {
+                            setShowSearch((v) => !v);
+                            requestAnimationFrame(() => searchInputRef.current?.focus());
+                          }}
+                          onSignals={handleTerminalSignals}
+                          onSwapPane={handleSwapPane}
+                        />
+                      </div>
+                    </div>
+                  );
+                })}
+
+                {/* Draggable Vertical Splitter */}
+                {(effectiveSplitLayout === 'cols-2' ||
+                  effectiveSplitLayout === 'grid-3' ||
+                  effectiveSplitLayout === 'grid-4') && (
+                  <div
+                    className="term-split-handle-x"
+                    role="separator"
+                    aria-orientation="vertical"
+                    title="拖拽调整左右分屏比例（双击还原 50%）"
+                    style={{
+                      gridColumn: '2 / 3',
+                      gridRow: effectiveSplitLayout === 'cols-2' ? '1 / 2' : '1 / 4',
+                    }}
+                    onPointerDown={(ev) => startSplitDrag('x', ev)}
+                    onDoubleClick={() => setSplitRatioX(50)}
+                  />
+                )}
+
+                {/* Draggable Horizontal Splitter */}
+                {(effectiveSplitLayout === 'rows-2' ||
+                  effectiveSplitLayout === 'grid-3' ||
+                  effectiveSplitLayout === 'grid-4') && (
+                  <div
+                    className="term-split-handle-y"
+                    role="separator"
+                    aria-orientation="horizontal"
+                    title="拖拽调整上下分屏比例（双击还原 50%）"
+                    style={{
+                      gridColumn:
+                        effectiveSplitLayout === 'grid-3'
+                          ? '3 / 4'
+                          : effectiveSplitLayout === 'grid-4'
+                            ? '1 / 4'
+                            : '1 / 2',
+                      gridRow: '2 / 3',
+                    }}
+                    onPointerDown={(ev) => startSplitDrag('y', ev)}
+                    onDoubleClick={() => setSplitRatioY(50)}
+                  />
+                )}
+              </div>
 
             {/* Linux Real-Time Resource Monitor Side Pane */}
             {linuxMonOpen && !sftpOpen && activeTab?.sftpSupported && (
@@ -4066,6 +5110,16 @@ export const TerminalPage: React.FC<TerminalPageProps> = ({
                     </span>
                   </div>
                   <div className="row" style={{ gap: 4 }}>
+                    {activeTab.cwd && (
+                      <button
+                        type="button"
+                        className="btn btn-sm btn-primary"
+                        onClick={() => void loadSftpDir(activeTab.sessionId, activeTab.cwd!)}
+                        title={`同步跳转到终端当前目录 (OSC 7)：${activeTab.cwd}`}
+                      >
+                        <Compass size={12} />
+                      </button>
+                    )}
                     <button
                       type="button"
                       className="btn btn-sm"
@@ -4150,6 +5204,25 @@ export const TerminalPage: React.FC<TerminalPageProps> = ({
                         {editingFile.path}
                       </span>
                       <div className="row" style={{ gap: 4 }}>
+                        <button
+                          type="button"
+                          className="btn btn-sm"
+                          title="转入官方 CodeMirror 编辑器全屏编辑（支持 Ctrl/⌘+S 直接写回服务器）"
+                          onClick={() => {
+                            writeEditorHandoff(
+                              editingFile.content,
+                              editingFile.path.split('/').pop() || 'remote.txt',
+                              {
+                                sessionId: activeTab.sessionId,
+                                remotePath: editingFile.path,
+                                hostLabel: activeTab.hostLabel || activeTab.title,
+                              },
+                            );
+                            navigate('/tools/text-editor', { newTab: true });
+                          }}
+                        >
+                          <FilePenLine size={12} /> 编辑器
+                        </button>
                         <button
                           type="button"
                           className="btn btn-sm btn-primary"
@@ -4249,14 +5322,24 @@ export const TerminalPage: React.FC<TerminalPageProps> = ({
                                 <td style={{ whiteSpace: 'nowrap', textAlign: 'right' }}>
                                   <div className="row" style={{ gap: 2, justifyContent: 'flex-end' }}>
                                     {!ent.isDir && (
-                                      <button
-                                        type="button"
-                                        title="下载到本地 (Downloads/NetPulse-SFTP)"
-                                        style={{ background: 'none', border: 0, color: 'var(--muted)', cursor: 'pointer', padding: 3 }}
-                                        onClick={() => void handleSftpDownload(ent)}
-                                      >
-                                        <Download size={12} />
-                                      </button>
+                                      <>
+                                        <button
+                                          type="button"
+                                          title="在官方文本编辑器中打开（按 Ctrl/⌘+S 直接写回远端）"
+                                          style={{ background: 'none', border: 0, color: 'var(--accent)', cursor: 'pointer', padding: 3 }}
+                                          onClick={() => void openSftpInFullEditor(ent)}
+                                        >
+                                          <FilePenLine size={12} />
+                                        </button>
+                                        <button
+                                          type="button"
+                                          title="下载到本地 (Downloads/NetPulse-SFTP)"
+                                          style={{ background: 'none', border: 0, color: 'var(--muted)', cursor: 'pointer', padding: 3 }}
+                                          onClick={() => void handleSftpDownload(ent)}
+                                        >
+                                          <Download size={12} />
+                                        </button>
+                                      </>
                                     )}
                                     <button
                                       type="button"
@@ -4294,6 +5377,7 @@ export const TerminalPage: React.FC<TerminalPageProps> = ({
                 )}
               </div>
             )}
+            </div>
           </div>
 
           {/* Mobile Touch Virtual Key Bar (Backspace / Del / Esc / Tab / Space / Ctrl / Home-End / Arrows / Pipe) */}
@@ -4421,74 +5505,83 @@ export const TerminalPage: React.FC<TerminalPageProps> = ({
                       placeholder="多行命令/配置草稿（Enter 换行自由修改，Ctrl/⌘+Enter 发送，或点「慢发」逐行安全下发）..."
                     />
                   ) : (
-                    <input
-                      ref={(el) => {
-                        cmdInputRef.current = el;
-                      }}
-                      className="input input-sm mono"
-                      style={{
-                        width: '100%',
-                        paddingRight: cmdText ? 28 : 10,
-                        background: 'var(--surface)',
-                      }}
-                      value={cmdText}
-                      onChange={(e) => {
-                        const val = e.target.value;
-                        if (val.includes('\n')) setCmdMultiline(true);
-                        setCmdText(val);
-                      }}
-                      onPaste={(e) => {
-                        const txt = e.clipboardData.getData('text/plain');
-                        if (txt.includes('\n') || txt.includes('\r')) {
-                          e.preventDefault();
-                          putIntoCommandEditor(
-                            `${cmdText}${txt.replace(/\r\n|\r/g, '\n')}`,
-                            true,
-                          );
-                        }
-                      }}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Tab' && cmdSuggestions.length > 0) {
-                          e.preventDefault();
-                          setCmdText(cmdSuggestions[0].command);
-                          return;
-                        }
-                        if (
-                          e.key === 'ArrowRight' &&
-                          cmdSuggestions.length > 0 &&
-                          e.currentTarget.selectionStart === cmdText.length
-                        ) {
-                          e.preventDefault();
-                          setCmdText(cmdSuggestions[0].command);
-                          return;
-                        }
-                        if (e.key === 'Enter') {
-                          e.preventDefault();
-                          if (e.shiftKey) {
-                            setCmdMultiline(true);
-                            setCmdText((prev) => `${prev}\n`);
+                    <div className="term-ghost-wrap">
+                      {hybridCompletion.ghostSuffix && (
+                        <div className="term-ghost-layer" aria-hidden="true">
+                          <span className="term-ghost-typed">{cmdText}</span>
+                          <span className="term-ghost-suffix">{hybridCompletion.ghostSuffix}</span>
+                        </div>
+                      )}
+                      <input
+                        ref={(el) => {
+                          cmdInputRef.current = el;
+                        }}
+                        className="input input-sm mono"
+                        style={{
+                          width: '100%',
+                          paddingRight: cmdText ? 28 : 10,
+                          background: hybridCompletion.ghostSuffix ? 'transparent' : 'var(--surface)',
+                          position: 'relative',
+                        }}
+                        value={cmdText}
+                        onChange={(e) => {
+                          const val = e.target.value;
+                          if (val.includes('\n')) setCmdMultiline(true);
+                          setCmdText(val);
+                        }}
+                        onPaste={(e) => {
+                          const txt = e.clipboardData.getData('text/plain');
+                          if (txt.includes('\n') || txt.includes('\r')) {
+                            e.preventDefault();
+                            putIntoCommandEditor(
+                              `${cmdText}${txt.replace(/\r\n|\r/g, '\n')}`,
+                              true,
+                            );
+                          }
+                        }}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Tab' && hybridCompletion.topCommand) {
+                            e.preventDefault();
+                            setCmdText(hybridCompletion.topCommand);
                             return;
                           }
-                          void sendCommandEditor(false);
-                          return;
-                        }
-                        if (e.key === 'ArrowUp' && activeTab && activeTab.commandHistory.length > 0) {
-                          e.preventDefault();
-                          if (cmdHistoryIdx === -1) setCmdDraftBackup(cmdText);
-                          const next = Math.min(cmdHistoryIdx + 1, activeTab.commandHistory.length - 1);
-                          setCmdHistoryIdx(next);
-                          setCmdText(activeTab.commandHistory[next]);
-                          return;
-                        }
-                        if (e.key === 'ArrowDown' && activeTab && cmdHistoryIdx >= 0) {
-                          e.preventDefault();
-                          const next = cmdHistoryIdx - 1;
-                          setCmdHistoryIdx(next);
-                          setCmdText(next < 0 ? cmdDraftBackup : activeTab.commandHistory[next]);
-                        }
-                      }}
-                      placeholder="输入命令回车发送 · ↑/↓ 翻历史 · Shift+Enter 切多行 · 点下方按钮默认先填入"
-                    />
+                          if (
+                            e.key === 'ArrowRight' &&
+                            hybridCompletion.topCommand &&
+                            e.currentTarget.selectionStart === cmdText.length
+                          ) {
+                            e.preventDefault();
+                            setCmdText(hybridCompletion.topCommand);
+                            return;
+                          }
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            if (e.shiftKey) {
+                              setCmdMultiline(true);
+                              setCmdText((prev) => `${prev}\n`);
+                              return;
+                            }
+                            void sendCommandEditor(false);
+                            return;
+                          }
+                          if (e.key === 'ArrowUp' && activeTab && activeTab.commandHistory.length > 0) {
+                            e.preventDefault();
+                            if (cmdHistoryIdx === -1) setCmdDraftBackup(cmdText);
+                            const next = Math.min(cmdHistoryIdx + 1, activeTab.commandHistory.length - 1);
+                            setCmdHistoryIdx(next);
+                            setCmdText(activeTab.commandHistory[next]);
+                            return;
+                          }
+                          if (e.key === 'ArrowDown' && activeTab && cmdHistoryIdx >= 0) {
+                            e.preventDefault();
+                            const next = cmdHistoryIdx - 1;
+                            setCmdHistoryIdx(next);
+                            setCmdText(next < 0 ? cmdDraftBackup : activeTab.commandHistory[next]);
+                          }
+                        }}
+                        placeholder="输入命令回车发送 · Tab/→ 幽灵补全 · ↑/↓ 翻历史 · Shift+Enter 切多行"
+                      />
+                    </div>
                   )}
                   {cmdText && (
                     <button

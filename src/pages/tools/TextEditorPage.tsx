@@ -40,7 +40,12 @@ import { isTauriNative, nativeBridge, type RecentLogFileEntry } from '../../serv
 import { readStorage, writeStorage } from '../../utils/format';
 import { runTextCleanPipeline } from '../../utils/logWorkbench';
 import { computeConfigDiff, type DiffRow, type DiffSpan } from '../../utils/configDiff';
-import { writeDiffHandoff, writeLintHandoff, writeTerminalScriptHandoff } from '../../utils/terminalHelpers';
+import {
+  consumeEditorHandoff,
+  writeDiffHandoff,
+  writeLintHandoff,
+  writeTerminalScriptHandoff,
+} from '../../utils/terminalHelpers';
 import { Banner, PageHeader, Pill } from '../../components/ui';
 import { FileDropZone } from '../../components/FileDropZone';
 
@@ -270,6 +275,30 @@ export const TextEditorPage: React.FC = () => {
     if (!native) return;
     void nativeBridge.logListRecentLogs().then(setRecentLogs).catch(() => {});
   }, [native]);
+
+  useEffect(() => {
+    const ingest = () => {
+      const h = consumeEditorHandoff();
+      if (!h) return;
+      const newTab: EditorDocTab = {
+        id: makeTabId(),
+        title: h.title || 'handoff.txt',
+        path: null,
+        content: h.text,
+        savedContent: h.text,
+        charset: 'utf-8',
+        lineEnding: 'lf',
+        language: detectLanguageFromNameOrContent(h.title || 'handoff.txt', h.text),
+        dirty: true,
+      };
+      setTabs((prev) => [...prev, newTab]);
+      setActiveId(newTab.id);
+      toast(`已在编辑器新标签中打开「${newTab.title}」`);
+    };
+    ingest();
+    window.addEventListener('netpulse-editor-handoff', ingest);
+    return () => window.removeEventListener('netpulse-editor-handoff', ingest);
+  }, [toast]);
 
   const updateActiveTab = useCallback(
     (patch: Partial<EditorDocTab>) => {

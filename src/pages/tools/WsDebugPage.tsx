@@ -118,7 +118,7 @@ export const WsDebugPage: React.FC = () => {
           <strong style={{ fontSize: 13 }}>收发日志 ({logs.length})</strong>
           {logs.length > 0 && <button type="button" className="btn btn-sm btn-sq" onClick={() => setLogs([])}><Trash2 size={13} /> 清空</button>}
         </div>
-        <div className="code-block" style={{ minHeight: 220, maxHeight: 420 }}>
+        <div className="code-block io-h-tall" style={{ overflowY: 'auto' }}>
           {logs.length === 0 ? '暂无消息日志' : logs.map((l) => (
             <div key={l.id} style={{ color: l.dir === 'tx' ? 'var(--accent)' : l.dir === 'rx' ? 'var(--ok)' : 'var(--muted)' }}>
               [{l.time}] {l.dir === 'tx' ? '→ TX ' : l.dir === 'rx' ? '← RX ' : '• SYS'} {l.text}

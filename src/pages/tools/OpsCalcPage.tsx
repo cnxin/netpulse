@@ -1,5 +1,9 @@
 import React, { useMemo, useState } from 'react';
+import { Copy, FilePenLine, Trash2 } from 'lucide-react';
+import { useApp } from '../../context/AppContext';
+import { copyText } from '../../utils/format';
 import { formatConfig, parseConfig, parseCron, type ConfigFormat } from '../../utils/neteng';
+import { writeEditorHandoff } from '../../utils/terminalHelpers';
 import { Banner, CopyButton, PageHeader, Pill } from '../../components/ui';
 
 const CRON_PRESETS = [
@@ -27,6 +31,7 @@ function fmtLocal(d: Date): string {
 }
 
 export const OpsCalcPage: React.FC = () => {
+  const { toast, navigate } = useApp();
   const [tab, setTab] = useState<'cron' | 'convert'>('cron');
   const [cronExpr, setCronExpr] = useState('*/15 9-18 * * 1-5');
   const [srcFmt, setSrcFmt] = useState<ConfigFormat>('yaml');
@@ -149,24 +154,79 @@ export const OpsCalcPage: React.FC = () => {
             {converted.out && <CopyButton text={converted.out} label="复制结果" toastMsg="已复制转换结果" />}
           </div>
 
-          <div className="grid-2">
-            <div>
-              <label className="label">输入 ({srcFmt.toUpperCase()})</label>
+          <div className="io-split">
+            <div className="io-pane io-h-tall">
+              <div className="io-pane-head">
+                <div className="io-pane-title">
+                  <span className="io-pane-dot" />
+                  <span>输入 ({srcFmt.toUpperCase()})</span>
+                  <span className="io-pane-meta">
+                    {srcText ? srcText.split('\n').length : 0} 行 · {srcText.length} 字
+                  </span>
+                </div>
+                <div className="io-pane-actions">
+                  <button
+                    type="button"
+                    className="io-pane-btn"
+                    onClick={async () => {
+                      if (srcText && (await copyText(srcText))) toast('已复制输入内容');
+                    }}
+                  >
+                    <Copy size={11} /> 复制
+                  </button>
+                  <button type="button" className="io-pane-btn" onClick={() => setSrcText('')}>
+                    <Trash2 size={11} /> 清空
+                  </button>
+                </div>
+              </div>
               <textarea
-                className="textarea mono"
-                rows={13}
+                className="io-textarea mono"
                 value={srcText}
                 onChange={(e) => setSrcText(e.target.value)}
+                placeholder={`粘贴 ${srcFmt.toUpperCase()} 配置文本...`}
               />
             </div>
-            <div>
-              <label className="label">输出 ({dstFmt.toUpperCase()})</label>
+
+            <div className="io-pane io-h-tall">
+              <div className="io-pane-head">
+                <div className="io-pane-title">
+                  <span className="io-pane-dot ok" />
+                  <span>输出 ({dstFmt.toUpperCase()})</span>
+                  <span className="io-pane-meta">
+                    {converted.out ? `${converted.out.split('\n').length} 行 · ${converted.out.length} 字` : '0 行'}
+                  </span>
+                </div>
+                <div className="io-pane-actions">
+                  <button
+                    type="button"
+                    className="io-pane-btn"
+                    disabled={!converted.out}
+                    onClick={async () => {
+                      if (converted.out && (await copyText(converted.out))) toast('已复制转换结果');
+                    }}
+                  >
+                    <Copy size={11} /> 复制结果
+                  </button>
+                  <button
+                    type="button"
+                    className="io-pane-btn accent"
+                    disabled={!converted.out}
+                    onClick={() => {
+                      if (!converted.out) return;
+                      writeEditorHandoff(converted.out, `converted.${dstFmt}`);
+                      navigate('/tools/text-editor', { newTab: true });
+                    }}
+                  >
+                    <FilePenLine size={11} /> 送入编辑器
+                  </button>
+                </div>
+              </div>
               {converted.error ? (
-                <Banner tone="err">{converted.error}</Banner>
+                <div style={{ padding: 10 }}>
+                  <Banner tone="err">{converted.error}</Banner>
+                </div>
               ) : (
-                <pre className="code-block mono" style={{ minHeight: 274, margin: 0, overflow: 'auto' }}>
-                  {converted.out || '—'}
-                </pre>
+                <pre className="io-pre mono">{converted.out || '—'}</pre>
               )}
             </div>
           </div>

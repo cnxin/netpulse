@@ -805,8 +805,7 @@ export const TopologyPage: React.FC = () => {
                 粘贴邻居命令回显（支持多次逐台粘贴自动拼接成全网拓扑，双端互报自动去重合并）
               </label>
               <textarea
-                className="textarea mono"
-                rows={6}
+                className="textarea mono io-h-compact"
                 value={pasteText}
                 onChange={(e) => setPasteText(e.target.value)}
                 placeholder={'粘贴 display lldp neighbor-information list / display lldp neighbor brief / show cdp neighbors detail 等输出...'}

@@ -1300,8 +1300,7 @@ export const ProbePage: React.FC = () => {
               </div>
             </div>
             <textarea
-              className="textarea mono"
-              style={{ minHeight: 96 }}
+              className="textarea mono io-h-compact"
               value={multiInput}
               onChange={(e) => setMultiInput(e.target.value)}
               disabled={running}

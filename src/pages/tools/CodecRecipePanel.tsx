@@ -19,7 +19,7 @@ import {
 } from '@dnd-kit/sortable';
 import { CSS } from '@dnd-kit/utilities';
 import { restrictToVerticalAxis } from '@dnd-kit/modifiers';
-import { GripVertical } from 'lucide-react';
+import { Copy, FilePenLine, GripVertical, Trash2 } from 'lucide-react';
 import { toast as sonnerToast } from 'sonner';
 import {
   defaultRecipeParams,
@@ -31,7 +31,9 @@ import {
   type RecipeStep,
   type SavedRecipe,
 } from '../../utils/codecRecipe';
-import { Banner, CopyButton, Pill } from '../../components/ui';
+import { copyText } from '../../utils/format';
+import { writeEditorHandoff } from '../../utils/terminalHelpers';
+import { Banner, Pill } from '../../components/ui';
 import { Tooltip } from '../../components/Tooltip';
 import { useApp } from '../../context/AppContext';
 
@@ -159,7 +161,7 @@ const SortableStepCard: React.FC<SortableStepCardProps> = ({
 };
 
 export const CodecRecipePanel: React.FC = () => {
-  const { toast } = useApp();
+  const { toast, navigate } = useApp();
   const seqRef = useRef(1);
   const [input, setInput] = useState('eyJhcHAiOiJOZXRQdWxzZSIsInZlcnNpb24iOiIxLjMuMCIsIm1vZGUiOiJvZmZsaW5lIn0%3D');
   const [steps, setSteps] = useState<RecipeStep[]>(() => RECIPE_PRESETS[0].steps.map((s) => ({ ...s, params: { ...s.params } })));
@@ -291,21 +293,33 @@ export const CodecRecipePanel: React.FC = () => {
   const activeDragIndex = activeDragId ? steps.findIndex((x) => x.id === activeDragId) : -1;
   const activeDragStep = activeDragIndex >= 0 ? steps[activeDragIndex] : null;
 
+  const inputLines = input ? input.split('\n').length : 0;
+  const outputLines = result.output ? result.output.split('\n').length : 0;
+
   return (
-    <div className="stack">
-      <div className="card stack">
-        <div className="row-wrap" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
-          <div>
-            <strong>多步骤编解码配方管道</strong>
-            <div style={{ fontSize: 12, color: 'var(--muted)' }}>18 个纯离线可串联算子（含原生 Gzip 4 MB 安全上限、拖拽重排与逐步报错定位）</div>
+    <div className="stack" style={{ gap: 10 }}>
+      {/* Top Compact Preset & Saved Recipes Bar */}
+      <div className="card stack" style={{ gap: 8, padding: '12px 14px' }}>
+        <div className="row-wrap" style={{ justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+          <div className="row-wrap" style={{ alignItems: 'center', gap: 6 }}>
+            <strong style={{ fontSize: 13.5 }}>多步骤编解码配方管道</strong>
+            <span style={{ fontSize: 12, color: 'var(--muted)' }}>
+              18 个纯离线算子 · 拖拽重排 · 实时预览
+            </span>
           </div>
-          <div className="row-wrap">
-            <button type="button" className={`chip${autoRun ? ' active' : ''}`} onClick={() => setAutoRun((v) => !v)}>自动执行</button>
-            {!autoRun && <button type="button" className="btn btn-cta btn-sm" onClick={() => execute(input, steps)}>执行管道</button>}
+          <div className="row-wrap" style={{ gap: 6 }}>
+            <button type="button" className={`chip${autoRun ? ' active' : ''}`} onClick={() => setAutoRun((v) => !v)}>
+              自动执行
+            </button>
+            {!autoRun && (
+              <button type="button" className="btn btn-cta btn-sm" onClick={() => execute(input, steps)}>
+                执行管道
+              </button>
+            )}
           </div>
         </div>
 
-        <div className="row-wrap" style={{ alignItems: 'center' }}>
+        <div className="row-wrap" style={{ alignItems: 'center', gap: 6 }}>
           <span style={{ fontSize: 12, color: 'var(--muted)' }}>预设：</span>
           {RECIPE_PRESETS.map((p) => (
             <button key={p.id} type="button" className="chip" onClick={() => applyPreset(p)}>{p.name}</button>
@@ -313,7 +327,7 @@ export const CodecRecipePanel: React.FC = () => {
         </div>
 
         {saved.length > 0 && (
-          <div className="row-wrap" style={{ alignItems: 'center' }}>
+          <div className="row-wrap" style={{ alignItems: 'center', gap: 6 }}>
             <span style={{ fontSize: 12, color: 'var(--muted)' }}>已保存：</span>
             {saved.map((r) => (
               <span key={r.id} className="row-wrap" style={{ gap: 2 }}>
@@ -323,82 +337,155 @@ export const CodecRecipePanel: React.FC = () => {
             ))}
           </div>
         )}
-
-        <label className="label">输入文本</label>
-        <textarea className="textarea mono" style={{ minHeight: 84 }} value={input} onChange={(e) => setInput(e.target.value)} />
       </div>
 
-      <div className="card stack">
-        <div className="row-wrap" style={{ alignItems: 'center' }}>
-          <strong>流水线步骤 ({steps.length})</strong>
-          <select className="select select-sm" style={{ width: 220 }} value={nextOp} onChange={(e) => setNextOp(e.target.value)}>
-            {RECIPE_OPS.map((m) => <option key={m.id} value={m.id}>[{m.category}] {m.label}</option>)}
-          </select>
-          <button type="button" className="btn btn-sm btn-sq" onClick={addStep}>+ 添加步骤</button>
-          {steps.length > 0 && <button type="button" className="btn btn-sm btn-sq" onClick={() => setSteps([])}>清空步骤</button>}
-          <input
-            className="input input-sm"
-            style={{ width: 150 }}
-            value={recipeName}
-            onChange={(e) => setRecipeName(e.target.value)}
-            placeholder="配方名（保存）"
-          />
-          <button type="button" className="btn btn-sm btn-sq" onClick={saveCurrent}>保存配方</button>
-        </div>
+      {/* CyberChef-Style 2-Column Desktop Workbench: Left Steps | Right Full-Height Input + Output */}
+      <div className="recipe-workbench">
+        <div className="card recipe-col-steps" style={{ gap: 10 }}>
+          <div className="row-wrap" style={{ alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+            <strong style={{ fontSize: 13.5 }}>流水线步骤 ({steps.length})</strong>
+            {steps.length > 0 && (
+              <button type="button" className="btn btn-sm btn-sq" onClick={() => setSteps([])}>
+                清空步骤
+              </button>
+            )}
+          </div>
 
-        {steps.length === 0 ? (
-          <div style={{ fontSize: 12, color: 'var(--muted)' }}>暂无步骤，输出将直接等于输入。</div>
-        ) : (
-          <DndContext
-            sensors={sensors}
-            collisionDetection={closestCenter}
-            modifiers={[restrictToVerticalAxis]}
-            onDragStart={handleDragStart}
-            onDragEnd={handleDragEnd}
-            onDragCancel={() => setActiveDragId(null)}
-          >
-            <SortableContext items={steps.map((s) => s.id)} strategy={verticalListSortingStrategy}>
-              <div className="stack" style={{ gap: 8 }}>
-                {steps.map((s, i) => (
-                  <SortableStepCard
-                    key={s.id}
-                    step={s}
-                    index={i}
-                    total={steps.length}
-                    trace={result.traces[i]}
-                    onUpdate={(patch) => updateStep(i, patch)}
-                    onSetParam={(k, v) => setParam(i, k, v)}
-                    onMove={(delta) => moveStep(i, delta)}
-                    onRemove={() => removeStep(i)}
-                  />
-                ))}
+          <div className="row-wrap" style={{ alignItems: 'center', gap: 6 }}>
+            <select className="select select-sm" style={{ flex: '1 1 170px' }} value={nextOp} onChange={(e) => setNextOp(e.target.value)}>
+              {RECIPE_OPS.map((m) => <option key={m.id} value={m.id}>[{m.category}] {m.label}</option>)}
+            </select>
+            <button type="button" className="btn btn-cta btn-sm" onClick={addStep}>+ 添加步骤</button>
+          </div>
+
+          <div className="recipe-steps-scroll">
+            {steps.length === 0 ? (
+              <div style={{ fontSize: 12, color: 'var(--muted)', padding: '14px 4px' }}>
+                暂无步骤，输出将直接等于输入。从上方选择算子并点击「+ 添加步骤」即可串联。
               </div>
-            </SortableContext>
-            <DragOverlay>
-              {activeDragStep ? (
-                <div className="np-sortable-overlay row" style={{ gap: 8 }}>
-                  <GripVertical size={14} style={{ color: 'var(--accent)' }} />
-                  <Pill mono sq>#{activeDragIndex + 1}</Pill>
-                  <strong style={{ fontSize: 13 }}>{recipeOpLabel(activeDragStep.op)}</strong>
-                </div>
-              ) : null}
-            </DragOverlay>
-          </DndContext>
-        )}
-      </div>
+            ) : (
+              <DndContext
+                sensors={sensors}
+                collisionDetection={closestCenter}
+                modifiers={[restrictToVerticalAxis]}
+                onDragStart={handleDragStart}
+                onDragEnd={handleDragEnd}
+                onDragCancel={() => setActiveDragId(null)}
+              >
+                <SortableContext items={steps.map((s) => s.id)} strategy={verticalListSortingStrategy}>
+                  <div className="stack" style={{ gap: 8 }}>
+                    {steps.map((s, i) => (
+                      <SortableStepCard
+                        key={s.id}
+                        step={s}
+                        index={i}
+                        total={steps.length}
+                        trace={result.traces[i]}
+                        onUpdate={(patch) => updateStep(i, patch)}
+                        onSetParam={(k, v) => setParam(i, k, v)}
+                        onMove={(delta) => moveStep(i, delta)}
+                        onRemove={() => removeStep(i)}
+                      />
+                    ))}
+                  </div>
+                </SortableContext>
+                <DragOverlay>
+                  {activeDragStep ? (
+                    <div className="np-sortable-overlay row" style={{ gap: 8 }}>
+                      <GripVertical size={14} style={{ color: 'var(--accent)' }} />
+                      <Pill mono sq>#{activeDragIndex + 1}</Pill>
+                      <strong style={{ fontSize: 13 }}>{recipeOpLabel(activeDragStep.op)}</strong>
+                    </div>
+                  ) : null}
+                </DragOverlay>
+              </DndContext>
+            )}
+          </div>
 
-      <div className="card stack">
-        {result.error && <Banner tone="err">{result.error}</Banner>}
-        <div className="row-wrap" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
-          <label className="label" style={{ margin: 0 }}>输出结果</label>
-          <div className="row-wrap">
-            <button type="button" className="btn btn-sm btn-sq" onClick={() => setInput(result.output)}>回填输入</button>
-            <CopyButton text={result.output} label="复制输出" toastMsg="已复制管道输出" />
+          <div className="row-wrap" style={{ alignItems: 'center', gap: 6, paddingTop: 8, borderTop: '1px solid var(--border)' }}>
+            <input
+              className="input input-sm"
+              style={{ flex: '1 1 130px' }}
+              value={recipeName}
+              onChange={(e) => setRecipeName(e.target.value)}
+              placeholder="输入配方名保存当前步骤..."
+            />
+            <button type="button" className="btn btn-sm btn-sq" onClick={saveCurrent}>保存配方</button>
           </div>
         </div>
-        <pre className="code-block" style={{ margin: 0, maxHeight: 280, overflow: 'auto', borderColor: result.ok ? undefined : 'var(--err)' }}>
-          {result.output || '（空）'}
-        </pre>
+
+        <div className="recipe-col-io">
+          <div className="io-pane">
+            <div className="io-pane-head">
+              <div className="io-pane-title">
+                <span className="io-pane-dot" />
+                <span>输入文本</span>
+                <span className="io-pane-meta">{inputLines} 行 · {input.length} 字</span>
+              </div>
+              <div className="io-pane-actions">
+                <button
+                  type="button"
+                  className="io-pane-btn"
+                  onClick={async () => {
+                    if (input && (await copyText(input))) toast('已复制输入文本');
+                  }}
+                >
+                  <Copy size={11} /> 复制
+                </button>
+                <button type="button" className="io-pane-btn" onClick={() => setInput('')}>
+                  <Trash2 size={11} /> 清空
+                </button>
+              </div>
+            </div>
+            <textarea
+              className="io-textarea mono"
+              value={input}
+              onChange={(e) => setInput(e.target.value)}
+              placeholder="粘贴待处理的原始数据（支持多行日志、Base64、URL、JSON 等）..."
+            />
+          </div>
+
+          <div className="io-pane" style={{ borderColor: result.ok ? undefined : 'var(--err)' }}>
+            <div className="io-pane-head">
+              <div className="io-pane-title">
+                <span className={`io-pane-dot ${result.ok ? 'ok' : 'warn'}`} />
+                <span>实时输出结果</span>
+                <span className="io-pane-meta">{outputLines} 行 · {result.output.length} 字</span>
+              </div>
+              <div className="io-pane-actions">
+                <button type="button" className="io-pane-btn" onClick={() => setInput(result.output)}>
+                  回填输入
+                </button>
+                <button
+                  type="button"
+                  className="io-pane-btn"
+                  onClick={async () => {
+                    if (result.output && (await copyText(result.output))) toast('已复制管道输出');
+                  }}
+                >
+                  <Copy size={11} /> 复制输出
+                </button>
+                <button
+                  type="button"
+                  className="io-pane-btn accent"
+                  onClick={() => {
+                    if (!result.output) return;
+                    writeEditorHandoff(result.output, 'recipe-output.txt');
+                    navigate('/tools/text-editor', { newTab: true });
+                  }}
+                >
+                  <FilePenLine size={11} /> 送入编辑器
+                </button>
+              </div>
+            </div>
+            {result.error && (
+              <div style={{ padding: '8px 10px 0' }}>
+                <Banner tone="err">{result.error}</Banner>
+              </div>
+            )}
+            <pre className="io-pre mono">{result.output || '（空）'}</pre>
+          </div>
+        </div>
       </div>
     </div>
   );

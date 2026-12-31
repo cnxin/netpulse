@@ -221,7 +221,7 @@ export const ConfigDiffPage: React.FC = () => {
                 <button type="button" className="btn btn-sm btn-sq" onClick={() => { setBefore(''); setBeforeName('before.cfg'); }}>清空</button>
               </div>
             </div>
-            <textarea className="textarea mono" rows={9} value={before} onChange={(e) => { setBefore(e.target.value); setExpandedFolds(new Set()); }} placeholder="粘贴、打开或拖拽变更前配置文件到此..." />
+            <textarea className="textarea mono io-h-compact" value={before} onChange={(e) => { setBefore(e.target.value); setExpandedFolds(new Set()); }} placeholder="粘贴、打开或拖拽变更前配置文件到此..." />
           </FileDropZone>
           <FileDropZone
             className="card"
@@ -237,7 +237,7 @@ export const ConfigDiffPage: React.FC = () => {
                 <button type="button" className="btn btn-sm btn-sq" onClick={() => { setAfter(''); setAfterName('after.cfg'); }}>清空</button>
               </div>
             </div>
-            <textarea className="textarea mono" rows={9} value={after} onChange={(e) => { setAfter(e.target.value); setExpandedFolds(new Set()); }} placeholder="粘贴、打开或拖拽变更后配置文件到此..." />
+            <textarea className="textarea mono io-h-compact" value={after} onChange={(e) => { setAfter(e.target.value); setExpandedFolds(new Set()); }} placeholder="粘贴、打开或拖拽变更后配置文件到此..." />
           </FileDropZone>
         </div>
       )}
@@ -287,7 +287,15 @@ export const ConfigDiffPage: React.FC = () => {
         {visible.length === 0 ? (
           <div className="empty-state">两份配置在当前过滤规则下完全一致。</div>
         ) : (
-          <div className="mono" style={{ fontSize: 12.2, lineHeight: 1.55, overflow: 'auto', maxHeight: 560 }}>
+          <div
+            className="mono"
+            style={{
+              fontSize: 12.2,
+              lineHeight: 1.55,
+              overflow: 'auto',
+              maxHeight: showInputs ? 'clamp(360px, calc(100vh - 450px), 660px)' : 'clamp(460px, calc(100vh - 250px), 860px)',
+            }}
+          >
             {visible.map((item, idx) => {
               if (item.type === 'fold') {
                 return (

@@ -5,7 +5,7 @@ export const LATEST_RELEASE_API_URL = `https://api.github.com/repos/${REPO_SLUG}
 export const APP_VERSION =
   typeof __NETPULSE_VERSION__ === 'string' && __NETPULSE_VERSION__.trim()
     ? __NETPULSE_VERSION__
-    : 'v3.7.0';
+    : 'v3.7.1';
 export const WEB_VERSION = APP_VERSION;
 export const CLIENT_VERSION = APP_VERSION;
 

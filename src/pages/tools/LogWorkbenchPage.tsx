@@ -1221,36 +1221,40 @@ export const LogWorkbenchPage: React.FC = () => {
             )}
 
             {/* Strictly Aligned Dual-Pane Editor & Preview */}
-            <div className="grid-2" style={{ gap: 14, alignItems: 'stretch' }}>
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 8, minWidth: 0 }}>
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, minHeight: 32 }}>
-                  <label className="label" style={{ margin: 0 }}>配置模板</label>
-                  <span className="mono" style={{ fontSize: 11.5, color: 'var(--muted)', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
+            <div className="io-split">
+              <div className="io-pane io-h-tall">
+                <div className="io-pane-head">
+                  <div className="io-pane-title">
+                    <span className="io-pane-dot" />
+                    <span>配置模板</span>
+                  </div>
+                  <span className="io-pane-meta" style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
                     变量：{genMode === 'range' ? '{i} {i0} {hex} {vlan} {ip}' : '{i} {i0} {c1} {c2} {c3}'}
                   </span>
                 </div>
                 <textarea
-                  className="textarea mono"
-                  style={{ height: 340, minHeight: 340, margin: 0, resize: 'vertical' }}
+                  className="io-textarea mono"
                   value={genTemplate}
                   onChange={(e) => setGenTemplate(e.target.value)}
                 />
               </div>
 
-              <div style={{ display: 'flex', flexDirection: 'column', gap: 8, minWidth: 0 }}>
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, minHeight: 32 }}>
-                  <label className="label" style={{ margin: 0 }}>
-                    实时预览（共 {genResult.itemCount} 段）
-                  </label>
-                  <CopyButton text={genResult.output} label="复制脚本" />
+              <div className="io-pane io-h-tall">
+                <div className="io-pane-head">
+                  <div className="io-pane-title">
+                    <span className="io-pane-dot ok" />
+                    <span>实时预览（共 {genResult.itemCount} 段）</span>
+                  </div>
+                  <div className="io-pane-actions">
+                    <CopyButton text={genResult.output} label="复制脚本" />
+                  </div>
                 </div>
                 {genResult.error ? (
-                  <Banner tone="err">{genResult.error}</Banner>
+                  <div style={{ padding: 10 }}>
+                    <Banner tone="err">{genResult.error}</Banner>
+                  </div>
                 ) : (
-                  <pre
-                    className="code-block"
-                    style={{ height: 340, minHeight: 340, maxHeight: 340, overflowY: 'auto', margin: 0 }}
-                  >
+                  <pre className="io-pre mono">
                     {genResult.output.split('\n').map((line, i) => (
                       <div key={i}>
                         <HighlightedLine text={line} enabled />
@@ -1432,24 +1436,31 @@ export const LogWorkbenchPage: React.FC = () => {
 
             {cleanResult.error && <Banner tone="err">{cleanResult.error}</Banner>}
 
-            <div className="grid-2">
-              <div>
-                <label className="label">原始文本（终端录制日志 / display arp / MAC 表 / ACL）</label>
+            <div className="io-split">
+              <div className="io-pane io-h-tall">
+                <div className="io-pane-head">
+                  <div className="io-pane-title">
+                    <span className="io-pane-dot" />
+                    <span>原始文本（终端日志 / ARP / MAC / ACL）</span>
+                  </div>
+                </div>
                 <textarea
-                  className="textarea mono"
-                  style={{ minHeight: 240 }}
+                  className="io-textarea mono"
                   value={cleanInput}
                   onChange={(e) => setCleanInput(e.target.value)}
                 />
               </div>
-              <div>
-                <div className="row" style={{ justifyContent: 'space-between', marginBottom: 6 }}>
-                  <label className="label" style={{ margin: 0 }}>清洗与转换结果</label>
-                  <CopyButton text={cleanResult.output} label="复制结果" />
+              <div className="io-pane io-h-tall">
+                <div className="io-pane-head">
+                  <div className="io-pane-title">
+                    <span className="io-pane-dot ok" />
+                    <span>清洗与转换结果</span>
+                  </div>
+                  <div className="io-pane-actions">
+                    <CopyButton text={cleanResult.output} label="复制结果" />
+                  </div>
                 </div>
-                <pre className="code-block" style={{ minHeight: 240, maxHeight: 380, overflowY: 'auto' }}>
-                  {cleanResult.output}
-                </pre>
+                <pre className="io-pre mono">{cleanResult.output}</pre>
               </div>
             </div>
           </div>

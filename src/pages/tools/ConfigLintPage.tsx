@@ -193,8 +193,7 @@ export const ConfigLintPage: React.FC = () => {
         </div>
         {!collapsed && (
           <textarea
-            className="textarea mono"
-            style={{ minHeight: 160 }}
+            className={`textarea mono${result ? ' io-h-compact' : ' io-h-med'}`}
             value={config}
             onChange={(e) => setConfig(e.target.value)}
             placeholder="粘贴或拖拽 display current-configuration / show running-config..."

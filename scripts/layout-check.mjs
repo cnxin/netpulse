@@ -437,6 +437,9 @@ async function main() {
       '#/tools/log-workbench',
       '#/tools/cutover-clock',
       '#/tools/text-editor',
+      '#/tools/codec/base64',
+      '#/tools/codec/recipe',
+      '#/tools/regex',
       '#/extensions',
       '#/settings',
     ];
@@ -692,6 +695,64 @@ async function main() {
     })()`);
     assert.equal(fsToolboxCheck.hasWide, true, 'Toolbox should use .content-wide tier');
     assert.ok(fsToolboxCheck.w >= 1280 && fsToolboxCheck.w <= 1410, `Expected wide Toolbox ~1400px, got ${fsToolboxCheck.w}px`);
+
+    // Verify v3.7.1 Codec Base64, Recipe 2-col workbench & Regex viewport-adaptive I/O panes on 1920x1080
+    await waitForRouteSettled(cdp.evaluate, '#/tools/codec/base64');
+    const fsCodecCheck = await cdp.evaluate(`(async () => {
+      const content = document.querySelector('.content-wrap');
+      const hasFull = Boolean(content?.classList.contains('content-full'));
+      const railH = Math.round(document.querySelector('.io-tabs-rail')?.getBoundingClientRect().height ?? 0);
+      const paneHeights = Array.from(document.querySelectorAll('.io-pane')).map((el) =>
+        Math.round(el.getBoundingClientRect().height),
+      );
+      const expandBtn = Array.from(document.querySelectorAll('button')).find((b) =>
+        b.textContent?.includes('放大单栏'),
+      );
+      expandBtn?.click();
+      await new Promise((r) => setTimeout(r, 120));
+      const panesAfterExpand = document.querySelectorAll('.io-pane').length;
+      const expandedH = Math.round(document.querySelector('.io-pane')?.getBoundingClientRect().height ?? 0);
+      const overflow = document.documentElement.scrollWidth > window.innerWidth + 1;
+      return { hasFull, railH, paneHeights, panesAfterExpand, expandedH, overflow };
+    })()`);
+    assert.equal(fsCodecCheck.hasFull, true, 'CodecPage should use .content-full on desktop');
+    assert.ok(fsCodecCheck.railH > 0 && fsCodecCheck.railH <= 42, `Codec tab rail wrapped beyond 1 row (${fsCodecCheck.railH}px)`);
+    assert.equal(fsCodecCheck.paneHeights.length, 2, `Expected 2 Base64 I/O panes, got ${fsCodecCheck.paneHeights.length}`);
+    for (const h of fsCodecCheck.paneHeights) {
+      assert.ok(h >= 500, `Base64 I/O pane too short on 1080p fullscreen (${h}px < 500px)`);
+    }
+    assert.equal(fsCodecCheck.panesAfterExpand, 1, 'Clicking single-pane expand should focus 1 pane');
+    assert.ok(fsCodecCheck.expandedH >= 560, `Expanded single pane should fill screen (${fsCodecCheck.expandedH}px)`);
+    assert.equal(fsCodecCheck.overflow, false, 'Codec Base64 caused horizontal overflow on 1920x1080');
+
+    await waitForRouteSettled(cdp.evaluate, '#/tools/codec/recipe');
+    const fsRecipeCheck = await cdp.evaluate(`(() => {
+      const steps = document.querySelector('.recipe-col-steps')?.getBoundingClientRect();
+      const io = document.querySelector('.recipe-col-io')?.getBoundingClientRect();
+      const overflow = document.documentElement.scrollWidth > window.innerWidth + 1;
+      return {
+        sideBySide: Boolean(steps && io && steps.right <= io.left + 2),
+        ioHeight: io ? Math.round(io.height) : 0,
+        overflow,
+      };
+    })()`);
+    assert.equal(fsRecipeCheck.sideBySide, true, 'Recipe Pipeline should render side-by-side 2-column workbench on 1920x1080');
+    assert.ok(fsRecipeCheck.ioHeight >= 540, `Recipe I/O column too short on 1080p (${fsRecipeCheck.ioHeight}px < 540px)`);
+    assert.equal(fsRecipeCheck.overflow, false, 'Recipe Pipeline caused horizontal overflow');
+
+    await waitForRouteSettled(cdp.evaluate, '#/tools/regex');
+    const fsRegexCheck = await cdp.evaluate(`(() => {
+      const paneHeights = Array.from(document.querySelectorAll('.io-pane')).map((el) =>
+        Math.round(el.getBoundingClientRect().height),
+      );
+      const overflow = document.documentElement.scrollWidth > window.innerWidth + 1;
+      return { paneHeights, overflow };
+    })()`);
+    assert.equal(fsRegexCheck.paneHeights.length, 2, 'RegexPage should render 2 adaptive I/O panes');
+    for (const h of fsRegexCheck.paneHeights) {
+      assert.ok(h >= 500, `Regex I/O pane too short on 1080p fullscreen (${h}px < 500px)`);
+    }
+    assert.equal(fsRegexCheck.overflow, false, 'RegexPage caused horizontal overflow');
 
     assert.equal(
       cdp.exceptions.length,

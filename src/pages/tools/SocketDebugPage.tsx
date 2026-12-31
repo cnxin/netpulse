@@ -186,8 +186,7 @@ export const SocketDebugPage: React.FC = () => {
         </div>
 
         <textarea
-          className="textarea mono"
-          style={{ minHeight: 110 }}
+          className="textarea mono io-h-compact"
           value={payload}
           onChange={(e) => setPayload(e.target.value)}
           placeholder={payloadIsHex ? '输入十六进制字节，如 48 65 6C 6C 6F（留空则仅接收服务端 Banner）' : '输入要发送的文本报文（留空则仅连接读取 Banner）'}
@@ -221,7 +220,7 @@ export const SocketDebugPage: React.FC = () => {
                     <CopyButton text={out} label="复制响应" />
                   </div>
                 </div>
-                <pre className="code-block" style={{ maxHeight: 280 }}>
+                <pre className="code-block" style={{ maxHeight: 'clamp(280px, 42vh, 560px)' }}>
                   {out || '(服务端未返回数据或读取超时)'}
                 </pre>
               </div>

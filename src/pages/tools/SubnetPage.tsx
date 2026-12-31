@@ -214,17 +214,31 @@ export const SubnetPage: React.FC = () => {
       )}
 
       {tab === 'agg' && (
-        <div className="grid-2">
-          <div className="card">
-            <label className="label">输入待聚合的 IPv4 / CIDR（每行一条）</label>
-            <textarea className="textarea mono" style={{ minHeight: 160 }} value={aggIn} onChange={(e) => setAggIn(e.target.value)} />
-          </div>
-          <div className="card">
-            <div className="row" style={{ justifyContent: 'space-between', marginBottom: 8 }}>
-              <label className="label" style={{ margin: 0 }}>最小精确汇总结果</label>
-              {agg.cidrs && <CopyButton text={agg.cidrs.join('\n')} label="复制" />}
+        <div className="io-split">
+          <div className="io-pane io-h-med">
+            <div className="io-pane-head">
+              <div className="io-pane-title">
+                <span className="io-pane-dot" />
+                <span>输入待聚合的 IPv4 / CIDR（每行一条）</span>
+              </div>
             </div>
-            {agg.error ? <Banner tone="err">{agg.error}</Banner> : <pre className="code-block" style={{ minHeight: 160 }}>{agg.cidrs!.join('\n')}</pre>}
+            <textarea className="io-textarea mono" value={aggIn} onChange={(e) => setAggIn(e.target.value)} />
+          </div>
+          <div className="io-pane io-h-med">
+            <div className="io-pane-head">
+              <div className="io-pane-title">
+                <span className="io-pane-dot ok" />
+                <span>最小精确汇总结果</span>
+              </div>
+              <div className="io-pane-actions">
+                {agg.cidrs && <CopyButton text={agg.cidrs.join('\n')} label="复制" />}
+              </div>
+            </div>
+            {agg.error ? (
+              <div style={{ padding: 10 }}><Banner tone="err">{agg.error}</Banner></div>
+            ) : (
+              <pre className="io-pre mono">{agg.cidrs!.join('\n')}</pre>
+            )}
           </div>
         </div>
       )}
@@ -252,8 +266,7 @@ export const SubnetPage: React.FC = () => {
               )}
             </div>
             <textarea
-              className="textarea mono"
-              style={{ minHeight: 140 }}
+              className="textarea mono io-h-compact"
               value={overlapIn}
               onChange={(e) => setOverlapIn(e.target.value)}
             />
@@ -333,11 +346,11 @@ export const SubnetPage: React.FC = () => {
             <div className="grid-2" style={{ marginBottom: 10 }}>
               <div>
                 <label className="label">总池基础网段（每行一条）</label>
-                <textarea className="textarea mono" style={{ minHeight: 96 }} value={subBaseIn} onChange={(e) => setSubBaseIn(e.target.value)} />
+                <textarea className="textarea mono io-h-compact" value={subBaseIn} onChange={(e) => setSubBaseIn(e.target.value)} />
               </div>
               <div>
                 <label className="label">已使用 / 待排除子网（每行一条）</label>
-                <textarea className="textarea mono" style={{ minHeight: 96 }} value={subExclIn} onChange={(e) => setSubExclIn(e.target.value)} />
+                <textarea className="textarea mono io-h-compact" value={subExclIn} onChange={(e) => setSubExclIn(e.target.value)} />
               </div>
             </div>
             {subtractRes.error ? (
@@ -351,7 +364,7 @@ export const SubnetPage: React.FC = () => {
                     剩余可用：{subtractRes.remainingAddresses.toLocaleString()}（{subtractRes.remainingCidrs.length} 段）
                   </span>
                 </div>
-                <pre className="code-block" style={{ minHeight: 72 }}>
+                <pre className="code-block" style={{ minHeight: 130, maxHeight: 320 }}>
                   {subtractRes.remainingCidrs.length > 0 ? subtractRes.remainingCidrs.join('\n') : '（已全部分配，无剩余网段）'}
                 </pre>
               </div>
@@ -462,19 +475,27 @@ export const SubnetPage: React.FC = () => {
               </div>
             )}
 
-            <div className="grid-2">
-              <div>
-                <label className="label">输入原始 IP / CIDR / 掩码 / 反掩码列表（每行一条）</label>
-                <textarea className="textarea mono" style={{ minHeight: 200 }} value={batchIn} onChange={(e) => setBatchIn(e.target.value)} />
-              </div>
-              <div>
-                <div className="row" style={{ justifyContent: 'space-between', marginBottom: 6 }}>
-                  <label className="label" style={{ margin: 0 }}>批量输出结果</label>
-                  <CopyButton text={batchRes.outputLines.join('\n')} label="复制全部" />
+            <div className="io-split">
+              <div className="io-pane io-h-med">
+                <div className="io-pane-head">
+                  <div className="io-pane-title">
+                    <span className="io-pane-dot" />
+                    <span>输入原始 IP / CIDR / 掩码列表（每行一条）</span>
+                  </div>
                 </div>
-                <pre className="code-block" style={{ minHeight: 200, maxHeight: 340, overflowY: 'auto' }}>
-                  {batchRes.outputLines.join('\n')}
-                </pre>
+                <textarea className="io-textarea mono" value={batchIn} onChange={(e) => setBatchIn(e.target.value)} />
+              </div>
+              <div className="io-pane io-h-med">
+                <div className="io-pane-head">
+                  <div className="io-pane-title">
+                    <span className="io-pane-dot ok" />
+                    <span>批量输出结果</span>
+                  </div>
+                  <div className="io-pane-actions">
+                    <CopyButton text={batchRes.outputLines.join('\n')} label="复制全部" />
+                  </div>
+                </div>
+                <pre className="io-pre mono">{batchRes.outputLines.join('\n')}</pre>
               </div>
             </div>
           </div>

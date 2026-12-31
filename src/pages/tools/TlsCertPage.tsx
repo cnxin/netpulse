@@ -171,8 +171,7 @@ export const TlsCertPage: React.FC = () => {
         ) : (
           <div className="stack">
             <textarea
-              className="textarea mono"
-              style={{ minHeight: 110 }}
+              className="textarea mono io-h-compact"
               value={batchInput}
               onChange={(e) => setBatchInput(e.target.value)}
               placeholder="每行一个域名（可带端口，如 example.com:8443）"

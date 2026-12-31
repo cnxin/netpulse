@@ -232,7 +232,13 @@ export const ApiDebugPage: React.FC = () => {
         {tab === 'params' && renderKv(params, setParams, '参数名', '参数值')}
         {tab === 'headers' && renderKv(headers, setHeaders, 'Header 名称', '值')}
         {tab === 'body' && (
-          <textarea className="textarea mono" style={{ minHeight: 130 }} value={body} onChange={(e) => setBody(e.target.value)} placeholder="JSON 或文本请求体" />
+          <textarea
+            className="textarea mono"
+            style={{ height: 'clamp(190px, 26vh, 360px)' }}
+            value={body}
+            onChange={(e) => setBody(e.target.value)}
+            placeholder="JSON 或文本请求体"
+          />
         )}
         {tab === 'auth' && (
           <div className="stack">
@@ -273,7 +279,12 @@ export const ApiDebugPage: React.FC = () => {
             </div>
           </div>
           {respTab === 'body' ? (
-            <pre className="code-block" style={{ maxHeight: 420 }}>{resp.pretty || '(空响应体)'}</pre>
+            <pre
+              className="code-block"
+              style={{ minHeight: 220, maxHeight: 'clamp(360px, calc(100vh - 360px), 720px)' }}
+            >
+              {resp.pretty || '(空响应体)'}
+            </pre>
           ) : (
             <div className="table-wrap">
               <table className="np-table">

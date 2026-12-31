@@ -1,4 +1,8 @@
 import React, { useMemo, useState } from 'react';
+import { ChevronDown, ChevronUp, Copy, FilePenLine, Trash2 } from 'lucide-react';
+import { useApp } from '../../context/AppContext';
+import { copyText } from '../../utils/format';
+import { writeEditorHandoff } from '../../utils/terminalHelpers';
 import { Banner, CopyButton, PageHeader, Pill } from '../../components/ui';
 
 const TEMPLATES = [
@@ -15,10 +19,12 @@ const TEMPLATES = [
 const FLAGS = ['g', 'i', 'm', 's', 'u'] as const;
 
 export const RegexPage: React.FC = () => {
+  const { toast, navigate } = useApp();
   const [pattern, setPattern] = useState(TEMPLATES[0].pat);
   const [flags, setFlags] = useState<string>('g');
   const [text, setText] = useState(TEMPLATES[0].sample);
   const [replacement, setReplacement] = useState('[$&]');
+  const [showReplace, setShowReplace] = useState(false);
 
   const toggleFlag = (f: string) => {
     setFlags((prev) => (prev.includes(f) ? prev.replace(f, '') : `${prev}${f}`));
@@ -62,6 +68,9 @@ export const RegexPage: React.FC = () => {
     return nodes;
   }, [result, text]);
 
+  const textLines = text ? text.split('\n').length : 0;
+  const matchedListText = result.matches.map((m) => m.text).join('\n');
+
   return (
     <div className="stack">
       <PageHeader title="正则表达式测试器" subtitle="实时三色高亮匹配、捕获组拆解、替换预览与常用模板库" back badge={<Pill tone="ok">纯离线</Pill>} />
@@ -85,30 +94,99 @@ export const RegexPage: React.FC = () => {
           <Pill tone={result.error ? 'err' : result.matches.length > 0 ? 'ok' : 'neutral'} sq>
             {result.error ? '语法错误' : `${result.matches.length} 处匹配`}
           </Pill>
+          <button
+            type="button"
+            className="btn btn-sm btn-sq"
+            onClick={() => setShowReplace((v) => !v)}
+          >
+            {showReplace ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
+            {showReplace ? '收起替换预览' : '展开替换预览'}
+          </button>
         </div>
       </div>
 
       {result.error && <Banner tone="err">{result.error}</Banner>}
 
-      <div className="grid-2">
-        <div className="card">
-          <label className="label">待匹配文本</label>
-          <textarea className="textarea mono" style={{ minHeight: 150 }} value={text} onChange={(e) => setText(e.target.value)} />
+      <div className="io-split">
+        <div className={`io-pane ${showReplace ? 'io-h-med' : 'io-h-tall'}`}>
+          <div className="io-pane-head">
+            <div className="io-pane-title">
+              <span className="io-pane-dot" />
+              <span>待匹配文本</span>
+              <span className="io-pane-meta">{textLines} 行 · {text.length} 字</span>
+            </div>
+            <div className="io-pane-actions">
+              <button
+                type="button"
+                className="io-pane-btn"
+                onClick={async () => {
+                  if (text && (await copyText(text))) toast('已复制待匹配文本');
+                }}
+              >
+                <Copy size={11} /> 复制
+              </button>
+              <button type="button" className="io-pane-btn" onClick={() => setText('')}>
+                <Trash2 size={11} /> 清空
+              </button>
+            </div>
+          </div>
+          <textarea
+            className="io-textarea mono"
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+            placeholder="粘贴日志、配置文件或待匹配的多行文本..."
+          />
         </div>
-        <div className="card">
-          <label className="label">实时高亮结果</label>
-          <pre className="code-block" style={{ minHeight: 150 }}>{highlighted}</pre>
+
+        <div className={`io-pane ${showReplace ? 'io-h-med' : 'io-h-tall'}`}>
+          <div className="io-pane-head">
+            <div className="io-pane-title">
+              <span className="io-pane-dot ok" />
+              <span>实时高亮结果</span>
+              <span className="io-pane-meta">{result.matches.length} 处命中</span>
+            </div>
+            <div className="io-pane-actions">
+              <button
+                type="button"
+                className="io-pane-btn"
+                disabled={result.matches.length === 0}
+                onClick={async () => {
+                  if (matchedListText && (await copyText(matchedListText))) {
+                    toast(`已提取并复制 ${result.matches.length} 项匹配内容`);
+                  }
+                }}
+              >
+                <Copy size={11} /> 提取匹配项
+              </button>
+              <button
+                type="button"
+                className="io-pane-btn accent"
+                disabled={result.matches.length === 0}
+                onClick={() => {
+                  writeEditorHandoff(matchedListText, 'regex-matches.txt');
+                  navigate('/tools/text-editor', { newTab: true });
+                }}
+              >
+                <FilePenLine size={11} /> 送入编辑器
+              </button>
+            </div>
+          </div>
+          <pre className="io-pre mono">{highlighted}</pre>
         </div>
       </div>
 
-      <div className="card">
-        <div className="row-wrap" style={{ justifyContent: 'space-between', marginBottom: 8 }}>
-          <label className="label" style={{ margin: 0 }}>替换模板（支持 $&amp;、$1、$2）</label>
-          <CopyButton text={result.replaced} label="复制替换结果" />
+      {showReplace && (
+        <div className="card stack" style={{ gap: 10 }}>
+          <div className="row-wrap" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
+            <label className="label" style={{ margin: 0 }}>替换模板（支持 $&amp;、$1、$2）</label>
+            <CopyButton text={result.replaced} label="复制替换结果" />
+          </div>
+          <input className="input mono" value={replacement} onChange={(e) => setReplacement(e.target.value)} />
+          <div className="io-pane" style={{ height: 'clamp(160px, 24vh, 300px)' }}>
+            <pre className="io-pre mono">{result.replaced}</pre>
+          </div>
         </div>
-        <input className="input mono" value={replacement} onChange={(e) => setReplacement(e.target.value)} />
-        <pre className="code-block" style={{ marginTop: 10 }}>{result.replaced}</pre>
-      </div>
+      )}
 
       {result.matches.length > 0 && (
         <div className="card card-tight">

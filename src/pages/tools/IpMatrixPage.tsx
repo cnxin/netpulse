@@ -300,8 +300,7 @@ export const IpMatrixPage: React.FC = () => {
             <div style={{ gridColumn: '1 / -1' }}>
               <label className="label">多行目标 / CSV 资产清单（格式：ip,名称,分组，支持 # 注释）</label>
               <textarea
-                className="textarea mono"
-                style={{ minHeight: 84 }}
+                className="textarea mono io-h-compact"
                 value={rawSpec}
                 onChange={(e) => {
                   userEditedRef.current = true;

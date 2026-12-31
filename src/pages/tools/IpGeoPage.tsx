@@ -46,7 +46,7 @@ export const IpGeoPage: React.FC = () => {
 
       <div className="card">
         <label className="label">输入 IP 地址（支持换行 / 逗号 / 空格分隔）</label>
-        <textarea className="textarea mono" style={{ minHeight: 88 }} value={input} onChange={(e) => setInput(e.target.value)} />
+        <textarea className="textarea mono io-h-compact" value={input} onChange={(e) => setInput(e.target.value)} />
         <div className="row-wrap" style={{ marginTop: 10, justifyContent: 'space-between' }}>
           <button type="button" className="btn btn-sm btn-sq" onClick={() => void querySelf()} disabled={loading}>
             填入本机公网 IP

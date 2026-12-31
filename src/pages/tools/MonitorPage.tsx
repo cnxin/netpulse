@@ -1,9 +1,80 @@
 import React, { useMemo, useState } from 'react';
-import { BellRing, Play, Plus, RefreshCw, Send, Square, Trash2, Volume2 } from 'lucide-react';
+import {
+  DndContext,
+  KeyboardSensor,
+  PointerSensor,
+  closestCenter,
+  useSensor,
+  useSensors,
+  type DragEndEvent,
+} from '@dnd-kit/core';
+import {
+  SortableContext,
+  arrayMove,
+  sortableKeyboardCoordinates,
+  useSortable,
+  verticalListSortingStrategy,
+} from '@dnd-kit/sortable';
+import { restrictToVerticalAxis } from '@dnd-kit/modifiers';
+import { CSS } from '@dnd-kit/utilities';
+import { BellRing, GripVertical, Play, Plus, RefreshCw, Send, Square, Trash2, Volume2 } from 'lucide-react';
 import { playPingCue, speakPingAnnouncement } from '../../utils/audioCue';
-import { useApp } from '../../context/AppContext';
+import { useApp, type MonitorTargetState } from '../../context/AppContext';
 import { isTauriNative, nativeBridge, type MonitorTargetInput } from '../../services/nativeBridge';
 import { Banner, CopyButton, PageHeader, Pill, StatBox } from '../../components/ui';
+
+const SortableMonitorRow: React.FC<{
+  target: MonitorTargetInput;
+  st?: MonitorTargetState;
+  onRemove: () => void;
+}> = ({ target: t, st, onRemove }) => {
+  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id: t.id });
+  return (
+    <tr
+      ref={setNodeRef}
+      style={{
+        transform: CSS.Translate.toString(transform),
+        transition,
+        opacity: isDragging ? 0.48 : 1,
+        background: isDragging ? 'var(--accent-soft)' : undefined,
+      }}
+    >
+      <td style={{ width: 28, paddingRight: 0 }}>
+        <button
+          type="button"
+          className="np-drag-handle"
+          style={{ width: 22, height: 24 }}
+          title="按住上下拖拽调整监控优先级顺序"
+          aria-label={`拖拽排序 ${t.name}`}
+          {...attributes}
+          {...listeners}
+        >
+          <GripVertical size={13} />
+        </button>
+      </td>
+      <td style={{ fontWeight: 600 }}>{t.name}</td>
+      <td><Pill sq mono>{t.kind.toUpperCase()}</Pill></td>
+      <td className="mono">{t.target}{t.port ? `:${t.port}` : ''}</td>
+      <td>
+        {!st || st.lastOk === null ? (
+          <Pill sq>待检</Pill>
+        ) : st.lastOk ? (
+          <Pill tone="ok" sq>{st.lastStatus}</Pill>
+        ) : (
+          <Pill tone="err" sq>{st.lastStatus}（连败 {st.consecutiveFails}）</Pill>
+        )}
+      </td>
+      <td className="num mono" style={{ fontWeight: 700 }}>{st?.lastRttMs != null ? `${st.lastRttMs} ms` : '—'}</td>
+      <td className="num mono">{st ? `${st.totalChecks - st.failedChecks}/${st.totalChecks}` : '0/0'}</td>
+      <td className="mono" style={{ fontSize: 11.5, color: 'var(--muted)' }}>{st?.lastCheckedAt ?? '—'}</td>
+      <td>
+        <button type="button" className="icon-btn" style={{ width: 28, height: 28 }} onClick={onRemove} aria-label="删除目标">
+          <Trash2 size={13} />
+        </button>
+      </td>
+    </tr>
+  );
+};
 
 export const MonitorPage: React.FC = () => {
   const native = isTauriNative();
@@ -27,6 +98,20 @@ export const MonitorPage: React.FC = () => {
   const [newTarget, setNewTarget] = useState('');
   const [newPort, setNewPort] = useState('443');
   const [testingWebhook, setTestingWebhook] = useState(false);
+
+  const rowSensors = useSensors(
+    useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
+    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
+  );
+
+  const handleTargetDragEnd = (ev: DragEndEvent) => {
+    const { active, over } = ev;
+    if (!over || active.id === over.id) return;
+    const oldIdx = monitorTargets.findIndex((t) => t.id === String(active.id));
+    const newIdx = monitorTargets.findIndex((t) => t.id === String(over.id));
+    if (oldIdx < 0 || newIdx < 0) return;
+    setMonitorTargets(arrayMove(monitorTargets, oldIdx, newIdx));
+  };
 
   const addTarget = () => {
     const clean = newTarget.trim();
@@ -192,49 +277,40 @@ export const MonitorPage: React.FC = () => {
 
       <div className="card card-tight">
         <div className="table-wrap">
-          <table className="np-table">
-            <thead>
-              <tr>
-                <th>监控项</th>
-                <th>类型</th>
-                <th>目标</th>
-                <th>状态</th>
-                <th className="num">延迟</th>
-                <th className="num">成功/总次</th>
-                <th>最近检测</th>
-                <th />
-              </tr>
-            </thead>
-            <tbody>
-              {monitorTargets.map((t) => {
-                const st = monitorStates[t.id];
-                return (
-                  <tr key={t.id}>
-                    <td style={{ fontWeight: 600 }}>{t.name}</td>
-                    <td><Pill sq mono>{t.kind.toUpperCase()}</Pill></td>
-                    <td className="mono">{t.target}{t.port ? `:${t.port}` : ''}</td>
-                    <td>
-                      {!st || st.lastOk === null ? (
-                        <Pill sq>待检</Pill>
-                      ) : st.lastOk ? (
-                        <Pill tone="ok" sq>{st.lastStatus}</Pill>
-                      ) : (
-                        <Pill tone="err" sq>{st.lastStatus}（连败 {st.consecutiveFails}）</Pill>
-                      )}
-                    </td>
-                    <td className="num mono" style={{ fontWeight: 700 }}>{st?.lastRttMs != null ? `${st.lastRttMs} ms` : '—'}</td>
-                    <td className="num mono">{st ? `${st.totalChecks - st.failedChecks}/${st.totalChecks}` : '0/0'}</td>
-                    <td className="mono" style={{ fontSize: 11.5, color: 'var(--muted)' }}>{st?.lastCheckedAt ?? '—'}</td>
-                    <td>
-                      <button type="button" className="icon-btn" style={{ width: 28, height: 28 }} onClick={() => removeTarget(t.id)} aria-label="删除目标">
-                        <Trash2 size={13} />
-                      </button>
-                    </td>
+          <DndContext
+            sensors={rowSensors}
+            collisionDetection={closestCenter}
+            modifiers={[restrictToVerticalAxis]}
+            onDragEnd={handleTargetDragEnd}
+          >
+            <SortableContext items={monitorTargets.map((t) => t.id)} strategy={verticalListSortingStrategy}>
+              <table className="np-table">
+                <thead>
+                  <tr>
+                    <th style={{ width: 28 }} />
+                    <th>监控项</th>
+                    <th>类型</th>
+                    <th>目标</th>
+                    <th>状态</th>
+                    <th className="num">延迟</th>
+                    <th className="num">成功/总次</th>
+                    <th>最近检测</th>
+                    <th />
                   </tr>
-                );
-              })}
-            </tbody>
-          </table>
+                </thead>
+                <tbody>
+                  {monitorTargets.map((t) => (
+                    <SortableMonitorRow
+                      key={t.id}
+                      target={t}
+                      st={monitorStates[t.id]}
+                      onRemove={() => removeTarget(t.id)}
+                    />
+                  ))}
+                </tbody>
+              </table>
+            </SortableContext>
+          </DndContext>
         </div>
       </div>
 

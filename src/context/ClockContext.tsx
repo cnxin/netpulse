@@ -1,4 +1,5 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { arrayMove } from '@dnd-kit/sortable';
 import { isTauriNative, nativeNtpProbe, type NativeNtpProbeResult } from '../services/nativeBridge';
 import { readStorage, writeStorage } from '../utils/format';
 
@@ -346,6 +347,7 @@ interface ClockContextValue {
   addWorldClock: (tz: string, label?: string) => string | null;
   removeWorldClock: (id: string) => void;
   renameWorldClock: (id: string, label: string) => void;
+  reorderWorldClocks: (fromId: string, toId: string) => void;
   resetWorldClocks: () => void;
 
   countdown: CutoverCountdownState;
@@ -560,6 +562,15 @@ export const ClockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
     setWorldClocks((prev) => prev.map((c) => (c.id === id ? { ...c, label: label.trim() || c.tz } : c)));
   }, []);
 
+  const reorderWorldClocks = useCallback((fromId: string, toId: string) => {
+    setWorldClocks((prev) => {
+      const oldIndex = prev.findIndex((c) => c.id === fromId);
+      const newIndex = prev.findIndex((c) => c.id === toId);
+      if (oldIndex < 0 || newIndex < 0 || oldIndex === newIndex) return prev;
+      return arrayMove(prev, oldIndex, newIndex);
+    });
+  }, []);
+
   const resetWorldClocks = useCallback(() => {
     setWorldClocks(buildDefaultWorldClocks(primaryTz));
   }, [primaryTz]);
@@ -769,6 +780,7 @@ export const ClockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       addWorldClock,
       removeWorldClock,
       renameWorldClock,
+      reorderWorldClocks,
       resetWorldClocks,
       countdown,
       countdownPhase,
@@ -813,6 +825,7 @@ export const ClockProvider: React.FC<{ children: React.ReactNode }> = ({ childre
       addWorldClock,
       removeWorldClock,
       renameWorldClock,
+      reorderWorldClocks,
       resetWorldClocks,
       countdown,
       countdownPhase,

@@ -1,5 +1,23 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  DndContext,
+  KeyboardSensor,
+  PointerSensor,
+  closestCenter,
+  useSensor,
+  useSensors,
+  type DragEndEvent,
+} from '@dnd-kit/core';
+import {
+  SortableContext,
+  arrayMove,
+  horizontalListSortingStrategy,
+  sortableKeyboardCoordinates,
+  useSortable,
+} from '@dnd-kit/sortable';
+import { restrictToHorizontalAxis } from '@dnd-kit/modifiers';
+import { CSS } from '@dnd-kit/utilities';
+import {
   ArrowLeftRight,
   Bookmark,
   ChevronDown,
@@ -125,6 +143,71 @@ function createInitialTabs(): EditorDocTab[] {
   ];
 }
 
+const SortableEditorDocTab: React.FC<{
+  tab: EditorDocTab;
+  isAct: boolean;
+  onActivate: () => void;
+  onClose: () => void;
+}> = ({ tab: t, isAct, onActivate, onClose }) => {
+  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id: t.id });
+  return (
+    <div
+      ref={setNodeRef}
+      {...attributes}
+      {...listeners}
+      role="tab"
+      aria-selected={isAct}
+      onClick={() => {
+        if (!isDragging) onActivate();
+      }}
+      title={`${t.path || t.title}（按住可左右拖拽排序）`}
+      style={{
+        display: 'inline-flex',
+        alignItems: 'center',
+        gap: 6,
+        padding: '6px 10px',
+        borderRadius: '8px 8px 0 0',
+        border: `1px solid ${isDragging ? 'var(--accent)' : 'var(--border)'}`,
+        borderBottom: isAct ? '1px solid var(--surface)' : '1px solid var(--border)',
+        marginBottom: -1,
+        background: isAct ? 'var(--surface)' : 'transparent',
+        color: isAct ? 'var(--ink)' : 'var(--muted)',
+        fontSize: 12.5,
+        fontWeight: isAct ? 600 : 500,
+        cursor: isDragging ? 'grabbing' : 'pointer',
+        whiteSpace: 'nowrap',
+        flexShrink: 0,
+        opacity: isDragging ? 0.55 : 1,
+        transform: CSS.Translate.toString(transform),
+        transition,
+        touchAction: 'none',
+      }}
+    >
+      {t.dirty && <span style={{ color: 'var(--warn)', fontSize: 10 }}>●</span>}
+      <span className="mono">{t.title}</span>
+      <button
+        type="button"
+        onPointerDown={(e) => e.stopPropagation()}
+        onClick={(e) => {
+          e.stopPropagation();
+          onClose();
+        }}
+        style={{
+          border: 0,
+          background: 'transparent',
+          color: 'inherit',
+          cursor: 'pointer',
+          padding: 0,
+          display: 'inline-flex',
+        }}
+        title="关闭文档"
+      >
+        <X size={12} />
+      </button>
+    </div>
+  );
+};
+
 export const TextEditorPage: React.FC = () => {
   const { navigate, toast } = useApp();
   const { isBuiltinEnabled } = usePlugins();
@@ -135,6 +218,22 @@ export const TextEditorPage: React.FC = () => {
 
   const [tabs, setTabs] = useState<EditorDocTab[]>(createInitialTabs);
   const [activeId, setActiveId] = useState<string>(() => tabs[0]?.id ?? '');
+
+  const docTabSensors = useSensors(
+    useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
+    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
+  );
+
+  const handleDocTabDragEnd = (ev: DragEndEvent) => {
+    const { active, over } = ev;
+    if (!over || active.id === over.id) return;
+    setTabs((prev) => {
+      const oldIdx = prev.findIndex((t) => t.id === String(active.id));
+      const newIdx = prev.findIndex((t) => t.id === String(over.id));
+      if (oldIdx < 0 || newIdx < 0) return prev;
+      return arrayMove(prev, oldIdx, newIdx);
+    });
+  };
   const [cursor, setCursor] = useState<EditorCursorInfo>({
     line: 1,
     col: 1,
@@ -765,78 +864,46 @@ export const TextEditorPage: React.FC = () => {
           }}
         />
 
-        {/* 1. Multi-Document Tab Bar */}
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: 4,
-            padding: '5px 10px 0',
-            background: 'var(--surface-2)',
-            borderBottom: '1px solid var(--border)',
-            overflowX: 'auto',
-          }}
+        {/* 1. Multi-Document Tab Bar (Horizontal Drag-to-Reorder) */}
+        <DndContext
+          sensors={docTabSensors}
+          collisionDetection={closestCenter}
+          modifiers={[restrictToHorizontalAxis]}
+          onDragEnd={handleDocTabDragEnd}
         >
-          {tabs.map((t) => {
-            const isAct = t.id === activeTab?.id;
-            return (
-              <div
-                key={t.id}
-                role="tab"
-                aria-selected={isAct}
-                onClick={() => setActiveId(t.id)}
-                title={t.path || t.title}
-                style={{
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: 6,
-                  padding: '6px 10px',
-                  borderRadius: '8px 8px 0 0',
-                  border: '1px solid var(--border)',
-                  borderBottom: isAct ? '1px solid var(--surface)' : '1px solid var(--border)',
-                  marginBottom: -1,
-                  background: isAct ? 'var(--surface)' : 'transparent',
-                  color: isAct ? 'var(--ink)' : 'var(--muted)',
-                  fontSize: 12.5,
-                  fontWeight: isAct ? 600 : 500,
-                  cursor: 'pointer',
-                  whiteSpace: 'nowrap',
-                  flexShrink: 0,
-                }}
+          <SortableContext items={tabs.map((t) => t.id)} strategy={horizontalListSortingStrategy}>
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 4,
+                padding: '5px 10px 0',
+                background: 'var(--surface-2)',
+                borderBottom: '1px solid var(--border)',
+                overflowX: 'auto',
+              }}
+            >
+              {tabs.map((t) => (
+                <SortableEditorDocTab
+                  key={t.id}
+                  tab={t}
+                  isAct={t.id === activeTab?.id}
+                  onActivate={() => setActiveId(t.id)}
+                  onClose={() => handleCloseTab(t.id)}
+                />
+              ))}
+              <button
+                type="button"
+                className="btn btn-sm btn-ghost"
+                style={{ marginBottom: 4 }}
+                onClick={handleNewTab}
+                title="新建空白文档"
               >
-                {t.dirty && <span style={{ color: 'var(--warn)', fontSize: 10 }}>●</span>}
-                <span className="mono">{t.title}</span>
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    handleCloseTab(t.id);
-                  }}
-                  style={{
-                    border: 0,
-                    background: 'transparent',
-                    color: 'inherit',
-                    cursor: 'pointer',
-                    padding: 0,
-                    display: 'inline-flex',
-                  }}
-                  title="关闭文档"
-                >
-                  <X size={12} />
-                </button>
-              </div>
-            );
-          })}
-          <button
-            type="button"
-            className="btn btn-sm btn-ghost"
-            style={{ marginBottom: 4 }}
-            onClick={handleNewTab}
-            title="新建空白文档"
-          >
-            <FilePlus2 size={13} /> 新建
-          </button>
-        </div>
+                <FilePlus2 size={13} /> 新建
+              </button>
+            </div>
+          </SortableContext>
+        </DndContext>
 
         {/* 2. Compact Single-Row IDE Action Toolbar */}
         <div className="ide-toolbar" role="toolbar" aria-label="编辑器工具栏">

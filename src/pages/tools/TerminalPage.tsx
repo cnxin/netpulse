@@ -1,5 +1,24 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
+  DndContext,
+  KeyboardSensor,
+  PointerSensor,
+  closestCenter,
+  useSensor,
+  useSensors,
+  type DragEndEvent,
+} from '@dnd-kit/core';
+import {
+  SortableContext,
+  arrayMove,
+  horizontalListSortingStrategy,
+  rectSortingStrategy,
+  sortableKeyboardCoordinates,
+  useSortable,
+} from '@dnd-kit/sortable';
+import { restrictToHorizontalAxis } from '@dnd-kit/modifiers';
+import { CSS } from '@dnd-kit/utilities';
+import {
   Activity,
   Bookmark,
   Check,
@@ -16,6 +35,7 @@ import {
   Folder,
   FolderOpen,
   FolderPlus,
+  GripVertical,
   HardDrive,
   Home,
   KeyRound,
@@ -130,6 +150,163 @@ interface SavedProfile {
   charset?: TermCharset;
   antiIdleSec?: number;
 }
+
+const SortableProfileChip: React.FC<{
+  profile: SavedProfile;
+  onApply: () => void;
+  onDelete: () => void;
+}> = ({ profile: p, onApply, onDelete }) => {
+  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id: p.id });
+  return (
+    <span
+      ref={setNodeRef}
+      className="chip"
+      title="按住可拖拽排序，点击一键填充连接参数"
+      style={{
+        display: 'inline-flex',
+        alignItems: 'center',
+        gap: 5,
+        paddingRight: 6,
+        opacity: isDragging ? 0.5 : 1,
+        borderColor: isDragging ? 'var(--accent)' : undefined,
+        transform: CSS.Translate.toString(transform),
+        transition,
+        touchAction: 'none',
+      }}
+      {...attributes}
+      {...listeners}
+    >
+      <GripVertical size={11} style={{ color: 'var(--muted)', flexShrink: 0, cursor: 'grab' }} />
+      <button
+        type="button"
+        style={{
+          background: 'none',
+          border: 0,
+          color: 'inherit',
+          cursor: 'pointer',
+          font: 'inherit',
+          padding: 0,
+        }}
+        onClick={() => {
+          if (!isDragging) onApply();
+        }}
+      >
+        <strong style={{ textTransform: 'uppercase', marginRight: 4, fontSize: 10 }}>
+          {p.protocol}
+        </strong>
+        {p.name}
+      </button>
+      <button
+        type="button"
+        aria-label="删除模板"
+        onPointerDown={(e) => e.stopPropagation()}
+        style={{
+          background: 'none',
+          border: 0,
+          color: 'var(--muted)',
+          cursor: 'pointer',
+          padding: 0,
+          display: 'flex',
+        }}
+        onClick={onDelete}
+      >
+        <X size={12} />
+      </button>
+    </span>
+  );
+};
+
+const SortableQuickBtnChip: React.FC<{
+  btn: QuickButton;
+  displayLabel: string;
+  dangerous: boolean;
+  flashed: boolean;
+  isCustom: boolean;
+  quickBtnDirectSend: boolean;
+  onTrigger: () => void;
+  onDelete: () => void;
+}> = ({ btn, displayLabel, dangerous, flashed, isCustom, quickBtnDirectSend, onTrigger, onDelete }) => {
+  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id: btn.id });
+  return (
+    <span
+      ref={setNodeRef}
+      style={{
+        display: 'inline-flex',
+        alignItems: 'center',
+        gap: 4,
+        height: 28,
+        padding: isCustom ? '0 6px 0 8px' : '0 9px 0 7px',
+        borderRadius: 6,
+        fontSize: 12,
+        fontWeight: 500,
+        flexShrink: 0,
+        opacity: isDragging ? 0.5 : 1,
+        transform: CSS.Translate.toString(transform),
+        transition,
+        touchAction: 'none',
+        cursor: isDragging ? 'grabbing' : 'grab',
+        background: flashed ? 'var(--ok-soft)' : 'var(--surface)',
+        border: `1px solid ${
+          isDragging
+            ? 'var(--accent)'
+            : flashed
+              ? 'var(--ok)'
+              : dangerous
+                ? 'var(--warn)'
+                : 'var(--border)'
+        }`,
+        color: flashed
+          ? 'var(--ok)'
+          : dangerous
+            ? 'var(--warn)'
+            : 'var(--ink)',
+      }}
+      title={`${btn.group} · ${!quickBtnDirectSend || dangerous ? '点击先填入命令行' : '点击直接发送'} · 按住可左右拖拽排序\n${btn.command}`}
+      {...attributes}
+      {...listeners}
+    >
+      <GripVertical size={11} style={{ color: 'var(--muted)', opacity: 0.7, flexShrink: 0 }} />
+      <button
+        type="button"
+        style={{
+          background: 'none',
+          border: 0,
+          color: 'inherit',
+          cursor: 'pointer',
+          font: 'inherit',
+          padding: 0,
+          display: 'inline-flex',
+          alignItems: 'center',
+          gap: 4,
+        }}
+        onClick={() => {
+          if (!isDragging) onTrigger();
+        }}
+      >
+        {flashed && <Check size={12} />}
+        {flashed ? '已填入' : displayLabel}
+      </button>
+      {isCustom && (
+        <button
+          type="button"
+          aria-label="删除自定义按钮"
+          onPointerDown={(e) => e.stopPropagation()}
+          style={{
+            background: 'none',
+            border: 0,
+            color: 'var(--muted)',
+            cursor: 'pointer',
+            padding: 0,
+            display: 'flex',
+          }}
+          onClick={onDelete}
+        >
+          <X size={11} />
+        </button>
+      )}
+    </span>
+  );
+};
 
 interface KnownHostEntry {
   endpoint: string;
@@ -548,6 +725,41 @@ export const TerminalPage: React.FC<TerminalPageProps> = ({
   const cmdInputRef = useRef<HTMLInputElement | HTMLTextAreaElement | null>(null);
   const [quickButtons, setQuickButtons] = useState<QuickButton[]>(() => loadQuickButtons());
   const [flashedBtnId, setFlashedBtnId] = useState<string | null>(null);
+
+  const termDndSensors = useSensors(
+    useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
+    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
+  );
+
+  const handleProfileDragEnd = (ev: DragEndEvent) => {
+    const { active, over } = ev;
+    if (!over || active.id === over.id) return;
+    setProfiles((prev) => {
+      const oldIdx = prev.findIndex((p) => p.id === String(active.id));
+      const newIdx = prev.findIndex((p) => p.id === String(over.id));
+      if (oldIdx < 0 || newIdx < 0) return prev;
+      const next = arrayMove(prev, oldIdx, newIdx);
+      saveProfiles(next);
+      return next;
+    });
+  };
+
+  const handleQuickBtnDragEnd = (ev: DragEndEvent) => {
+    const { active, over } = ev;
+    if (!over || active.id === over.id) return;
+    setQuickButtons((prev) => {
+      const oldIdx = prev.findIndex((b) => b.id === String(active.id));
+      const newIdx = prev.findIndex((b) => b.id === String(over.id));
+      if (oldIdx < 0 || newIdx < 0) return prev;
+      const next = arrayMove(prev, oldIdx, newIdx);
+      try {
+        localStorage.setItem(QUICK_BUTTONS_KEY, JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  };
 
   // Highlight rules
   const [highlightRules, setHighlightRules] = useState<HighlightRule[]>(() =>
@@ -2805,48 +3017,24 @@ export const TerminalPage: React.FC<TerminalPageProps> = ({
                 暂无模板，填好主机参数后点击「保存模板」即可归档（不存密码/私钥）。
               </div>
             ) : (
-              <div className="row-wrap" style={{ gap: 6 }}>
-                {visibleProfiles.map((p) => (
-                  <span
-                    key={p.id}
-                    className="chip"
-                    style={{ display: 'inline-flex', alignItems: 'center', gap: 6, paddingRight: 6 }}
-                  >
-                    <button
-                      type="button"
-                      style={{
-                        background: 'none',
-                        border: 0,
-                        color: 'inherit',
-                        cursor: 'pointer',
-                        font: 'inherit',
-                        padding: 0,
-                      }}
-                      onClick={() => applyProfile(p)}
-                    >
-                      <strong style={{ textTransform: 'uppercase', marginRight: 4, fontSize: 10 }}>
-                        {p.protocol}
-                      </strong>
-                      {p.name}
-                    </button>
-                    <button
-                      type="button"
-                      aria-label="删除模板"
-                      style={{
-                        background: 'none',
-                        border: 0,
-                        color: 'var(--muted)',
-                        cursor: 'pointer',
-                        padding: 0,
-                        display: 'flex',
-                      }}
-                      onClick={() => deleteProfile(p.id)}
-                    >
-                      <X size={12} />
-                    </button>
-                  </span>
-                ))}
-              </div>
+              <DndContext
+                sensors={termDndSensors}
+                collisionDetection={closestCenter}
+                onDragEnd={handleProfileDragEnd}
+              >
+                <SortableContext items={visibleProfiles.map((p) => p.id)} strategy={rectSortingStrategy}>
+                  <div className="row-wrap" style={{ gap: 6 }}>
+                    {visibleProfiles.map((p) => (
+                      <SortableProfileChip
+                        key={p.id}
+                        profile={p}
+                        onApply={() => applyProfile(p)}
+                        onDelete={() => deleteProfile(p.id)}
+                      />
+                    ))}
+                  </div>
+                </SortableContext>
+              </DndContext>
             )}
           </div>
         </div>
@@ -4439,99 +4627,55 @@ export const TerminalPage: React.FC<TerminalPageProps> = ({
                   ))}
                 </select>
 
-                <div
-                  style={{
-                    flex: 1,
-                    minWidth: 0,
-                    display: 'flex',
-                    alignItems: 'center',
-                    gap: 5,
-                    overflowX: 'auto',
-                    whiteSpace: 'nowrap',
-                    paddingBottom: 1,
-                  }}
+                <DndContext
+                  sensors={termDndSensors}
+                  collisionDetection={closestCenter}
+                  modifiers={[restrictToHorizontalAxis]}
+                  onDragEnd={handleQuickBtnDragEnd}
                 >
-                  {visibleQuickButtons.map((btn) => {
-                    const dangerous = isDangerousCommand(btn.command);
-                    const flashed = flashedBtnId === btn.id;
-                    const isCustom = btn.id.startsWith('qb_');
-                    const displayLabel =
-                      buttonGroup === '全部' && btn.command !== '\x03'
-                        ? `${btn.group === 'Huawei' ? '华为' : btn.group === 'Cisco' ? '思科' : btn.group}·${btn.label}`
-                        : btn.label;
-                    return (
-                      <span
-                        key={btn.id}
-                        style={{
-                          display: 'inline-flex',
-                          alignItems: 'center',
-                          gap: 4,
-                          height: 28,
-                          padding: isCustom ? '0 6px 0 9px' : '0 9px',
-                          borderRadius: 6,
-                          fontSize: 12,
-                          fontWeight: 500,
-                          flexShrink: 0,
-                          background: flashed ? 'var(--ok-soft)' : 'var(--surface)',
-                          border: `1px solid ${
-                            flashed
-                              ? 'var(--ok)'
-                              : dangerous
-                                ? 'var(--warn)'
-                                : 'var(--border)'
-                          }`,
-                          color: flashed
-                            ? 'var(--ok)'
-                            : dangerous
-                              ? 'var(--warn)'
-                              : 'var(--ink)',
-                        }}
-                        title={`${btn.group} · ${!quickBtnDirectSend || dangerous ? '点击先填入命令行' : '点击直接发送'}\n${btn.command}`}
-                      >
-                        <button
-                          type="button"
-                          style={{
-                            background: 'none',
-                            border: 0,
-                            color: 'inherit',
-                            cursor: 'pointer',
-                            font: 'inherit',
-                            padding: 0,
-                            display: 'inline-flex',
-                            alignItems: 'center',
-                            gap: 4,
-                          }}
-                          onClick={() => void triggerQuickButton(btn)}
-                        >
-                          {flashed && <Check size={12} />}
-                          {flashed ? '已填入' : displayLabel}
-                        </button>
-                        {isCustom && (
-                          <button
-                            type="button"
-                            aria-label="删除自定义按钮"
-                            style={{
-                              background: 'none',
-                              border: 0,
-                              color: 'var(--muted)',
-                              cursor: 'pointer',
-                              padding: 0,
-                              display: 'flex',
-                            }}
-                            onClick={() => {
+                  <SortableContext items={visibleQuickButtons.map((b) => b.id)} strategy={horizontalListSortingStrategy}>
+                    <div
+                      style={{
+                        flex: 1,
+                        minWidth: 0,
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: 5,
+                        overflowX: 'auto',
+                        whiteSpace: 'nowrap',
+                        paddingBottom: 1,
+                      }}
+                    >
+                      {visibleQuickButtons.map((btn) => {
+                        const dangerous = isDangerousCommand(btn.command);
+                        const flashed = flashedBtnId === btn.id;
+                        const isCustom = btn.id.startsWith('qb_');
+                        const displayLabel =
+                          buttonGroup === '全部' && btn.command !== '\x03'
+                            ? `${btn.group === 'Huawei' ? '华为' : btn.group === 'Cisco' ? '思科' : btn.group}·${btn.label}`
+                            : btn.label;
+                        return (
+                          <SortableQuickBtnChip
+                            key={btn.id}
+                            btn={btn}
+                            displayLabel={displayLabel}
+                            dangerous={dangerous}
+                            flashed={flashed}
+                            isCustom={isCustom}
+                            quickBtnDirectSend={quickBtnDirectSend}
+                            onTrigger={() => void triggerQuickButton(btn)}
+                            onDelete={() => {
                               const next = quickButtons.filter((x) => x.id !== btn.id);
                               setQuickButtons(next);
                               localStorage.setItem(QUICK_BUTTONS_KEY, JSON.stringify(next));
                               toast(`已删除快捷按钮「${btn.label}」`);
                             }}
-                          >
-                            <X size={11} />
-                          </button>
-                        )}
-                      </span>
-                    );
-                  })}
-                </div>
+                          />
+                        );
+                      })}
+                    </div>
+                  </SortableContext>
+                </DndContext>
 
                 <div
                   className="row"

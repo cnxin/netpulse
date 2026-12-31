@@ -1,12 +1,36 @@
 import React, { useMemo, useState } from 'react';
 import {
+  DndContext,
+  DragOverlay,
+  KeyboardSensor,
+  PointerSensor,
+  closestCenter,
+  useSensor,
+  useSensors,
+  type DragEndEvent,
+  type DragStartEvent,
+} from '@dnd-kit/core';
+import {
+  SortableContext,
+  arrayMove,
+  rectSortingStrategy,
+  sortableKeyboardCoordinates,
+  useSortable,
+  verticalListSortingStrategy,
+} from '@dnd-kit/sortable';
+import { restrictToVerticalAxis } from '@dnd-kit/modifiers';
+import { CSS } from '@dnd-kit/utilities';
+import {
+  ArrowLeftRight,
   Bell,
   Clock,
   Copy,
   Flag,
   Globe,
+  GripVertical,
   Moon,
   Pause,
+  Pin,
   Play,
   Plus,
   RefreshCw,
@@ -26,13 +50,227 @@ import {
   formatStopwatchDisplay,
   parseCivilInputToUtcMs,
   useClock,
+  type FormattedClockParts,
+  type WorldClockItem,
 } from '../../context/ClockContext';
 import { useApp } from '../../context/AppContext';
 import { PageHeader, Pill } from '../../components/ui';
 import { DateTimePickerButton } from '../../components/DateTimePicker';
 import { AnimatedNumber } from '../../components/AnimatedNumber';
 import { Tooltip } from '../../components/Tooltip';
-import { copyText } from '../../utils/format';
+import { copyText, readStorage, writeStorage } from '../../utils/format';
+
+type ClockSectionId = 'master' | 'timers' | 'world';
+const DEFAULT_CLOCK_SECTIONS: ClockSectionId[] = ['master', 'timers', 'world'];
+const STORAGE_CLOCK_LAYOUT = 'np_v3_clock_layout_v1';
+
+interface SavedClockLayout {
+  sections: ClockSectionId[];
+  timersSwapped: boolean;
+}
+
+function loadClockLayout(): SavedClockLayout {
+  const saved = readStorage<SavedClockLayout | null>(STORAGE_CLOCK_LAYOUT, null);
+  const validSet = new Set<ClockSectionId>(DEFAULT_CLOCK_SECTIONS);
+  if (
+    saved &&
+    Array.isArray(saved.sections) &&
+    saved.sections.length === 3 &&
+    saved.sections.every((s) => validSet.has(s)) &&
+    new Set(saved.sections).size === 3
+  ) {
+    return { sections: saved.sections, timersSwapped: Boolean(saved.timersSwapped) };
+  }
+  return { sections: DEFAULT_CLOCK_SECTIONS, timersSwapped: false };
+}
+
+const SortableClockSection: React.FC<{
+  id: ClockSectionId;
+  children: (handle: React.ReactNode) => React.ReactNode;
+}> = ({ id, children }) => {
+  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id });
+  const handle = (
+    <Tooltip content="按住上下拖拽调整模块顺序">
+      <button
+        type="button"
+        className="np-drag-handle"
+        style={{ width: 22, height: 24, marginLeft: -4 }}
+        aria-label={`拖拽调整模块位置 ${id}`}
+        {...attributes}
+        {...listeners}
+      >
+        <GripVertical size={14} />
+      </button>
+    </Tooltip>
+  );
+  return (
+    <div
+      ref={setNodeRef}
+      className={isDragging ? 'np-sortable-card dragging' : undefined}
+      style={{
+        transform: CSS.Translate.toString(transform),
+        transition,
+        position: 'relative',
+        zIndex: isDragging ? 10 : undefined,
+      }}
+    >
+      {children(handle)}
+    </div>
+  );
+};
+
+const SortableWorldClockCard: React.FC<{
+  item: WorldClockItem;
+  parts: FormattedClockParts;
+  dayRel: string;
+  diffStr: string;
+  isPrimary: boolean;
+  onSetPrimary: () => void;
+  onRemove: () => void;
+}> = ({ item, parts: p, dayRel, diffStr, isPrimary, onSetPrimary, onRemove }) => {
+  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id: item.id });
+
+  return (
+    <div
+      ref={setNodeRef}
+      className={`np-sortable-card${isDragging ? ' dragging' : ''}`}
+      style={{
+        background: 'var(--surface-2)',
+        border: `1px solid ${isPrimary ? 'var(--accent-border)' : 'var(--border)'}`,
+        borderRadius: 12,
+        padding: '12px 14px',
+        display: 'flex',
+        flexDirection: 'column',
+        justifyContent: 'space-between',
+        gap: 6,
+        minWidth: 0,
+        cursor: 'grab',
+        touchAction: 'none',
+        transform: CSS.Transform.toString(transform),
+        transition,
+      }}
+      title="按住拖拽可自由调整世界时钟顺序"
+      {...attributes}
+      {...listeners}
+    >
+      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, minHeight: 26 }}>
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: 4,
+            fontWeight: 700,
+            fontSize: 13.5,
+            overflow: 'hidden',
+            textOverflow: 'ellipsis',
+            whiteSpace: 'nowrap',
+            minWidth: 0,
+          }}
+          title={item.label}
+        >
+          <GripVertical size={13} style={{ color: 'var(--muted)', flexShrink: 0, marginLeft: -3 }} />
+          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{item.label}</span>
+        </div>
+        <div
+          style={{ display: 'inline-flex', alignItems: 'center', gap: 2, flexShrink: 0 }}
+          onPointerDown={(e) => e.stopPropagation()}
+        >
+          <Tooltip content={isPrimary ? '当前已是主时钟时区' : '设为主时钟时区'}>
+            <button
+              type="button"
+              className="icon-btn"
+              style={{
+                width: 24,
+                height: 24,
+                color: isPrimary ? 'var(--accent)' : undefined,
+              }}
+              onClick={onSetPrimary}
+              aria-label={`将 ${item.label} 设为主时钟`}
+            >
+              <Pin size={12} />
+            </button>
+          </Tooltip>
+          <button
+            type="button"
+            className="icon-btn"
+            style={{ width: 24, height: 24 }}
+            onClick={onRemove}
+            title="移除该世界时钟"
+            aria-label={`移除 ${item.label}`}
+          >
+            <Trash2 size={13} />
+          </button>
+        </div>
+      </div>
+
+      <div
+        className="mono"
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: 8,
+          fontSize: 11,
+          lineHeight: 1.3,
+          minHeight: 16,
+        }}
+      >
+        <span
+          style={{
+            color: 'var(--muted)',
+            overflow: 'hidden',
+            textOverflow: 'ellipsis',
+            whiteSpace: 'nowrap',
+            minWidth: 0,
+          }}
+          title={item.tz}
+        >
+          {item.tz}
+        </span>
+        <span style={{ color: 'var(--ink-2)', fontWeight: 600, whiteSpace: 'nowrap', flexShrink: 0 }}>
+          {p.offsetLabel}
+        </span>
+      </div>
+
+      <div
+        className="mono"
+        style={{
+          fontSize: 24,
+          fontWeight: 800,
+          lineHeight: 1.2,
+          fontVariantNumeric: 'tabular-nums',
+          letterSpacing: '0.02em',
+          padding: '2px 0',
+          whiteSpace: 'nowrap',
+        }}
+      >
+        {p.time}
+      </div>
+
+      <div
+        style={{
+          display: 'flex',
+          justifyContent: 'space-between',
+          alignItems: 'center',
+          gap: 6,
+          fontSize: 11.5,
+          color: 'var(--muted)',
+          whiteSpace: 'nowrap',
+        }}
+      >
+        <span className="mono">
+          {p.date} {p.weekday}
+        </span>
+        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
+          <span>
+            {dayRel} ({diffStr})
+          </span>
+          {p.isNight ? <Moon size={12} /> : <Sun size={12} />}
+        </span>
+      </div>
+    </div>
+  );
+};
 
 const DURATION_PRESETS = [
   { label: '30 秒', sec: 30 },
@@ -52,6 +290,48 @@ type SourceTab = 'system' | 'ntp' | 'custom';
 export const CutoverClockPage: React.FC = () => {
   const { toast } = useApp();
   const clock = useClock();
+
+  const [clockLayout, setClockLayout] = useState<SavedClockLayout>(loadClockLayout);
+  const [activeWorldDragId, setActiveWorldDragId] = useState<string | null>(null);
+
+  const dndSensors = useSensors(
+    useSensor(PointerSensor, { activationConstraint: { distance: 6 } }),
+    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
+  );
+
+  const updateClockLayout = (updater: (prev: SavedClockLayout) => SavedClockLayout) => {
+    setClockLayout((prev) => {
+      const next = updater(prev);
+      writeStorage(STORAGE_CLOCK_LAYOUT, next);
+      return next;
+    });
+  };
+
+  const handleSectionDragEnd = (ev: DragEndEvent) => {
+    const { active, over } = ev;
+    if (!over || active.id === over.id) return;
+    updateClockLayout((prev) => {
+      const oldIdx = prev.sections.indexOf(active.id as ClockSectionId);
+      const newIdx = prev.sections.indexOf(over.id as ClockSectionId);
+      if (oldIdx < 0 || newIdx < 0) return prev;
+      return { ...prev, sections: arrayMove(prev.sections, oldIdx, newIdx) };
+    });
+  };
+
+  const handleWorldDragStart = (ev: DragStartEvent) => {
+    setActiveWorldDragId(String(ev.active.id));
+  };
+
+  const handleWorldDragEnd = (ev: DragEndEvent) => {
+    const { active, over } = ev;
+    setActiveWorldDragId(null);
+    if (!over || active.id === over.id) return;
+    clock.reorderWorldClocks(String(active.id), String(over.id));
+  };
+
+  const isCustomLayout =
+    clockLayout.timersSwapped ||
+    clockLayout.sections.some((s, i) => s !== DEFAULT_CLOCK_SECTIONS[i]);
 
   const primaryParts = useMemo(
     () => formatClockInZone(clock.nowUtcMs, clock.primaryTz, clock.use12h),
@@ -299,11 +579,35 @@ export const CutoverClockPage: React.FC = () => {
                 </button>
               </Tooltip>
             )}
+            {isCustomLayout && (
+              <button
+                type="button"
+                className="btn btn-sm btn-sq"
+                onClick={() => {
+                  updateClockLayout(() => ({ sections: DEFAULT_CLOCK_SECTIONS, timersSwapped: false }));
+                  toast('已恢复割接时钟默认模块布局');
+                }}
+              >
+                <RotateCcw size={12} /> 恢复布局
+              </button>
+            )}
           </div>
         }
       />
 
-      {/* Primary Precision Clock + Unified Time Source Bar */}
+      <DndContext
+        sensors={dndSensors}
+        collisionDetection={closestCenter}
+        modifiers={[restrictToVerticalAxis]}
+        onDragEnd={handleSectionDragEnd}
+      >
+        <SortableContext items={clockLayout.sections} strategy={verticalListSortingStrategy}>
+          <div className="stack" style={{ gap: 14 }}>
+            {clockLayout.sections.map((secId) => {
+              if (secId === 'master') {
+                return (
+                  <SortableClockSection key="master" id="master">
+                    {(sectionHandle) => (
       <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
         <div
           style={{
@@ -316,6 +620,7 @@ export const CutoverClockPage: React.FC = () => {
         >
           <div style={{ minWidth: 0 }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 4 }}>
+              {sectionHandle}
               <Clock size={15} style={{ color: 'var(--accent)' }} />
               <span style={{ fontWeight: 700, fontSize: 13.5 }}>{clock.primaryTz}</span>
               <Pill tone="neutral" sq>{primaryParts.offsetLabel}</Pill>
@@ -561,18 +866,38 @@ export const CutoverClockPage: React.FC = () => {
           )}
         </div>
       </div>
+                    )}
+                  </SortableClockSection>
+                );
+              }
 
-      {/* Cutover Countdown + Stopwatch Grid */}
+              if (secId === 'timers') {
+                return (
+                  <SortableClockSection key="timers" id="timers">
+                    {(sectionHandle) => (
       <div className="grid-2" style={{ alignItems: 'stretch' }}>
         {/* Cutover Countdown & Maintenance Window */}
-        <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+        <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 12, order: clockLayout.timersSwapped ? 2 : 1 }}>
           <div className="row-wrap" style={{ justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
             <div className="row" style={{ gap: 7 }}>
+              {!clockLayout.timersSwapped && sectionHandle}
               <Timer size={16} style={{ color: 'var(--accent)' }} />
               <span style={{ fontWeight: 700, fontSize: 15 }}>割接倒计时</span>
               <Pill tone={phaseMeta.tone} sq>{phaseMeta.label}</Pill>
             </div>
-            <div className="seg" role="tablist" aria-label="倒计时模式">
+            <div className="row" style={{ gap: 6 }}>
+              <Tooltip content="左右互换「割接倒计时」与「正向秒表」位置">
+                <button
+                  type="button"
+                  className="icon-btn"
+                  style={{ width: 28, height: 28 }}
+                  onClick={() => updateClockLayout((prev) => ({ ...prev, timersSwapped: !prev.timersSwapped }))}
+                  aria-label="左右互换倒计时与秒表"
+                >
+                  <ArrowLeftRight size={13} />
+                </button>
+              </Tooltip>
+              <div className="seg" role="tablist" aria-label="倒计时模式">
               <button
                 type="button"
                 className={`seg-btn${cdTab === 'target' ? ' active' : ''}`}
@@ -580,13 +905,14 @@ export const CutoverClockPage: React.FC = () => {
               >
                 定点割接
               </button>
-              <button
-                type="button"
-                className={`seg-btn${cdTab === 'duration' ? ' active' : ''}`}
-                onClick={() => setCdTab('duration')}
-              >
-                时长倒计时
-              </button>
+                <button
+                  type="button"
+                  className={`seg-btn${cdTab === 'duration' ? ' active' : ''}`}
+                  onClick={() => setCdTab('duration')}
+                >
+                  时长倒计时
+                </button>
+              </div>
             </div>
           </div>
 
@@ -830,9 +1156,10 @@ export const CutoverClockPage: React.FC = () => {
         </div>
 
         {/* Cutover Stopwatch & Milestones */}
-        <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+        <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 12, order: clockLayout.timersSwapped ? 1 : 2 }}>
           <div className="row-wrap" style={{ justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
             <div className="row" style={{ gap: 7 }}>
+              {clockLayout.timersSwapped && sectionHandle}
               <Flag size={16} style={{ color: 'var(--ok)' }} />
               <span style={{ fontWeight: 700, fontSize: 15 }}>正向秒表与打点</span>
             </div>
@@ -950,14 +1277,29 @@ export const CutoverClockPage: React.FC = () => {
           )}
         </div>
       </div>
+                    )}
+                  </SortableClockSection>
+                );
+              }
 
-      {/* World Clocks Section */}
+              const activeDragWorldItem = activeWorldDragId
+                ? clock.worldClocks.find((w) => w.id === activeWorldDragId) ?? null
+                : null;
+              const activeDragWorldParts = activeDragWorldItem
+                ? formatClockInZone(effectiveWorldUtcMs, activeDragWorldItem.tz, clock.use12h)
+                : null;
+
+              return (
+                <SortableClockSection key="world" id="world">
+                  {(sectionHandle) => (
       <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
         <div className="row-wrap" style={{ justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
           <div className="row" style={{ gap: 8, flexWrap: 'wrap' }}>
+            {sectionHandle}
             <Globe size={16} style={{ color: 'var(--violet)' }} />
             <span style={{ fontWeight: 700, fontSize: 15 }}>世界时间</span>
             <Pill tone="neutral" sq>{clock.worldClocks.length} 个城市</Pill>
+            <span style={{ fontSize: 11.5, color: 'var(--muted)' }}>按住卡片可拖拽换位</span>
             {previewUtcMs !== null && <Pill tone="warn" sq>换算预览中</Pill>}
           </div>
           <button type="button" className="btn btn-sm btn-sq" onClick={clock.resetWorldClocks}>
@@ -1001,131 +1343,65 @@ export const CutoverClockPage: React.FC = () => {
           )}
         </div>
 
-        {/* World Clocks Grid */}
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(228px, 1fr))', gap: 10 }}>
-          {clock.worldClocks.map((item) => {
-            const p = formatClockInZone(effectiveWorldUtcMs, item.tz, clock.use12h);
-            const diffMin = p.offsetMinutes - worldRefParts.offsetMinutes;
-            const diffSign = diffMin > 0 ? '+' : diffMin < 0 ? '-' : '';
-            const absMin = Math.abs(diffMin);
-            const diffStr =
-              diffMin === 0
-                ? '同步'
-                : absMin % 60 === 0
-                  ? `${diffSign}${absMin / 60}h`
-                  : `${diffSign}${Math.floor(absMin / 60)}h${String(absMin % 60).padStart(2, '0')}m`;
-            const dayRel =
-              p.dayKey === worldRefParts.dayKey ? '今日' : p.dayKey > worldRefParts.dayKey ? '次日' : '昨日';
+        {/* World Clocks Grid (Drag-and-Drop Reorderable via dnd-kit) */}
+        <DndContext
+          sensors={dndSensors}
+          collisionDetection={closestCenter}
+          onDragStart={handleWorldDragStart}
+          onDragEnd={handleWorldDragEnd}
+          onDragCancel={() => setActiveWorldDragId(null)}
+        >
+          <SortableContext items={clock.worldClocks.map((c) => c.id)} strategy={rectSortingStrategy}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(228px, 1fr))', gap: 10 }}>
+              {clock.worldClocks.map((item) => {
+                const p = formatClockInZone(effectiveWorldUtcMs, item.tz, clock.use12h);
+                const diffMin = p.offsetMinutes - worldRefParts.offsetMinutes;
+                const diffSign = diffMin > 0 ? '+' : diffMin < 0 ? '-' : '';
+                const absMin = Math.abs(diffMin);
+                const diffStr =
+                  diffMin === 0
+                    ? '同步'
+                    : absMin % 60 === 0
+                      ? `${diffSign}${absMin / 60}h`
+                      : `${diffSign}${Math.floor(absMin / 60)}h${String(absMin % 60).padStart(2, '0')}m`;
+                const dayRel =
+                  p.dayKey === worldRefParts.dayKey ? '今日' : p.dayKey > worldRefParts.dayKey ? '次日' : '昨日';
 
-            return (
-              <div
-                key={item.id}
-                style={{
-                  background: 'var(--surface-2)',
-                  border: '1px solid var(--border)',
-                  borderRadius: 12,
-                  padding: '12px 14px',
-                  display: 'flex',
-                  flexDirection: 'column',
-                  justifyContent: 'space-between',
-                  gap: 6,
-                  minWidth: 0,
-                }}
-              >
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6, minHeight: 26 }}>
-                  <div
-                    style={{
-                      fontWeight: 700,
-                      fontSize: 13.5,
-                      overflow: 'hidden',
-                      textOverflow: 'ellipsis',
-                      whiteSpace: 'nowrap',
-                      minWidth: 0,
+                return (
+                  <SortableWorldClockCard
+                    key={item.id}
+                    item={item}
+                    parts={p}
+                    dayRel={dayRel}
+                    diffStr={diffStr}
+                    isPrimary={item.tz === clock.primaryTz}
+                    onSetPrimary={() => {
+                      clock.setPrimaryTz(item.tz);
+                      toast(`已将「${item.label}」设为主时钟时区`);
                     }}
-                    title={item.label}
-                  >
-                    {item.label}
-                  </div>
-                  <button
-                    type="button"
-                    className="icon-btn"
-                    style={{ width: 26, height: 26, flexShrink: 0 }}
-                    onClick={() => clock.removeWorldClock(item.id)}
-                    title="移除该世界时钟"
-                  >
-                    <Trash2 size={13} />
-                  </button>
+                    onRemove={() => clock.removeWorldClock(item.id)}
+                  />
+                );
+              })}
+            </div>
+          </SortableContext>
+          <DragOverlay>
+            {activeDragWorldItem && activeDragWorldParts ? (
+              <div className="np-sortable-overlay" style={{ width: 240, display: 'flex', flexDirection: 'column', gap: 6 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 5, fontWeight: 700, fontSize: 13.5 }}>
+                  <GripVertical size={13} style={{ color: 'var(--accent)' }} />
+                  <span>{activeDragWorldItem.label}</span>
                 </div>
-
-                <div
-                  className="mono"
-                  style={{
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'space-between',
-                    gap: 8,
-                    fontSize: 11,
-                    lineHeight: 1.3,
-                    minHeight: 16,
-                  }}
-                >
-                  <span
-                    style={{
-                      color: 'var(--muted)',
-                      overflow: 'hidden',
-                      textOverflow: 'ellipsis',
-                      whiteSpace: 'nowrap',
-                      minWidth: 0,
-                    }}
-                    title={item.tz}
-                  >
-                    {item.tz}
-                  </span>
-                  <span style={{ color: 'var(--ink-2)', fontWeight: 600, whiteSpace: 'nowrap', flexShrink: 0 }}>
-                    {p.offsetLabel}
-                  </span>
+                <div className="mono" style={{ fontSize: 11, color: 'var(--muted)' }}>
+                  {activeDragWorldItem.tz} · {activeDragWorldParts.offsetLabel}
                 </div>
-
-                <div
-                  className="mono"
-                  style={{
-                    fontSize: 24,
-                    fontWeight: 800,
-                    lineHeight: 1.2,
-                    fontVariantNumeric: 'tabular-nums',
-                    letterSpacing: '0.02em',
-                    padding: '2px 0',
-                    whiteSpace: 'nowrap',
-                  }}
-                >
-                  {p.time}
-                </div>
-
-                <div
-                  style={{
-                    display: 'flex',
-                    justifyContent: 'space-between',
-                    alignItems: 'center',
-                    gap: 6,
-                    fontSize: 11.5,
-                    color: 'var(--muted)',
-                    whiteSpace: 'nowrap',
-                  }}
-                >
-                  <span className="mono">
-                    {p.date} {p.weekday}
-                  </span>
-                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
-                    <span>
-                      {dayRel} ({diffStr})
-                    </span>
-                    {p.isNight ? <Moon size={12} /> : <Sun size={12} />}
-                  </span>
+                <div className="mono" style={{ fontSize: 22, fontWeight: 800 }}>
+                  {activeDragWorldParts.time}
                 </div>
               </div>
-            );
-          })}
-        </div>
+            ) : null}
+          </DragOverlay>
+        </DndContext>
 
         {/* Add World Clock Form */}
         <div className="row-wrap" style={{ gap: 8, alignItems: 'center', paddingTop: 8, borderTop: '1px solid var(--border)' }}>
@@ -1172,6 +1448,13 @@ export const CutoverClockPage: React.FC = () => {
         </div>
         {addErr && <div style={{ fontSize: 12, color: 'var(--err)' }}>{addErr}</div>}
       </div>
+                  )}
+                </SortableClockSection>
+              );
+            })}
+          </div>
+        </SortableContext>
+      </DndContext>
     </div>
   );
 };

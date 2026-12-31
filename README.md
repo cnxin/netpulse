@@ -13,7 +13,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/cnxin/netpulse/releases/latest"><img src="https://img.shields.io/badge/release-v3.7.1-2563eb?style=flat-square" alt="Release v3.7.1" /></a>
+  <a href="https://github.com/cnxin/netpulse/releases/latest"><img src="https://img.shields.io/badge/release-v3.7.2-2563eb?style=flat-square" alt="Release v3.7.2" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-10b981?style=flat-square" alt="MIT License" /></a>
   <img src="https://img.shields.io/badge/engine-Rust%20%2B%20Tauri%20v2-f97316?style=flat-square" alt="Rust + Tauri v2" />
   <img src="https://img.shields.io/badge/platforms-Win%20%7C%20macOS%20%7C%20Linux%20%7C%20Android%20%7C%20iOS%20%7C%20CLI-6366f1?style=flat-square" alt="Cross-Platform" />
@@ -83,12 +83,12 @@
 
 | 平台 | 交付产物 | 核心特性与说明 |
 | :--- | :--- | :--- |
-| **Windows x64** | `NetPulse-v3.7.1-windows-x64.exe`（绿色单文件）<br />`NetPulse-v3.7.1-windows-x64-setup.exe`（安装包） | 复用系统 WebView2，单文件约 10 MB；支持进程内原子自更新与失败回滚、系统托盘常驻、Npcap 实时抓包与发包 |
-| **macOS Apple Silicon** | `NetPulse-v3.7.1-macos-arm64.zip` | 原生 `.app` 应用包，完整桌面端网络诊断、抓包、终端、托盘通知与大文件拖拽 |
-| **Linux x86_64** | `NetPulse-v3.7.1-linux-amd64.deb`<br />`NetPulse-v3.7.1-linux-x86_64.tar.gz` | 适配 Ubuntu / Debian 及主流桌面发行版，支持 libpcap 抓包与本地文件读写 |
-| **Android arm64** | `NetPulse-v3.7.1-android.apk`（正式签名） | 移动端自适应界面；原生读取网关/DNS/Wi-Fi 链路、SSH 触屏虚拟按键、应用内校验直装升级与浅/深色状态栏自适应 |
-| **iOS arm64** | `NetPulse-v3.7.1-ios-unsigned.ipa` | 无签名 IPA，适用于自签或企业内部测试分发 |
-| **独立 CLI / TUI / MCP** | `netpulse-cli-v3.7.1-{linux-x86_64-musl,linux-aarch64-musl,windows-x64,macos-arm64}` | 零运行时依赖静态二进制；支持 `--json` / `--jsonl` / `--csv`、`netpulse mcp` 只读 MCP 服务、`--rules-file` 与 9 页签全屏 `netpulse tui` |
+| **Windows x64** | `NetPulse-v3.7.2-windows-x64.exe`（绿色单文件）<br />`NetPulse-v3.7.2-windows-x64-setup.exe`（安装包） | 复用系统 WebView2，单文件约 10 MB；支持进程内原子自更新与失败回滚、系统托盘常驻、Npcap 实时抓包与发包 |
+| **macOS Apple Silicon** | `NetPulse-v3.7.2-macos-arm64.zip` | 原生 `.app` 应用包，完整桌面端网络诊断、抓包、终端、托盘通知与大文件拖拽 |
+| **Linux x86_64** | `NetPulse-v3.7.2-linux-amd64.deb`<br />`NetPulse-v3.7.2-linux-x86_64.tar.gz` | 适配 Ubuntu / Debian 及主流桌面发行版，支持 libpcap 抓包与本地文件读写 |
+| **Android arm64** | `NetPulse-v3.7.2-android.apk`（正式签名） | 移动端自适应界面；原生读取网关/DNS/Wi-Fi 链路、SSH 触屏虚拟按键、应用内校验直装升级与浅/深色状态栏自适应 |
+| **iOS arm64** | `NetPulse-v3.7.2-ios-unsigned.ipa` | 无签名 IPA，适用于自签或企业内部测试分发 |
+| **独立 CLI / TUI / MCP** | `netpulse-cli-v3.7.2-{linux-x86_64-musl,linux-aarch64-musl,windows-x64,macos-arm64}` | 零运行时依赖静态二进制；支持 `--json` / `--jsonl` / `--csv`、`netpulse mcp` 只读 MCP 服务、`--rules-file` 与 9 页签全屏 `netpulse tui` |
 
 ---
 

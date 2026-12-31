@@ -1,9 +1,29 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  DndContext,
+  DragOverlay,
+  KeyboardSensor,
+  PointerSensor,
+  closestCenter,
+  useSensor,
+  useSensors,
+  type DragEndEvent,
+  type DragStartEvent,
+} from '@dnd-kit/core';
+import {
+  SortableContext,
+  arrayMove,
+  rectSortingStrategy,
+  sortableKeyboardCoordinates,
+  useSortable,
+} from '@dnd-kit/sortable';
+import { CSS } from '@dnd-kit/utilities';
+import {
   Activity,
   Calculator,
   Compass,
   Globe,
+  GripVertical,
   Pin,
   Radar,
   Search,
@@ -66,11 +86,71 @@ const CatIcon: React.FC<{ id: ModuleId; size?: number }> = ({ id, size = 15 }) =
   }
 };
 
+const SortableNewTabPin: React.FC<{
+  opt: LaunchOption;
+  onPick: () => void;
+}> = ({ opt, onPick }) => {
+  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id: opt.id });
+  return (
+    <button
+      ref={setNodeRef}
+      type="button"
+      className={`tool-card np-sortable-card${isDragging ? ' dragging' : ''}`}
+      style={{
+        textAlign: 'left',
+        cursor: 'pointer',
+        padding: 13,
+        transform: CSS.Transform.toString(transform),
+        transition,
+        touchAction: 'none',
+      }}
+      onClick={() => {
+        if (!isDragging) onPick();
+      }}
+      {...attributes}
+      {...listeners}
+    >
+      <div className="row" style={{ justifyContent: 'space-between', gap: 8 }}>
+        <span className="row" style={{ gap: 8, minWidth: 0 }}>
+          <span className="tool-icon accent" style={{ width: 28, height: 28, borderRadius: 8 }}>
+            {opt.isProbe ? <Activity size={15} /> : <ToolGlyph id={opt.id} size={15} />}
+          </span>
+          <span className="tool-card-title" style={{ fontSize: 13, margin: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={opt.title}>
+            {opt.title}
+          </span>
+        </span>
+        <span className="row" style={{ gap: 4, flexShrink: 0 }}>
+          <Pill sq>{opt.badge}</Pill>
+          <GripVertical size={12} style={{ color: 'var(--muted)', opacity: 0.7 }} />
+        </span>
+      </div>
+      <div className="tool-card-sub" style={{ marginTop: 4 }}>{opt.subtitle}</div>
+    </button>
+  );
+};
+
 export const NewTabPage: React.FC = () => {
-  const { navigate, pinnedToolIds } = useApp();
+  const { navigate, pinnedToolIds, setPinnedToolIds } = useApp();
   const tabScope = useTabScope();
   const [query, setQuery] = useState('');
+  const [activeDragPinId, setActiveDragPinId] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
+
+  const pinSensors = useSensors(
+    useSensor(PointerSensor, { activationConstraint: { distance: 8 } }),
+    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
+  );
+
+  const handlePinDragStart = (ev: DragStartEvent) => setActiveDragPinId(String(ev.active.id));
+  const handlePinDragEnd = (ev: DragEndEvent) => {
+    const { active, over } = ev;
+    setActiveDragPinId(null);
+    if (!over || active.id === over.id) return;
+    const oldIdx = pinnedToolIds.indexOf(String(active.id));
+    const newIdx = pinnedToolIds.indexOf(String(over.id));
+    if (oldIdx < 0 || newIdx < 0) return;
+    setPinnedToolIds(arrayMove(pinnedToolIds, oldIdx, newIdx));
+  };
 
   useEffect(() => {
     if (tabScope?.isActive !== false) {
@@ -176,32 +256,36 @@ export const NewTabPage: React.FC = () => {
         <div className="stack" style={{ gap: 8 }}>
           <div className="row" style={{ gap: 6, fontSize: 12.5, fontWeight: 700, color: 'var(--muted)' }}>
             <Pin size={13} />
-            <span>我固定的常用工具（一秒填入此标签）</span>
+            <span>我固定的常用工具（按住拖拽可调整顺序，点击一秒填入此标签）</span>
           </div>
-          <div className="grid-4">
-            {pinnedOptions.map((opt) => (
-              <button
-                key={opt.id}
-                type="button"
-                className="tool-card"
-                style={{ textAlign: 'left', cursor: 'pointer', padding: 13 }}
-                onClick={() => pickOption(opt)}
-              >
-                <div className="row" style={{ justifyContent: 'space-between', gap: 8 }}>
-                  <span className="row" style={{ gap: 8, minWidth: 0 }}>
-                    <span className="tool-icon accent" style={{ width: 28, height: 28, borderRadius: 8 }}>
-                      {opt.isProbe ? <Activity size={15} /> : <ToolGlyph id={opt.id} size={15} />}
-                    </span>
-                    <span className="tool-card-title" style={{ fontSize: 13, margin: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }} title={opt.title}>
-                      {opt.title}
-                    </span>
-                  </span>
-                  <Pill sq>{opt.badge}</Pill>
-                </div>
-                <div className="tool-card-sub" style={{ marginTop: 4 }}>{opt.subtitle}</div>
-              </button>
-            ))}
-          </div>
+          <DndContext
+            sensors={pinSensors}
+            collisionDetection={closestCenter}
+            onDragStart={handlePinDragStart}
+            onDragEnd={handlePinDragEnd}
+            onDragCancel={() => setActiveDragPinId(null)}
+          >
+            <SortableContext items={pinnedOptions.map((o) => o.id)} strategy={rectSortingStrategy}>
+              <div className="grid-4">
+                {pinnedOptions.map((opt) => (
+                  <SortableNewTabPin key={opt.id} opt={opt} onPick={() => pickOption(opt)} />
+                ))}
+              </div>
+            </SortableContext>
+            <DragOverlay>
+              {activeDragPinId
+                ? (() => {
+                    const dragged = pinnedOptions.find((x) => x.id === activeDragPinId);
+                    if (!dragged) return null;
+                    return (
+                      <div className="np-sortable-overlay" style={{ width: 220 }}>
+                        <strong style={{ fontSize: 13 }}>{dragged.title}</strong>
+                      </div>
+                    );
+                  })()
+                : null}
+            </DragOverlay>
+          </DndContext>
         </div>
       )}
 

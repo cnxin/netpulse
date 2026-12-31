@@ -1,5 +1,24 @@
 import React, { useMemo, useState } from 'react';
 import {
+  DndContext,
+  DragOverlay,
+  KeyboardSensor,
+  PointerSensor,
+  closestCenter,
+  useSensor,
+  useSensors,
+  type DragEndEvent,
+  type DragStartEvent,
+} from '@dnd-kit/core';
+import {
+  SortableContext,
+  arrayMove,
+  rectSortingStrategy,
+  sortableKeyboardCoordinates,
+  useSortable,
+} from '@dnd-kit/sortable';
+import { CSS } from '@dnd-kit/utilities';
+import {
   Activity,
   ArrowLeft,
   ArrowRight,
@@ -7,6 +26,7 @@ import {
   CheckCircle2,
   Download,
   Globe,
+  GripVertical,
   Pin,
   RefreshCw,
   RotateCcw,
@@ -64,6 +84,45 @@ function resolvePinnedEntry(id: string): PinnedCardEntry | null {
   };
 }
 
+const SortableQuickToolCard: React.FC<{
+  entry: PinnedCardEntry;
+  onOpen: () => void;
+}> = ({ entry: t, onOpen }) => {
+  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id: t.id });
+  return (
+    <a
+      ref={setNodeRef}
+      href={`#${t.path}`}
+      className={`tool-card np-sortable-card${isDragging ? ' dragging' : ''}`}
+      style={{
+        transform: CSS.Transform.toString(transform),
+        transition,
+        touchAction: 'none',
+      }}
+      onClick={(e) => {
+        e.preventDefault();
+        if (!isDragging) onOpen();
+      }}
+      {...attributes}
+      {...listeners}
+    >
+      <div className="row" style={{ justifyContent: 'space-between', gap: 6 }}>
+        <span className={`tool-icon ${t.tone}`}>
+          {t.isProbe ? <Activity size={18} /> : <ToolGlyph id={t.id} size={18} />}
+        </span>
+        <div className="row" style={{ gap: 4, alignItems: 'center' }}>
+          <Pill tone={t.mode === 'native' ? 'accent' : t.mode === 'offline' ? 'ok' : 'neutral'} sq>
+            {t.modeLabel}
+          </Pill>
+          <GripVertical size={13} style={{ color: 'var(--muted)', opacity: 0.7 }} />
+        </div>
+      </div>
+      <div className="tool-card-title">{t.title}</div>
+      <div className="tool-card-sub">{t.subtitle}</div>
+    </a>
+  );
+};
+
 export const OverviewPage: React.FC = () => {
   const {
     locale,
@@ -85,6 +144,26 @@ export const OverviewPage: React.FC = () => {
 
   const [pinModalOpen, setPinModalOpen] = useState(false);
   const [pinSearch, setPinSearch] = useState('');
+  const [activeDragPinId, setActiveDragPinId] = useState<string | null>(null);
+
+  const pinSensors = useSensors(
+    useSensor(PointerSensor, { activationConstraint: { distance: 8 } }),
+    useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }),
+  );
+
+  const handlePinDragStart = (ev: DragStartEvent) => {
+    setActiveDragPinId(String(ev.active.id));
+  };
+
+  const handlePinDragEnd = (ev: DragEndEvent) => {
+    const { active, over } = ev;
+    setActiveDragPinId(null);
+    if (!over || active.id === over.id) return;
+    const oldIdx = pinnedToolIds.indexOf(String(active.id));
+    const newIdx = pinnedToolIds.indexOf(String(over.id));
+    if (oldIdx < 0 || newIdx < 0) return;
+    setPinnedToolIds(arrayMove(pinnedToolIds, oldIdx, newIdx));
+  };
 
   const dualStack = Boolean(ipv4 && ipv6);
   const online = Boolean(ipv4 || ipv6);
@@ -303,8 +382,8 @@ export const OverviewPage: React.FC = () => {
           <h2 className="section-title">{tr(locale, '常用工具直达', 'Pinned Quick Tools')}</h2>
           <div className="section-sub">
             {native
-              ? tr(locale, '支持自定义固定工具与顺序 · 按 Ctrl / ⌘ + K 可快速搜工具、IP、域名或端口', 'Pin your favorite tools · Press Ctrl / ⌘ + K for instant command search')
-              : tr(locale, '支持自定义固定常用工具，点击即可打开', 'Customize pinned shortcuts and click to launch')}
+              ? tr(locale, '支持直接按住卡片拖拽换位 · 按 Ctrl / ⌘ + K 可快速搜工具、IP、域名或端口', 'Drag cards to reorder · Press Ctrl / ⌘ + K for instant command search')
+              : tr(locale, '支持直接按住卡片拖拽换位，轻点即可打开', 'Drag cards to reorder or click to launch')}
           </div>
         </div>
         <div className="row-wrap" style={{ gap: 6 }}>
@@ -326,28 +405,40 @@ export const OverviewPage: React.FC = () => {
           </div>
         </div>
       ) : (
-        <div className="grid-4">
-          {quickTools.map((t) => (
-            <a
-              key={t.id}
-              href={`#${t.path}`}
-              className="tool-card"
-              onClick={(e) => {
-                e.preventDefault();
-                navigate(t.path);
-              }}
-            >
-              <div className="row" style={{ justifyContent: 'space-between' }}>
-                <span className={`tool-icon ${t.tone}`}>
-                  {t.isProbe ? <Activity size={18} /> : <ToolGlyph id={t.id} size={18} />}
-                </span>
-                <Pill tone={t.mode === 'native' ? 'accent' : t.mode === 'offline' ? 'ok' : 'neutral'} sq>{t.modeLabel}</Pill>
-              </div>
-              <div className="tool-card-title">{t.title}</div>
-              <div className="tool-card-sub">{t.subtitle}</div>
-            </a>
-          ))}
-        </div>
+        <DndContext
+          sensors={pinSensors}
+          collisionDetection={closestCenter}
+          onDragStart={handlePinDragStart}
+          onDragEnd={handlePinDragEnd}
+          onDragCancel={() => setActiveDragPinId(null)}
+        >
+          <SortableContext items={quickTools.map((t) => t.id)} strategy={rectSortingStrategy}>
+            <div className="grid-4">
+              {quickTools.map((t) => (
+                <SortableQuickToolCard key={t.id} entry={t} onOpen={() => navigate(t.path)} />
+              ))}
+            </div>
+          </SortableContext>
+          <DragOverlay>
+            {activeDragPinId
+              ? (() => {
+                  const dragged = quickTools.find((x) => x.id === activeDragPinId);
+                  if (!dragged) return null;
+                  return (
+                    <div className="np-sortable-overlay" style={{ width: 240, display: 'flex', flexDirection: 'column', gap: 6 }}>
+                      <div className="row" style={{ gap: 8 }}>
+                        <span className={`tool-icon ${dragged.tone}`} style={{ width: 28, height: 28, borderRadius: 8 }}>
+                          {dragged.isProbe ? <Activity size={15} /> : <ToolGlyph id={dragged.id} size={15} />}
+                        </span>
+                        <strong style={{ fontSize: 13 }}>{dragged.title}</strong>
+                      </div>
+                      <div style={{ fontSize: 11.5, color: 'var(--muted)' }}>{dragged.subtitle}</div>
+                    </div>
+                  );
+                })()
+              : null}
+          </DragOverlay>
+        </DndContext>
       )}
 
       {pinModalOpen && (

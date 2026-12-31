@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "NetPulse",
-  "version": "3.7.1",
+  "version": "3.7.2",
   "identifier": "com.cnxin.netpulse",
   "build": {
     "beforeDevCommand": "npm run dev",
@@ -37,7 +37,7 @@
     ],
     "android": {
       "minSdkVersion": 24,
-      "versionCode": 3000171
+      "versionCode": 3000172
     },
     "iOS": {
       "minimumSystemVersion": "15.0",

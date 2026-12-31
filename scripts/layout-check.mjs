@@ -754,6 +754,20 @@ async function main() {
     }
     assert.equal(fsRegexCheck.overflow, false, 'RegexPage caused horizontal overflow');
 
+    // Verify v3.7.2 CutoverClock sortable world clock cards + section drag handles & Overview sortable cards
+    await waitForRouteSettled(cdp.evaluate, '#/tools/cutover-clock');
+    const clockDndCheck = await cdp.evaluate(`(() => {
+      const worldCards = document.querySelectorAll('.np-sortable-card').length;
+      const sectionHandles = document.querySelectorAll('button[aria-label^="拖拽调整模块位置"]').length;
+      const swapBtn = Boolean(document.querySelector('button[aria-label="左右互换倒计时与秒表"]'));
+      const overflow = document.documentElement.scrollWidth > window.innerWidth + 1;
+      return { worldCards, sectionHandles, swapBtn, overflow };
+    })()`);
+    assert.ok(clockDndCheck.worldCards >= 4, `Expected >=4 sortable world clock cards, got ${clockDndCheck.worldCards}`);
+    assert.equal(clockDndCheck.sectionHandles, 3, `Expected 3 clock section drag handles, got ${clockDndCheck.sectionHandles}`);
+    assert.equal(clockDndCheck.swapBtn, true, 'Expected timers left/right swap button on CutoverClockPage');
+    assert.equal(clockDndCheck.overflow, false, 'CutoverClockPage caused horizontal overflow');
+
     assert.equal(
       cdp.exceptions.length,
       0,

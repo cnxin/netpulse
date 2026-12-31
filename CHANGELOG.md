@@ -2,6 +2,16 @@
 
 本文件记录 **NetPulse** 每个版本的变更内容；GitHub Actions 在检测到版本升级时会自动生成对应标签的 GitHub Release 与全平台产物及校验文件。
 
+## v3.9.1 — 2026-12-31
+
+### macOS 应用包完整 Ad-hoc 签名修复、CI 校验门禁与首次打开指引
+- **修复 macOS `.app` 打包签名残缺导致的“已损坏，无法打开”结构缺陷（`.github/workflows/ci-v3.yml`）**：
+  - 修复此前未配置 Apple Developer 证书时 Tauri 打包产物缺失 `_CodeSignature/CodeResources`、仅残留编译器 `linker-signed` 局部签名（触发 `codesign --verify` 报错 `code has no resources but signature indicates they must be present`、`Info.plist=not bound`、`Sealed Resources=none`）的问题；
+  - 在 CI 打包链路新增条件式签名与强制校验门禁：未配置正式证书时自动对完整 `NetPulse.app` 执行 `codesign --force --deep --sign -` 完整 Ad-hoc 封签，并强制校验 `codesign --verify --deep --strict`、断言 `Info.plist` 与 `Sealed Resources` 完整绑定，同时在 `ditto` 压缩为 ZIP 后执行解压回环 `codesign --verify` 验证；
+  - 预留条件式 Apple Developer ID 证书与公证凭据环境变量透传，后续补充 Secrets 即可无缝启用正式公证；新版本 GitHub Release 自动置顶 macOS 首次打开提示。
+- **Web 下载页与中英文文档补充 macOS 无公证首次打开说明（`DesktopPage.tsx` + `README.md` + `README_EN.md`）**：
+  - 下载中心标注 macOS 包当前为 Ad-hoc 自签名状态，并在下载区下方新增首次打开告警横幅与 `xattr -dr com.apple.quarantine /Applications/NetPulse.app` 一键复制按钮；Android `versionCode` 升级至 `3000191`。
+
 ## v3.9.0 — 2026-12-31
 
 ### 运维终端全面升级（借鉴 Pebrel 工作台架构：~/.ssh/config 快搜、多窗格自由拖拽分屏、侧栏会话树、生产色标、Inline 幽灵补全与 SFTP↔编辑器联动）

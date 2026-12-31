@@ -3868,13 +3868,16 @@ export const TerminalPage: React.FC<TerminalPageProps> = ({
               {zenMode && (
                 <button
                   type="button"
-                  className="btn btn-sm"
+                  className="wb-tab-plus"
+                  style={{ width: 26, height: 26, borderRadius: 7 }}
+                  title="新建终端会话"
+                  aria-label="新建终端会话"
                   onClick={() => {
                     setZenMode(false);
                     setShowConnectForm(true);
                   }}
                 >
-                  <Plus size={12} /> 新建
+                  <Plus size={14} />
                 </button>
               )}
             </div>

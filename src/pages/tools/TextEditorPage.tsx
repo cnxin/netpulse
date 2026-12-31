@@ -26,12 +26,12 @@ import {
   Columns2,
   Copy,
   FileCode2,
-  FilePlus2,
   FoldVertical,
   FolderOpen,
   GitCompareArrows,
   Hash,
   ListOrdered,
+  Plus,
   Puzzle,
   Redo2,
   Replace,
@@ -167,7 +167,8 @@ const SortableEditorDocTab: React.FC<{
         display: 'inline-flex',
         alignItems: 'center',
         gap: 6,
-        padding: '6px 10px',
+        height: 32,
+        padding: '0 10px',
         borderRadius: '8px 8px 0 0',
         border: `1px solid ${isDragging ? 'var(--accent)' : 'var(--border)'}`,
         borderBottom: isAct ? '1px solid var(--surface)' : '1px solid var(--border)',
@@ -176,6 +177,7 @@ const SortableEditorDocTab: React.FC<{
         color: isAct ? 'var(--ink)' : 'var(--muted)',
         fontSize: 12.5,
         fontWeight: isAct ? 600 : 500,
+        boxSizing: 'border-box',
         cursor: isDragging ? 'grabbing' : 'pointer',
         whiteSpace: 'nowrap',
         flexShrink: 0,
@@ -906,11 +908,13 @@ export const TextEditorPage: React.FC = () => {
         >
           <SortableContext items={tabs.map((t) => t.id)} strategy={horizontalListSortingStrategy}>
             <div
+              role="tablist"
+              aria-label="已打开文档标签"
               style={{
                 display: 'flex',
-                alignItems: 'center',
-                gap: 4,
-                padding: '5px 10px 0',
+                alignItems: 'flex-end',
+                gap: 5,
+                padding: '6px 10px 0',
                 background: 'var(--surface-2)',
                 borderBottom: '1px solid var(--border)',
                 overflowX: 'auto',
@@ -927,12 +931,13 @@ export const TextEditorPage: React.FC = () => {
               ))}
               <button
                 type="button"
-                className="btn btn-sm btn-ghost"
-                style={{ marginBottom: 4 }}
+                className="wb-tab-plus"
+                style={{ width: 26, height: 26, marginBottom: 3, marginLeft: 1, borderRadius: 7 }}
                 onClick={handleNewTab}
                 title="新建空白文档"
+                aria-label="新建空白文档"
               >
-                <FilePlus2 size={13} /> 新建
+                <Plus size={14} />
               </button>
             </div>
           </SortableContext>

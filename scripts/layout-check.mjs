@@ -691,9 +691,20 @@ async function main() {
       await new Promise((r) => setTimeout(r, 240));
       const restoredFull = !shell?.classList.contains('sidebar-rail') && !shell?.classList.contains('sidebar-hidden');
 
+      // Verify document tab + button is vertically centered with document tabs (no protruding pill)
+      const docTabRect = document
+        .querySelector('[role="tablist"][aria-label="已打开文档标签"] [role="tab"]')
+        ?.getBoundingClientRect();
+      const docPlusBtn = document.querySelector('button[aria-label="新建空白文档"]');
+      const docPlusRect = docPlusBtn?.getBoundingClientRect();
+      const docTabPlusDelta =
+        docTabRect && docPlusRect
+          ? Math.abs((docTabRect.top + docTabRect.height / 2) - (docPlusRect.top + docPlusRect.height / 2))
+          : 999;
+
       // Open Live Diff with 2 distinct tabs & check symmetric pickers + inline word highlight spans
       const findBtn = (label) => Array.from(document.querySelectorAll('button')).find((b) => b.textContent?.trim() === label);
-      findBtn('新建')?.click();
+      docPlusBtn?.click();
       await new Promise((r) => setTimeout(r, 120));
       findBtn('实时对比')?.click();
       await new Promise((r) => setTimeout(r, 220));
@@ -715,12 +726,17 @@ async function main() {
         isHidden,
         hiddenMainLeft,
         restoredFull,
+        docTabPlusDelta,
         hasLeftPicker,
         hasRightPicker,
         diffRows,
         tokMarks,
       };
     })()`);
+    assert.ok(
+      fsEditorCheck.docTabPlusDelta <= 2,
+      `TextEditor '+' new-tab button vertically misaligned with document tabs (delta=${fsEditorCheck.docTabPlusDelta}px)`,
+    );
     assert.equal(fsEditorCheck.hasFullClass, true, 'TextEditor should use .content-full on fullscreen desktop');
     assert.ok(fsEditorCheck.contentW >= 1500, `Expected full-width TextEditor >= 1500px on 1920px monitor, got ${fsEditorCheck.contentW}px`);
     assert.equal(fsEditorCheck.sendVisible, true, 'TextEditor right handoff button (终端慢发) should stay visible inside viewport');

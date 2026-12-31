@@ -23,7 +23,7 @@ import {
   type ReleaseAssetInfo,
 } from '../utils/releaseVersion';
 import { copyText, readStorage, writeStorage } from '../utils/format';
-import { Banner, PageHeader, Pill } from '../components/ui';
+import { Banner, CopyButton, PageHeader, Pill } from '../components/ui';
 
 function fmtSizeMb(bytes: number): string {
   if (!bytes || bytes <= 0) return '';
@@ -59,7 +59,7 @@ function buildPlatformDownloads(ver: string, liveAssets?: ReleaseAssetInfo[]) {
 
   return [
     makeEntry('Windows (x64 绿色单文件)', `NetPulse-${ver}-windows-x64.exe`, '免安装绿色单文件直跑版（约 10 MB），内置智能选路原子自更新', Laptop),
-    makeEntry('macOS (Apple Silicon)', `NetPulse-${ver}-macos-arm64.zip`, '原生 .app 应用包，附完整 SHA256SUMS、Ed25519 签名清单与 SLSA 溯源证明', Laptop),
+    makeEntry('macOS (Apple Silicon)', `NetPulse-${ver}-macos-arm64.zip`, '原生 .app 应用包（Ad-hoc 自签名，未公证）；附 SHA256SUMS、Ed25519 签名清单与 SLSA 溯源证明', Laptop),
     makeEntry('Linux (x86_64 .deb)', `NetPulse-${ver}-linux-amd64.deb`, 'Debian / Ubuntu 原生安装包（Release 同时附便携 .tar.gz）', Laptop),
     makeEntry('Android (arm64 APK)', `NetPulse-${ver}-android.apk`, '固定签名 APK，支持无缝覆盖升级（免 root 支持 ICMP / MTR / LAN 扫描）', Smartphone),
     makeEntry('iOS (无签名 IPA)', `NetPulse-${ver}-ios-unsigned.ipa`, '支持 Sideloadly / AltStore / SideStore / 巨魔自签安装', Smartphone),
@@ -223,6 +223,36 @@ export const DesktopPage: React.FC = () => {
           );
         })}
       </div>
+
+      <Banner tone="warn">
+        <div className="stack" style={{ gap: 6 }}>
+          <div>
+            <strong>macOS 首次打开提示（未公证说明）：</strong>
+            当前 macOS 应用包为完整 Ad-hoc 自签名、暂未购买 Apple Developer 证书进行公证。通过浏览器下载解压后若 macOS 提示「已损坏，无法打开」或「无法验证开发者」，请先核对上方 SHA-256，将 <span className="mono">NetPulse.app</span> 拖入「应用程序」目录后，在终端执行一次：
+          </div>
+          <div className="row-wrap" style={{ gap: 8, alignItems: 'center' }}>
+            <code
+              className="mono"
+              style={{
+                fontSize: 12,
+                padding: '4px 8px',
+                borderRadius: 6,
+                background: 'var(--surface-2)',
+                border: '1px solid var(--border)',
+                overflowWrap: 'anywhere',
+                wordBreak: 'break-all',
+              }}
+            >
+              xattr -dr com.apple.quarantine /Applications/NetPulse.app
+            </code>
+            <CopyButton
+              text="xattr -dr com.apple.quarantine /Applications/NetPulse.app"
+              label="复制命令"
+              toastMsg="已复制 macOS 首次打开命令"
+            />
+          </div>
+        </div>
+      </Banner>
 
       <div className="section-header">
         <div>

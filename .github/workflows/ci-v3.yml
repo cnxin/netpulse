@@ -169,14 +169,64 @@ jobs:
           retention-days: 14
 
       - name: Build Tauri macOS .app bundle
-        run: npx tauri build --bundles app
+        env:
+          NP_APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          NP_APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          NP_APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          NP_APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          NP_APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          NP_APPLE_API_KEY_PATH: ${{ secrets.APPLE_API_KEY_PATH }}
+          NP_APPLE_ID: ${{ secrets.APPLE_ID }}
+          NP_APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          NP_APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          set -euo pipefail
+          for var in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_API_ISSUER APPLE_API_KEY APPLE_API_KEY_PATH APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do
+            src="NP_${var}"
+            if [ -n "${!src:-}" ]; then
+              export "${var}=${!src}"
+            fi
+          done
+          npx tauri build --bundles app
+
+      - name: Sign & verify macOS .app bundle
+        env:
+          NP_APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          NP_APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+        run: |
+          set -euo pipefail
+          APP="src-tauri/target/release/bundle/macos/NetPulse.app"
+          if [ ! -d "$APP" ]; then
+            echo "Missing macOS bundle at $APP"
+            exit 1
+          fi
+          if [ -z "${NP_APPLE_CERTIFICATE:-}" ] && [ -z "${NP_APPLE_SIGNING_IDENTITY:-}" ]; then
+            echo "No Apple Developer ID certificate configured; applying complete ad-hoc bundle signature."
+            codesign --force --deep --sign - "$APP"
+          fi
+          codesign --verify --deep --strict --verbose=2 "$APP"
+          SIGN_INFO=$(codesign -dv --verbose=4 "$APP" 2>&1)
+          echo "$SIGN_INFO"
+          if echo "$SIGN_INFO" | grep -q "Info.plist=not bound"; then
+            echo "::error::macOS .app signature did not bind Info.plist"
+            exit 1
+          fi
+          if echo "$SIGN_INFO" | grep -q "Sealed Resources=none"; then
+            echo "::error::macOS .app signature has no Sealed Resources"
+            exit 1
+          fi
 
       - name: Package macOS .app ZIP & SHA-256
         run: |
+          set -euo pipefail
           mkdir -p dist-macos
           ditto -c -k --sequesterRsrc --keepParent \
             "src-tauri/target/release/bundle/macos/NetPulse.app" \
             "dist-macos/NetPulse-v3-macos-arm64.zip"
+          VERIFY_DIR=$(mktemp -d)
+          ditto -x -k "dist-macos/NetPulse-v3-macos-arm64.zip" "$VERIFY_DIR"
+          codesign --verify --deep --strict --verbose=2 "$VERIFY_DIR/NetPulse.app"
+          rm -rf "$VERIFY_DIR"
           (cd dist-macos && shasum -a 256 NetPulse-v3-macos-arm64.zip > SHA256SUMS.txt)
           ls -lh dist-macos/
 
@@ -977,7 +1027,8 @@ jobs:
             gh release upload "$TAG" --repo "${{ github.repository }}" --clobber release-assets/NetPulse-* release-assets/netpulse-cli-* release-assets/SHA256SUMS.txt "${MANIFEST_FILES[@]}"
             exit 0
           fi
-          FLAGS=(--repo "${{ github.repository }}" --target "${{ github.sha }}" --title "NetPulse ${TAG} — Cross-Platform NetOps Workbench (5 GUI + CLI/TUI + Extensions)" --generate-notes)
+          MACOS_NOTE='> **macOS 首次打开提示 / macOS First-Launch Note**：macOS 版本为完整 Ad-hoc 自签名（暂未经过 Apple 公证）。浏览器下载解压后若提示“已损坏，无法打开”或“无法验证开发者”，请先对照 `SHA256SUMS.txt` 校验文件，将 `NetPulse.app` 拖入「应用程序」目录后执行：`xattr -dr com.apple.quarantine /Applications/NetPulse.app`'
+          FLAGS=(--repo "${{ github.repository }}" --target "${{ github.sha }}" --title "NetPulse ${TAG} — Cross-Platform NetOps Workbench (5 GUI + CLI/TUI + Extensions)" --notes "$MACOS_NOTE" --generate-notes)
           if [ "${{ steps.prep.outputs.is_prerelease }}" = "true" ]; then
             FLAGS+=(--prerelease)
           fi
@@ -1097,7 +1148,8 @@ jobs:
             gh release upload "$TAG" --repo "${{ github.repository }}" --clobber release-assets/NetPulse-* release-assets/netpulse-cli-* release-assets/SHA256SUMS.txt "${MANIFEST_FILES[@]}"
             exit 0
           fi
-          FLAGS=(--repo "${{ github.repository }}" --target "${{ github.sha }}" --title "NetPulse ${TAG} — Cross-Platform NetOps Workbench (5 GUI + CLI/TUI + Extensions)" --generate-notes)
+          MACOS_NOTE='> **macOS 首次打开提示 / macOS First-Launch Note**：macOS 版本为完整 Ad-hoc 自签名（暂未经过 Apple 公证）。浏览器下载解压后若提示“已损坏，无法打开”或“无法验证开发者”，请先对照 `SHA256SUMS.txt` 校验文件，将 `NetPulse.app` 拖入「应用程序」目录后执行：`xattr -dr com.apple.quarantine /Applications/NetPulse.app`'
+          FLAGS=(--repo "${{ github.repository }}" --target "${{ github.sha }}" --title "NetPulse ${TAG} — Cross-Platform NetOps Workbench (5 GUI + CLI/TUI + Extensions)" --notes "$MACOS_NOTE" --generate-notes)
           if [ "${{ steps.prep.outputs.is_prerelease }}" = "true" ]; then
             FLAGS+=(--prerelease)
           fi

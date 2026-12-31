@@ -84,11 +84,17 @@
 | 平台 | 交付产物 | 核心特性与说明 |
 | :--- | :--- | :--- |
 | **Windows x64** | `NetPulse-v3.9.0-windows-x64.exe`（绿色单文件）<br />`NetPulse-v3.9.0-windows-x64-setup.exe`（安装包） | 复用系统 WebView2，单文件约 10 MB；支持智能多线路自动选路原子自更新与失败回滚、系统托盘常驻、Npcap 实时抓包与发包 |
-| **macOS Apple Silicon** | `NetPulse-v3.9.0-macos-arm64.zip` | 原生 `.app` 应用包，完整桌面端网络诊断、抓包、终端、托盘通知与大文件拖拽 |
+| **macOS Apple Silicon** | `NetPulse-v3.9.0-macos-arm64.zip` | 原生 `.app` 应用包（Ad-hoc 自签名，未经过 Apple 公证），完整桌面端网络诊断、抓包、终端、托盘通知与大文件拖拽 |
 | **Linux x86_64** | `NetPulse-v3.9.0-linux-amd64.deb`<br />`NetPulse-v3.9.0-linux-x86_64.tar.gz` | 适配 Ubuntu / Debian 及主流桌面发行版，支持 libpcap 抓包与本地文件读写 |
 | **Android arm64** | `NetPulse-v3.9.0-android.apk`（正式签名） | 移动端自适应界面；原生读取网关/DNS/Wi-Fi 链路、SSH 触屏虚拟按键、应用内多线路校验直装升级与浅/深色状态栏自适应 |
 | **iOS arm64** | `NetPulse-v3.9.0-ios-unsigned.ipa` | 无签名 IPA，适用于自签或企业内部测试分发 |
 | **独立 CLI / TUI / MCP** | `netpulse-cli-v3.9.0-{linux-x86_64-musl,linux-aarch64-musl,windows-x64,macos-arm64}` | 零运行时依赖静态二进制；支持 `--json` / `--jsonl` / `--csv`、`netpulse mcp` 只读 MCP 服务、`--rules-file` 与 9 页签全屏 `netpulse tui` |
+
+> **macOS 首次打开提示（无 Apple 付费证书说明）**：开源项目暂未购买 Apple Developer 证书进行公证（CI 已对 `.app` 执行完整 Ad-hoc 签名与 `codesign --verify` 校验）。通过浏览器下载解压后，macOS Gatekeeper 会因 `com.apple.quarantine` 隔离属性提示「“NetPulse.app”已损坏，无法打开」或「无法验证开发者」。请先对照 `SHA256SUMS.txt` 校验压缩包完整无篡改，将 `NetPulse.app` 拖入「应用程序」目录后在终端执行一次即可：
+> ```bash
+> xattr -dr com.apple.quarantine /Applications/NetPulse.app
+> ```
+> 首次运行后，后续版本可直接在应用内「设置与更新」自动完成校验与替换升级。
 
 ---
 
